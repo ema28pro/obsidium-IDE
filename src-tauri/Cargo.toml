@@ -7,7 +7,9 @@ default-run = "obsidium"
 
 [lib]
 name = "obsidium_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Solo rlib: en escritorio no se necesita generar DLL/staticlib
+# (el linker de MinGW falla con "export ordinal too large" al exportar todo).
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
