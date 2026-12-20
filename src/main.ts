@@ -169,7 +169,7 @@ function renderStatus() {
   ];
   left.textContent = parts.join("  ·  ");
   right.textContent = editor.active
-    ? `${editor.active}${editor.tabs.find((t) => t.path === editor.active)?.dirty ? "  ● sin guardar" : ""}`
+    ? `${basename(editor.active)}${editor.tabs.find((t) => t.path === editor.active)?.dirty ? "  ● sin guardar" : ""}`
     : "listo";
 }
 

@@ -16,7 +16,7 @@ export function findFile(path: string): FileInfo | null {
 }
 
 export function basename(p: string): string {
-  const i = p.lastIndexOf("/");
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return i >= 0 ? p.slice(i + 1) : p;
 }
 
