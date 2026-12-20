@@ -1,0 +1,11 @@
+[package]
+name = "vault"
+version.workspace = true
+edition.workspace = true
+description = "Escaneo del vault, extraccion de wikilinks, backlinks y grafo"
+
+[dependencies]
+serde = { workspace = true }
+regex = { workspace = true }
+ignore = { workspace = true }
+urlencoding = "2"

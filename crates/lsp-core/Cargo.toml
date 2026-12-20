@@ -1,0 +1,7 @@
+[package]
+name = "lsp-core"
+version.workspace = true
+edition.workspace = true
+description = "Esqueleto de la fase 2: clientes LSP y host de extensiones VSIX"
+
+[dependencies]

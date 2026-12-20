@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Obsidium</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="welcome">
+      <div class="welcome-card">
+        <div class="welcome-logo">O</div>
+        <h1>Obsidium</h1>
+        <p>
+          Editor de notas estilo VSCode con superpoderes de Obsidian,<br />
+          con el núcleo hecho en <strong>Rust</strong>.
+        </p>
+        <button id="btn-open-vault">Abrir carpeta como vault</button>
+        <p class="hint">Elige una carpeta con tus notas <code>.md</code> para empezar.</p>
+      </div>
+    </div>
+
+    <div id="app" class="hidden">
+      <div id="workbench">
+        <nav id="activitybar">
+          <button class="ab-btn active" data-view="explorer" title="Explorador (Ctrl+B)"></button>
+          <button class="ab-btn" data-view="search" title="Buscar en el vault (Ctrl+Shift+F)"></button>
+          <div class="ab-spacer"></div>
+          <button class="ab-btn" data-view="graph" title="Grafo del vault"></button>
+        </nav>
+
+        <aside id="sidebar">
+          <div id="view-explorer">
+            <div class="panel-header">
+              <span id="vault-name">EXPLORADOR</span>
+              <button id="btn-new-note" title="Nueva nota">+</button>
+            </div>
+            <div id="filetree" class="panel-body"></div>
+          </div>
+
+          <div id="view-search" class="hidden">
+            <div class="panel-header"><span>BUSCAR EN EL VAULT</span></div>
+            <div class="panel-body">
+              <input id="search-input" placeholder="Buscar… (regex opcional)" spellcheck="false" />
+              <label class="cs-row">
+                <input type="checkbox" id="search-cs" />
+                Coincidir mayúsculas/minúsculas
+              </label>
+              <div id="search-results"></div>
+            </div>
+          </div>
+        </aside>
+
+        <main id="main">
+          <div id="tabbar"></div>
+          <div id="editor-host"></div>
+        </main>
+
+        <section id="rightpanel">
+          <div id="rp-tabs">
+            <button data-rp="preview" class="rp-btn active">Vista previa</button>
+            <button data-rp="outline" class="rp-btn">Esquema</button>
+            <button data-rp="backlinks" class="rp-btn">Retroenlaces</button>
+          </div>
+          <div id="rp-body"></div>
+        </section>
+      </div>
+
+      <footer id="statusbar">
+        <span id="status-left"></span>
+        <span id="status-right"></span>
+      </footer>
+    </div>
+
+    <div id="graph-overlay" class="hidden">
+      <canvas id="graph-canvas"></canvas>
+      <div id="graph-hint">Arrastra nodos · clic para abrir la nota · Esc para cerrar</div>
+      <button id="graph-close" title="Cerrar">✕</button>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

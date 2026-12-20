@@ -1,0 +1,28 @@
+[package]
+name = "obsidium"
+version.workspace = true
+edition.workspace = true
+description = "Editor de notas estilo VSCode con funciones de Obsidian, en Rust"
+default-run = "obsidium"
+
+[lib]
+name = "obsidium_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+vault = { workspace = true }
+search = { workspace = true }
+editor-core = { workspace = true }
+lsp-core = { workspace = true }
+rfd = "0.15"
+notify = "8"
+notify-debouncer-full = "0.5"
+pulldown-cmark = { version = "0.13", features = ["html"] }
+urlencoding = "2"
