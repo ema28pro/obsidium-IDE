@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 // Tipos espejo de los structs Rust (serde con rename_all = "camelCase").
 

@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { openByLink, state } from "./state";
 
 export type RPMode = "preview" | "outline" | "backlinks";
@@ -58,6 +59,16 @@ export function initRightPanel(hooks: PanelHooks): RightPanel {
       return;
     }
     body.innerHTML = `<div class="md-preview">${html}</div>`;
+
+    // Imágenes incrustadas: conectamos data-embed con el asset protocol
+    // de Tauri para cargar el archivo real desde el disco.
+    body.querySelectorAll<HTMLImageElement>("img[data-embed]").forEach((img) => {
+      const rel = decodeURIComponent(img.dataset.embed ?? "");
+      if (rel && state.root) {
+        img.src = convertFileSrc(`${state.root}/${rel}`);
+        img.loading = "lazy";
+      }
+    });
 
     // Interceptamos los enlaces generados por el backend (wikilinks y .md).
     body.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {

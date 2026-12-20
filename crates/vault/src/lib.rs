@@ -89,6 +89,8 @@ pub struct Index {
     #[serde(skip)]
     pub stems: HashMap<String, String>,
     #[serde(skip)]
+    pub names: HashMap<String, String>,
+    #[serde(skip)]
     pub paths_lower: HashMap<String, String>,
 }
 
@@ -230,11 +232,15 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
 
     // Mapas de resolución
     let mut stems: HashMap<String, String> = HashMap::new();
+    let mut names: HashMap<String, String> = HashMap::new();
     let mut paths_lower: HashMap<String, String> = HashMap::new();
     for f in &files {
         if f.is_md {
             stems.entry(f.stem.to_lowercase()).or_insert_with(|| f.path.clone());
         }
+        names
+            .entry(f.name.to_lowercase())
+            .or_insert_with(|| f.path.clone());
         paths_lower
             .entry(norm_key(&f.path))
             .or_insert_with(|| f.path.clone());
@@ -250,7 +256,7 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
                 continue;
             }
             let anchor = caps.name("anchor").map(|m| m.as_str().to_string());
-            let resolved = resolve_wiki(&stems, &paths_lower, &target);
+            let resolved = resolve_wiki(&stems, &names, &paths_lower, &target);
             links.push(LinkEntry {
                 from: from.clone(),
                 target,
@@ -321,6 +327,7 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
         backlinks,
         graph: Graph { nodes, edges },
         stems,
+        names,
         paths_lower,
     })
 }
@@ -330,9 +337,10 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
 // ---------------------------------------------------------------------------
 
 impl Index {
-    /// Resuelve un wikilink: por nombre de nota, por ruta o por sufijo de ruta.
+    /// Resuelve un wikilink: por nombre de nota, por nombre de archivo, por
+    /// ruta o por sufijo de ruta.
     pub fn resolve_wiki(&self, target: &str) -> Option<String> {
-        resolve_wiki(&self.stems, &self.paths_lower, target)
+        resolve_wiki(&self.stems, &self.names, &self.paths_lower, target)
     }
 
     /// Resuelve un enlace Markdown relativo a la nota origen.
@@ -343,6 +351,7 @@ impl Index {
 
 pub fn resolve_wiki(
     stems: &HashMap<String, String>,
+    names: &HashMap<String, String>,
     paths: &HashMap<String, String>,
     target: &str,
 ) -> Option<String> {
@@ -355,12 +364,17 @@ pub fn resolve_wiki(
     if let Some(p) = stems.get(&base) {
         return Some(p.clone());
     }
-    // 2) Por ruta relativa al vault
+    // 2) Por nombre de archivo completo (imágenes, PDFs, ...)
+    let tl = t.to_lowercase();
+    if let Some(p) = names.get(&tl) {
+        return Some(p.clone());
+    }
+    // 3) Por ruta relativa al vault
     let t2 = t.trim_start_matches("./").trim_start_matches('/').to_lowercase();
     if let Some(p) = paths.get(&t2) {
         return Some(p.clone());
     }
-    // 3) Por sufijo de ruta (estilo Obsidian: "sub/nota")
+    // 4) Por sufijo de ruta (estilo Obsidian: "sub/nota")
     if t2.contains('/') {
         let suffix = format!("/{t2}");
         for (k, v) in paths {
@@ -406,9 +420,18 @@ pub fn resolve_md(
 // Preprocesado para la vista previa Markdown
 // ---------------------------------------------------------------------------
 
+fn is_image(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 /// Convierte wikilinks y enlaces `.md` a enlaces `rusteditor://open?target=…`
-/// para que el frontend pueda interceptarlos. `resolve` decide si el objetivo
-/// existe dentro del vault.
+/// para que el frontend pueda interceptarlos. Las incrustaciones de imágenes
+/// (`![[foto.png]]`) se emiten como `<img data-embed>`: el frontend las
+/// conecta al asset protocol de Tauri para cargar el archivo real.
+/// `resolve` decide si el objetivo existe dentro del vault.
 pub fn preprocess_links(
     content: &str,
     resolve: &dyn Fn(&str) -> Option<String>,
@@ -425,8 +448,18 @@ pub fn preprocess_links(
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| target.trim_end_matches(".md").to_string());
             let resolved = resolve(target);
-            let enc = urlencoding::encode(resolved.as_deref().unwrap_or(target));
             let missing = if resolved.is_some() { "" } else { "&missing=1" };
+
+            // Incrustación de imagen real: <img data-embed="ruta-resuelta">
+            if embed {
+                if let Some(r) = resolved.as_deref().filter(|r| is_image(r)) {
+                    let enc = urlencoding::encode(r);
+                    let alt = urlencoding::encode(&display);
+                    return format!(r#"<img data-embed="{enc}" alt="{alt}" />"#);
+                }
+            }
+
+            let enc = urlencoding::encode(resolved.as_deref().unwrap_or(target));
             let text = if embed {
                 format!("📎 {display}")
             } else {
@@ -440,6 +473,11 @@ pub fn preprocess_links(
         .replace_all(&after_wiki, |caps: &Captures| {
             let label = &caps["label"];
             let target = &caps["target"];
+            // Enlaces a imágenes dentro del vault: <img> directamente.
+            if let Some(r) = resolve(target).filter(|r| is_image(r)) {
+                let enc = urlencoding::encode(&r);
+                return format!(r#"<img data-embed="{enc}" alt="{label}" />"#);
+            }
             let enc = urlencoding::encode(target);
             format!("[{label}](rusteditor://open?target={enc}&md=1)")
         })
