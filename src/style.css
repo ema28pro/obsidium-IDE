@@ -200,13 +200,31 @@ input:focus { border-color: var(--accent); }
 
 /* Editor */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-#tabbar {
+#main-top {
   height: 36px;
   background: var(--bg-alt);
   display: flex;
+  flex: none;
+  min-width: 0;
+}
+#btn-toggle-panel {
+  flex: none;
+  width: 40px;
+  background: transparent;
+  border: none;
+  border-left: 1px solid var(--border);
+  color: #9d9d9d;
+  cursor: pointer;
+  font-size: 14px;
+}
+#btn-toggle-panel:hover { background: #3a3a3a; color: #fff; }
+#btn-toggle-panel.on { color: #fff; background: #37373d; }
+#tabbar {
+  flex: 1;
+  display: flex;
   overflow-x: auto;
   overflow-y: hidden;
-  flex: none;
+  min-width: 0;
 }
 #tabbar::-webkit-scrollbar { height: 3px; }
 .tab {

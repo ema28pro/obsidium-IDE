@@ -1,12 +1,37 @@
-import { EditorState } from "@codemirror/state";
+import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { ViewUpdate } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { languages } from "@codemirror/language-data";
+import { LanguageDescription } from "@codemirror/language";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { api } from "./api";
 import { basename, state } from "./state";
 import { icons } from "./icons";
+
+/**
+ * Extensiones de lenguaje según el tipo de archivo:
+ * - .md: Markdown con bloques de código resaltados (JS, Python, Rust, …)
+ * - resto: resaltado del lenguaje correspondiente via language-data
+ *   (TS/JS, Python, Rust, C/C++, JSON, HTML/CSS, TOML, YAML, …)
+ */
+async function langExtensionsFor(path: string): Promise<any[]> {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    return [markdown({ base: markdownLanguage, codeLanguages: languages })];
+  }
+  try {
+    const desc = LanguageDescription.matchFilename(languages, lower);
+    if (desc) {
+      const support = await desc.load();
+      return [support.extension];
+    }
+  } catch {
+    // lenguaje desconocido: texto plano
+  }
+  return [];
+}
 
 export interface Tab {
   path: string;
@@ -65,7 +90,6 @@ export class EditorManager {
     return [
       basicSetup,
       EditorView.lineWrapping,
-      markdown({ base: markdownLanguage }),
       oneDark,
       vscodeTheme,
       EditorView.updateListener.of((v: ViewUpdate) => {
@@ -93,10 +117,10 @@ export class EditorManager {
   async openFile(path: string, line?: number) {
     let tab = this.tabs.find((t) => t.path === path);
     if (!tab) {
-      const content = await api.readFile(path);
+      const [content, lang] = await Promise.all([api.readFile(path), langExtensionsFor(path)]);
       const st = EditorState.create({
         doc: content,
-        extensions: this.extensions(),
+        extensions: [...this.extensions(), ...lang],
       });
       tab = { path, state: st, dirty: false };
       this.tabs.push(tab);

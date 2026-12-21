@@ -118,6 +118,11 @@ fn md_link_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\[(?P<label>[^\]\[]*)\]\((?P<target>[^)\s]+\.md)\)").unwrap())
 }
 
+fn md_image_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"!\[(?P<label>[^\]\[]*)\]\((?P<target>[^)\s]+)\)").unwrap())
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -427,17 +432,53 @@ fn is_image(path: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
-/// Convierte wikilinks y enlaces `.md` a enlaces `rusteditor://open?target=…`
-/// para que el frontend pueda interceptarlos. Las incrustaciones de imágenes
-/// (`![[foto.png]]`) se emiten como `<img data-embed>`: el frontend las
-/// conecta al asset protocol de Tauri para cargar el archivo real.
-/// `resolve` decide si el objetivo existe dentro del vault.
+/// Convierte los enlaces del contenido para la vista previa:
+///
+/// 1. Imágenes Markdown `![alt](ruta.png)`: si la imagen resuelve dentro del
+///    vault (relativa a la nota), se emite `<img data-embed>`; si no, se deja
+///    intacta.
+/// 2. Enlaces Markdown a notas `[texto](ruta.md)`: se convierten a
+///    `rusteditor://open?target=…` para navegar con un clic.
+/// 3. Wikilinks `[[nota]]`, `[[nota|alias]]`, `[[nota#sección]]`: igual que (2).
+///    Las incrustaciones de imágenes `![[foto.png]]` se emiten como
+///    `<img data-embed>`: el frontend las conecta al asset protocol de Tauri.
+///
+/// El orden importa: Markdown primero, wikilinks después, para que los
+/// enlaces ya convertidos no vuelvan a procesarse.
 pub fn preprocess_links(
     content: &str,
-    resolve: &dyn Fn(&str) -> Option<String>,
+    from: &str,
+    resolve_wiki: &dyn Fn(&str) -> Option<String>,
+    resolve_md: &dyn Fn(&str, &str) -> Option<String>,
 ) -> String {
-    let after_wiki = wiki_re()
+    // 1) Imágenes Markdown
+    let after_md_img = md_image_re()
         .replace_all(content, |caps: &Captures| {
+            let label = &caps["label"];
+            let target = &caps["target"];
+            if let Some(r) = resolve_md(from, target).filter(|r| is_image(r)) {
+                let enc = urlencoding::encode(&r);
+                return format!(r#"<img data-embed="{enc}" alt="{label}" />"#);
+            }
+            caps[0].to_string() // fuera del vault: se deja como está
+        })
+        .to_string();
+
+    // 2) Enlaces Markdown a notas
+    let after_md_link = md_link_re()
+        .replace_all(&after_md_img, |caps: &Captures| {
+            let label = &caps["label"];
+            let target = &caps["target"];
+            let resolved = resolve_md(from, target);
+            let enc = urlencoding::encode(resolved.as_deref().unwrap_or(target));
+            let missing = if resolved.is_some() { "" } else { "&missing=1" };
+            format!("[{label}](rusteditor://open?target={enc}{missing})")
+        })
+        .to_string();
+
+    // 3) Wikilinks
+    wiki_re()
+        .replace_all(&after_md_link, |caps: &Captures| {
             let embed = caps.name("embed").is_some_and(|m| m.as_str() == "!");
             let target = caps["target"].trim();
             let label = caps
@@ -447,7 +488,7 @@ pub fn preprocess_links(
             let display = label
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| target.trim_end_matches(".md").to_string());
-            let resolved = resolve(target);
+            let resolved = resolve_wiki(target);
             let missing = if resolved.is_some() { "" } else { "&missing=1" };
 
             // Incrustación de imagen real: <img data-embed="ruta-resuelta">
@@ -466,20 +507,6 @@ pub fn preprocess_links(
                 display
             };
             format!("[{text}](rusteditor://open?target={enc}{missing})")
-        })
-        .to_string();
-
-    md_link_re()
-        .replace_all(&after_wiki, |caps: &Captures| {
-            let label = &caps["label"];
-            let target = &caps["target"];
-            // Enlaces a imágenes dentro del vault: <img> directamente.
-            if let Some(r) = resolve(target).filter(|r| is_image(r)) {
-                let enc = urlencoding::encode(&r);
-                return format!(r#"<img data-embed="{enc}" alt="{label}" />"#);
-            }
-            let enc = urlencoding::encode(target);
-            format!("[{label}](rusteditor://open?target={enc}&md=1)")
         })
         .to_string()
 }

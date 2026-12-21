@@ -153,7 +153,12 @@ pub fn render_markdown(state: State<AppState>, path: String) -> Result<String, S
     let content = String::from_utf8_lossy(&bytes).to_string();
 
     let index = vault::build_index(&root).map_err(|e| e.to_string())?;
-    let processed = vault::preprocess_links(&content, &|target: &str| index.resolve_wiki(target));
+    let processed = vault::preprocess_links(
+        &content,
+        &path,
+        &|target: &str| index.resolve_wiki(target),
+        &|from: &str, target: &str| index.resolve_md(from, target),
+    );
 
     let mut options = pulldown_cmark::Options::empty();
     options.insert(pulldown_cmark::Options::ENABLE_TABLES);

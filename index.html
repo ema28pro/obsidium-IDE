@@ -12,11 +12,14 @@
         <div class="welcome-logo">O</div>
         <h1>Obsidium</h1>
         <p>
-          Editor de notas estilo VSCode con superpoderes de Obsidian,<br />
-          con el núcleo hecho en <strong>Rust</strong>.
+          Editor de código ligero estilo VSCode / Zed,<br />
+          hecho en <strong>Rust</strong> — con extras para notas Markdown.
         </p>
-        <button id="btn-open-vault">Abrir carpeta como vault</button>
-        <p class="hint">Elige una carpeta con tus notas <code>.md</code> para empezar.</p>
+        <button id="btn-open-vault">Abrir carpeta…</button>
+        <p class="hint">
+          Abre cualquier carpeta de código. Los archivos <code>.md</code> obtienen
+          vista previa, wikilinks <code>[[nota]]</code>, retroenlaces y grafo.
+        </p>
       </div>
     </div>
 
@@ -52,11 +55,14 @@
         </aside>
 
         <main id="main">
-          <div id="tabbar"></div>
+          <div id="main-top">
+            <div id="tabbar"></div>
+            <button id="btn-toggle-panel" title="Mostrar/ocultar panel de vista previa (Ctrl+Shift+V)">▤</button>
+          </div>
           <div id="editor-host"></div>
         </main>
 
-        <section id="rightpanel">
+        <section id="rightpanel" class="hidden">
           <div id="rp-tabs">
             <button data-rp="preview" class="rp-btn active">Vista previa</button>
             <button data-rp="outline" class="rp-btn">Esquema</button>

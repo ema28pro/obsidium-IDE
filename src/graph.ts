@@ -8,12 +8,15 @@ interface GNode {
   y: number;
   vx: number;
   vy: number;
-  fixed: boolean;
 }
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 /**
  * Grafo interactivo del vault en un <canvas> con simulación de fuerzas
- * (repulsión + muelles + gravedad). Sin dependencias externas.
+ * (repulsión + muelles + gravedad) con *alpha cooling*: la simulación arranca
+ * suave y se detiene sola al asentarse, así que soporta vaults grandes sin
+ * consumir CPU para siempre.
  */
 export class GraphView {
   private canvas: HTMLCanvasElement;
@@ -23,6 +26,7 @@ export class GraphView {
   private edges: [GNode, GNode][] = [];
   private running = false;
   private raf = 0;
+  private alpha = 1;
   private drag: GNode | null = null;
   private dragged = false;
   private hover: GNode | null = null;
@@ -49,10 +53,7 @@ export class GraphView {
     overlay.classList.remove("hidden");
     this.resize();
     this.build(index);
-    if (!this.running) {
-      this.running = true;
-      this.loop();
-    }
+    this.start(1);
   }
 
   hide() {
@@ -64,33 +65,48 @@ export class GraphView {
   update(index: { nodes: GraphNode[]; edges: GraphEdge[] }) {
     if (document.getElementById("graph-overlay")!.classList.contains("hidden")) return;
     this.build(index);
+    this.start(0.35); // re-relaja suave preservando posiciones
   }
 
   private build(index: { nodes: GraphNode[]; edges: GraphEdge[] }) {
     const w = this.canvas.width;
     const h = this.canvas.height;
     const prev = this.nodeById;
-    this.nodes = index.nodes.map((n, i) => {
-      const old = prev.get(n.id);
-      const angle = (i / Math.max(1, index.nodes.length)) * Math.PI * 2;
+    const n = index.nodes.length;
+    const cx = w / 2;
+    const cy = h / 2;
+    const R = 0.42 * Math.min(w, h);
+
+    // Layout inicial: espiral de ángulo dorado (uniforme en el disco).
+    this.nodes = index.nodes.map((nd, i) => {
+      const old = prev.get(nd.id);
+      if (old) return old; // conserva la posición al actualizar
+      const r = R * Math.sqrt((i + 1) / n);
+      const theta = i * GOLDEN_ANGLE;
       return {
-        id: n.id,
-        label: n.label,
-        degree: n.degree,
-        x: old?.x ?? w / 2 + Math.cos(angle) * w * 0.3,
-        y: old?.y ?? h / 2 + Math.sin(angle) * h * 0.3,
+        id: nd.id,
+        label: nd.label,
+        degree: nd.degree,
+        x: cx + r * Math.cos(theta),
+        y: cy + r * Math.sin(theta),
         vx: 0,
         vy: 0,
-        fixed: false,
       };
     });
-    this.nodeById = new Map(this.nodes.map((n) => [n.id, n]));
+    this.nodeById = new Map(this.nodes.map((nd) => [nd.id, nd]));
     this.edges = [];
     for (const e of index.edges) {
       const a = this.nodeById.get(e.source);
       const b = this.nodeById.get(e.target);
       if (a && b) this.edges.push([a, b]);
     }
+  }
+
+  private start(initialAlpha: number) {
+    this.alpha = initialAlpha;
+    if (this.running) return;
+    this.running = true;
+    this.raf = requestAnimationFrame(this.loop);
   }
 
   private resize() {
@@ -102,6 +118,10 @@ export class GraphView {
     if (!this.running) return;
     this.tick();
     this.draw();
+    if (this.alpha <= 0) {
+      this.running = false; // asentado: dejamos de animar (CPU 0)
+      return;
+    }
     this.raf = requestAnimationFrame(this.loop);
   };
 
@@ -109,65 +129,75 @@ export class GraphView {
     const nodes = this.nodes;
     const w = this.canvas.width;
     const h = this.canvas.height;
-    // Repulsión O(n²) — suficiente hasta ~800 notas.
+    const dpr = devicePixelRatio;
+    const rest = 100 * dpr; // longitud de reposo de los muelles
+    const repulseK = 26000 * dpr * dpr;
+    this.alpha = Math.max(0, this.alpha - 0.004); // ~250 frames
+    const a = this.alpha * this.alpha;
+
+    // Repulsión O(n²) con corte a distancia lejana.
     for (let i = 0; i < nodes.length; i++) {
-      const a = nodes[i];
+      const p = nodes[i];
       for (let j = i + 1; j < nodes.length; j++) {
-        const b = nodes[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
+        const q = nodes[j];
+        let dx = q.x - p.x;
+        let dy = q.y - p.y;
         let d2 = dx * dx + dy * dy;
-        if (d2 < 1) {
-          dx = (Math.random() - 0.5) * 2;
-          dy = (Math.random() - 0.5) * 2;
-          d2 = 4;
+        if (d2 < 25 * dpr * dpr) {
+          dx = (Math.random() - 0.5) * 2 * dpr;
+          dy = (Math.random() - 0.5) * 2 * dpr;
+          d2 = 25 * dpr * dpr;
         }
-        if (d2 > 90000) continue; // corta a distancia lejana
-        const f = 26000 / d2;
+        if (d2 > 40000 * dpr * dpr) continue;
+        let f = (repulseK / d2) * a;
+        if (f > 4 * dpr) f = 4 * dpr;
         const d = Math.sqrt(d2);
         const fx = (dx / d) * f;
         const fy = (dy / d) * f;
-        a.vx -= fx;
-        a.vy -= fy;
-        b.vx += fx;
-        b.vy += fy;
+        p.vx -= fx;
+        p.vy -= fy;
+        q.vx += fx;
+        q.vy += fy;
       }
     }
-    // Muelles
-    for (const [a, b] of this.edges) {
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
+
+    // Muelles: juntan enlazados, separan lejanos.
+    for (const [p, q] of this.edges) {
+      const dx = q.x - p.x;
+      const dy = q.y - p.y;
       const d = Math.hypot(dx, dy) || 1;
-      const f = (d - 110) * 0.02;
-      a.vx += (dx / d) * f;
-      a.vy += (dy / d) * f;
-      b.vx -= (dx / d) * f;
-      b.vy -= (dy / d) * f;
+      const f = (d - rest) * 0.05 * this.alpha;
+      p.vx += (dx / d) * f;
+      p.vy += (dy / d) * f;
+      q.vx -= (dx / d) * f;
+      q.vy -= (dy / d) * f;
     }
-    // Gravedad + integración
-    for (const n of nodes) {
-      n.vx += ((w / 2 - n.x) * 0.004) / devicePixelRatio;
-      n.vy += ((h / 2 - n.y) * 0.004) / devicePixelRatio;
-      if (n.fixed) {
-        n.vx = 0;
-        n.vy = 0;
+
+    // Gravedad hacia el centro + integración amortiguada.
+    const maxSpeed = 12 * dpr;
+    for (const nd of nodes) {
+      nd.vx += (w / 2 - nd.x) * 0.0015 * this.alpha;
+      nd.vy += (h / 2 - nd.y) * 0.0015 * this.alpha;
+      if (this.drag === nd) {
+        nd.vx = 0;
+        nd.vy = 0;
         continue;
       }
-      n.vx *= 0.85;
-      n.vy *= 0.85;
-      n.x += Math.max(-30, Math.min(30, n.vx));
-      n.y += Math.max(-30, Math.min(30, n.vy));
+      nd.vx *= 0.7;
+      nd.vy *= 0.7;
+      nd.x += Math.max(-maxSpeed, Math.min(maxSpeed, nd.vx));
+      nd.y += Math.max(-maxSpeed, Math.min(maxSpeed, nd.vy));
     }
   }
 
   private draw() {
     const ctx = this.ctx;
     const { width: w, height: h } = this.canvas;
-    ctx.clearRect(0, 0, w, h);
     const dpr = devicePixelRatio;
+    ctx.clearRect(0, 0, w, h);
 
-    ctx.strokeStyle = "rgba(140,140,160,0.30)";
-    ctx.lineWidth = 1 * dpr;
+    ctx.strokeStyle = "rgba(140,140,170,0.35)";
+    ctx.lineWidth = 1.2 * dpr;
     ctx.beginPath();
     for (const [a, b] of this.edges) {
       ctx.moveTo(a.x, a.y);
@@ -175,18 +205,25 @@ export class GraphView {
     }
     ctx.stroke();
 
-    for (const n of this.nodes) {
-      const r = (5 + Math.min(9, n.degree * 1.2)) * dpr;
-      const isHover = n === this.hover;
+    const showAllLabels = this.nodes.length < 250;
+    for (const nd of this.nodes) {
+      const r = (4 + Math.min(8, nd.degree * 1.2)) * dpr;
+      const isHover = nd === this.hover;
       ctx.beginPath();
-      ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = isHover ? "#d6c7ff" : n.degree > 3 ? "#a78bfa" : "#7c6cd9";
+      ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = isHover
+        ? "#e2d8ff"
+        : nd.degree > 3
+          ? "#a78bfa"
+          : nd.degree > 0
+            ? "#8b7ce0"
+            : "#6b5fb8";
       ctx.fill();
-      ctx.fillStyle = "#cfcae0";
-      ctx.font = `${11 * dpr}px "Segoe UI", sans-serif`;
-      ctx.textAlign = "center";
-      if (isHover || this.nodes.length < 140 || n.degree > 2) {
-        ctx.fillText(n.label, n.x, n.y + r + 12 * dpr);
+      if (isHover || showAllLabels || nd.degree > 2) {
+        ctx.fillStyle = "#cfcae0";
+        ctx.font = `${11 * dpr}px "Segoe UI", sans-serif`;
+        ctx.textAlign = "center";
+        ctx.fillText(nd.label, nd.x, nd.y + r + 12 * dpr);
       }
     }
   }
@@ -195,10 +232,10 @@ export class GraphView {
     const dpr = devicePixelRatio;
     let best: GNode | null = null;
     let bestD = Infinity;
-    for (const n of this.nodes) {
-      const d = Math.hypot(n.x - px, n.y - py);
+    for (const nd of this.nodes) {
+      const d = Math.hypot(nd.x - px, nd.y - py);
       if (d < 16 * dpr && d < bestD) {
-        best = n;
+        best = nd;
         bestD = d;
       }
     }
@@ -214,10 +251,7 @@ export class GraphView {
     const [x, y] = this.evtPos(e);
     this.drag = this.pick(x, y);
     this.dragged = false;
-    if (this.drag) {
-      this.drag.fixed = true;
-      this.canvas.setPointerCapture(e.pointerId);
-    }
+    if (this.drag) this.canvas.setPointerCapture(e.pointerId);
   }
 
   private onMove(e: PointerEvent) {
@@ -226,11 +260,11 @@ export class GraphView {
     this.drag.x = x;
     this.drag.y = y;
     this.dragged = true;
+    if (!this.running) this.draw(); // sim asentada: redibujo estático
   }
 
   private onUp() {
     if (this.drag) {
-      this.drag.fixed = false;
       if (!this.dragged) this.onOpen(this.drag.id);
       this.drag = null;
     }
@@ -238,11 +272,11 @@ export class GraphView {
 
   private onHover(e: MouseEvent) {
     const [x, y] = this.evtPos(e);
+    const prev = this.hover;
     this.hover = this.pick(x, y);
-    this.canvas.style.cursor = this.hover ? "pointer" : "default";
-  }
-
-  requestClose() {
-    this.onClose();
+    if (this.hover !== prev) {
+      this.canvas.style.cursor = this.hover ? "pointer" : "default";
+      if (!this.running) this.draw();
+    }
   }
 }

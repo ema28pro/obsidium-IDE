@@ -33,6 +33,7 @@ export function initRightPanel(hooks: PanelHooks): RightPanel {
   }
 
   async function refresh() {
+    if (document.getElementById("rightpanel")!.classList.contains("hidden")) return;
     const path = hooks.getActive();
     if (!path) {
       body.innerHTML = '<div class="rp-empty">Abre una nota para verlo aquí.</div>';

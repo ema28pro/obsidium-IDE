@@ -121,10 +121,24 @@ $("btn-new-note").addEventListener("click", async () => {
 
 $("graph-close").addEventListener("click", () => graph.hide());
 
+// Panel de vista previa: oculto por defecto, estilo VSCode.
+function togglePanel() {
+  const rp = $("rightpanel");
+  const btn = $("btn-toggle-panel");
+  rp.classList.toggle("hidden");
+  btn.classList.toggle("on", !rp.classList.contains("hidden"));
+  if (!rp.classList.contains("hidden")) void rightPanel.refresh();
+}
+$("btn-toggle-panel").addEventListener("click", togglePanel);
+
 window.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === "Escape" && !$("graph-overlay").classList.contains("hidden")) {
     graph.hide();
+  }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "v") {
+    e.preventDefault();
+    togglePanel();
   }
   if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
@@ -164,7 +178,7 @@ function renderStatus() {
   const noteCount = state.index?.files.filter((f) => f.isMd).length ?? 0;
   const linkCount = state.index?.links.length ?? 0;
   const parts = [
-    state.root ? basename(state.root) : "sin vault",
+    state.root ? basename(state.root) : "sin carpeta",
     `${noteCount} notas · ${linkCount} enlaces`,
   ];
   left.textContent = parts.join("  ·  ");

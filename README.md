@@ -1,17 +1,20 @@
 # Obsidium
 
-Editor de notas **estilo VSCode** con superpoderes de **Obsidian**, escrito en **Rust**.
+**Editor de código ligero estilo VSCode / Zed, escrito en Rust** — con extras para notas Markdown al estilo Obsidian.
 
-- **Núcleo en Rust** (Tauri v2): vault, indexado de enlaces, backlinks, grafo, búsqueda con los motores de ripgrep y watcher de archivos.
-- **UI web** en WebView2 (como la Obsidian moderna): CodeMirror 6 para editar Markdown.
+La prioridad es el editor: abre cualquier carpeta de código y trabaja con tabs, búsqueda y resaltado de sintaxis. Las funciones de Obsidian son *opcionales* y se activan con los archivos `.md`.
+
+- **Núcleo en Rust** (Tauri v2): indexado de carpetas, enlaces, backlinks, grafo, búsqueda con los motores de ripgrep y watcher de archivos.
+- **UI web** en WebView2 (como la Obsidian moderna): CodeMirror 6 para editar.
 - **Multi-crate**: `vault`, `search`, `editor-core`, `lsp-core`.
 
 ## Funciones actuales (MVP)
 
-- ✅ Abrir carpeta como *vault* (se recuerda entre sesiones)
+- ✅ Abrir cualquier carpeta (se recuerda entre sesiones)
 - ✅ Árbol de archivos, tabs, guardar (Ctrl+S), apertura rápida (Ctrl+P)
-- ✅ Resaltado de Markdown con CodeMirror 6
-- ✅ Vista previa Markdown (tablas, tareas, tachado) renderizada **en Rust** (pulldown-cmark)
+- ✅ Resaltado de sintaxis multi-lenguaje (TS/JS, Python, Rust, C/C++, JSON, HTML/CSS, YAML… via tree-sitter/Lezer) y bloques de código resaltados dentro de Markdown
+- ✅ Vista previa Markdown opcional (Ctrl+Shift+V): tablas, tareas, tachado, renderizada **en Rust** (pulldown-cmark)
+- ✅ Imágenes incrustadas `![[foto.png]]` y `![](ruta.png)` dentro del vault
 - ✅ **Wikilinks** `[[nota]]`, `[[nota|alias]]`, `[[nota#sección]]` — clic para navegar
 - ✅ Notas faltantes: clic en un enlace inexistente ofrece crear la nota
 - ✅ **Backlinks** con contexto, y **Esquema** de encabezados
