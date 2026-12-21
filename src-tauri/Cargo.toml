@@ -29,3 +29,4 @@ notify-debouncer-full = "0.5"
 pulldown-cmark = { version = "0.13", features = ["html"] }
 urlencoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+portable-pty = "0.9"

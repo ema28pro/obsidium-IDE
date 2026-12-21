@@ -152,6 +152,8 @@ export const api = {
     invoke<void>("ext_change", { path, text }).catch(() => {}),
   extProvide: (path: string, language: string, line: number, character: number) =>
     invoke<LspCompletionItem[]>("ext_provide", { path, language, line, character }).catch(() => []),
+  extRequest: (method: string, params?: Record<string, unknown>) =>
+    invoke<unknown>("ext_request", { method, params: params ?? null }).catch(() => null),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
 };

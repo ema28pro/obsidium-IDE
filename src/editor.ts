@@ -9,6 +9,7 @@ import { api } from "./api";
 import type { LspCompletionItem, LspDiagnostic } from "./api";
 import { basename, state } from "./state";
 import { icons } from "./icons";
+import { togglePanel } from "./bottompanel";
 
 // Monaco = el componente editor real de VSCode (MIT). Cada lenguaje corre en
 // su propio Web Worker; los que no listamos caen al worker genérico.
@@ -236,6 +237,30 @@ function registerLspProviders() {
         return md ? { contents: [{ value: md }] } : null;
       },
     });
+
+    // Formateadores de extensiones (vscode.languages.registerDocumentFormattingEditProvider
+    // → provideFormatting en el extension host) — ediciones TextEdit reales.
+    monaco.languages.registerDocumentFormattingEditProvider(lang, {
+      async provideDocumentFormattingEdits(model) {
+        const result = (await api.extRequest("provideFormatting", {
+          path: relPathOf(model),
+          language: lang,
+        })) as Array<{
+          range: { start: { line: number; character: number }; end: { line: number; character: number } };
+          newText: string;
+        }> | null;
+        if (!Array.isArray(result)) return [];
+        return result.map((e) => ({
+          range: new monaco.Range(
+            e.range.start.line + 1,
+            e.range.start.character + 1,
+            e.range.end.line + 1,
+            e.range.end.character + 1
+          ),
+          text: e.newText,
+        }));
+      },
+    });
   }
 
   // Diagnósticos en vivo publicados por el servidor LSP (Rust → evento).
@@ -273,16 +298,56 @@ export class EditorManager {
   tabs: Tab[] = [];
   active: string | null = null;
   private hooks: EditorHooks;
+  private host: HTMLElement;
+  private pane1: HTMLElement;
+  private pane2: HTMLElement | null = null;
+  /** Segunda instancia de Monaco para la columna derecha del split. */
+  secondEditor: monaco.editor.IStandaloneCodeEditor | null = null;
+  /** Tab activo de la columna derecha. */
+  private col2Active: string | null = null;
+  /** Columna de activación de cada tab (por defecto 1). */
+  private tabCol = new Map<string, 1 | 2>();
+  /** Última columna con el foco: los archivos nuevos se abren ahí. */
+  private focusCol: 1 | 2 = 1;
 
   constructor(host: HTMLElement, hooks: EditorHooks) {
     this.hooks = hooks;
+    this.host = host;
+
+    // Cada columna del editor vive en su propio "pane" (contenedor relativo);
+    // el split añade pane-2 y #editor-host pasa a repartir el ancho.
+    this.pane1 = document.createElement("div");
+    this.pane1.className = "editor-pane";
+    this.pane1.id = "pane-1";
+    host.appendChild(this.pane1);
 
     const empty = document.createElement("div");
     empty.id = "editor-empty";
     empty.textContent = "Abre un archivo para empezar (Ctrl+P)";
-    host.appendChild(empty);
+    this.pane1.appendChild(empty);
 
-    this.editor = monaco.editor.create(host, {
+    this.editor = monaco.editor.create(this.pane1, EditorManager.editorOptions());
+    this.editor.getDomNode()?.style.setProperty("display", "none");
+
+    registerWikiCompletions();
+    registerLspProviders();
+
+    this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      void this.saveActive();
+    });
+    // Formatear documento (Shift+Alt+F) usando los proveedores LSP/extensiones.
+    this.editor.addCommand(
+      monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF,
+      () => this.editor.getAction("editor.action.formatDocument")?.run()
+    );
+    // Ctrl+J dentro del editor: panel inferior (fuera lo captura window)
+    this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyJ, () => togglePanel());
+    this.editor.onDidFocusEditorText(() => (this.focusCol = 1));
+  }
+
+  /** Opciones compartidas por las dos instancias de Monaco. */
+  private static editorOptions(): monaco.editor.IStandaloneEditorConstructionOptions {
+    return {
       theme: "vs-dark", // Dark+ de VSCode (tokens idénticos, filtrados del repo)
       automaticLayout: true,
       wordWrap: "on",
@@ -294,15 +359,7 @@ export class EditorManager {
       smoothScrolling: true,
       cursorBlinking: "smooth",
       tabSize: 2,
-    });
-    this.editor.getDomNode()?.style.setProperty("display", "none");
-
-    registerWikiCompletions();
-    registerLspProviders();
-
-    this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      void this.saveActive();
-    });
+    };
   }
 
   private modelUri(path: string): monaco.Uri {
@@ -340,36 +397,72 @@ export class EditorManager {
     this.activate(tab.path, line);
   }
 
-  private activate(path: string, line?: number) {
+  /**
+   * Activa un tab en la columna indicada (1 = izquierda, 2 = derecha del
+   * split). Si no hay split, la columna 2 cae a la única existente.
+   */
+  private activateIn(path: string, col: 1 | 2, line?: number) {
     const tab = this.tabs.find((t) => t.path === path);
     if (!tab) return;
-    this.active = path;
+    // Sin split, cualquier activación cae a la columna 1.
+    const effCol: 1 | 2 = col === 2 && this.secondEditor ? 2 : 1;
+    this.tabCol.set(path, effCol);
 
     const empty = document.getElementById("editor-empty");
     if (empty) empty.remove();
-    this.editor.getDomNode()?.style.removeProperty("display");
-    this.editor.setModel(tab.model);
 
-    if (line != null && line >= 1) {
-      this.editor.revealLineInCenter(line);
-      this.editor.setPosition({ lineNumber: line, column: 1 });
-      this.editor.focus();
+    if (col === 2 && this.secondEditor) {
+      this.secondEditor.getDomNode()?.style.removeProperty("display");
+      this.secondEditor.setModel(tab.model);
+      this.col2Active = path;
+      if (line != null && line >= 1) {
+        this.secondEditor.revealLineInCenter(line);
+        this.secondEditor.setPosition({ lineNumber: line, column: 1 });
+        this.secondEditor.focus();
+      }
+    } else {
+      this.active = path;
+      this.editor.getDomNode()?.style.removeProperty("display");
+      this.editor.setModel(tab.model);
+      if (line != null && line >= 1) {
+        this.editor.revealLineInCenter(line);
+        this.editor.setPosition({ lineNumber: line, column: 1 });
+        this.editor.focus();
+      }
+      this.hooks.onActiveChanged(path);
     }
-
     this.renderTabbar();
-    this.hooks.onActiveChanged(path);
+  }
+
+  private activate(path: string, line?: number) {
+    // Un archivo nuevo se abre en la columna con el foco (como VSCode).
+    this.activateIn(path, this.tabCol.get(path) ?? this.focusCol, line);
   }
 
   closeTab(path: string) {
     const idx = this.tabs.findIndex((t) => t.path === path);
     if (idx < 0) return;
     const [removed] = this.tabs.splice(idx, 1);
+    this.tabCol.delete(path);
     const lang = languageIdFor(path);
     if (lang) void api.lspDidClose(path, lang);
+
+    // La columna 2 salta al siguiente tab asignado a ella, si lo hay.
+    if (this.col2Active === path) {
+      const next2 = this.tabs.find((t) => (this.tabCol.get(t.path) ?? 1) === 2);
+      if (next2 && this.secondEditor) {
+        this.secondEditor.setModel(next2.model);
+        this.col2Active = next2.path;
+      } else {
+        this.col2Active = null;
+        this.secondEditor?.setModel(null);
+      }
+    }
+
     if (this.active === path) {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
       if (next) {
-        this.activate(next.path);
+        this.activateIn(next.path, 1);
       } else {
         this.active = null;
         this.editor.getDomNode()?.style.setProperty("display", "none");
@@ -379,17 +472,26 @@ export class EditorManager {
     } else {
       this.renderTabbar();
     }
-    if (removed && !removed.model.isDisposed()) removed.model.dispose();
+    if (removed) {
+      // El modelo puede estar mostrado también en la columna 2 del split.
+      if (this.secondEditor?.getModel() === removed.model) this.secondEditor.setModel(null);
+      if (!removed.model.isDisposed()) removed.model.dispose();
+    }
   }
 
   async saveActive(): Promise<boolean> {
-    if (!this.active) return false;
+    return this.savePath(this.active);
+  }
+
+  /** Guarda el tab de la ruta dada (columna 1 o 2 del split). */
+  async savePath(path: string | null): Promise<boolean> {
+    if (!path) return false;
     try {
-      const tab = this.tabs.find((t) => t.path === this.active);
+      const tab = this.tabs.find((t) => t.path === path);
       if (!tab) return false;
-      await api.saveFile(this.active, tab.model.getValue());
-      const lang = languageIdFor(this.active);
-      if (lang) void api.lspDidSave(this.active, lang);
+      await api.saveFile(path, tab.model.getValue());
+      const lang = languageIdFor(path);
+      if (lang) void api.lspDidSave(path, lang);
       if (tab.dirty) {
         tab.dirty = false;
         this.renderTabbar();
@@ -409,21 +511,82 @@ export class EditorManager {
     return f ? f.stem : basename(this.active);
   }
 
+  // ---------------------------------------------------------------------------
+  // Split view (estilo VSCode): dos columnas con pestañas activas por columna
+  // ---------------------------------------------------------------------------
+
+  /** ¿Hay dos columnas de editor? */
+  isSplit(): boolean {
+    return this.secondEditor != null;
+  }
+
+  /** Alterna entre 1 y 2 columnas. */
+  toggleSplit() {
+    if (this.secondEditor) this.unsplitEditor();
+    else this.splitEditor();
+  }
+
+  /** Divide el área del editor: la nota activa se abre a la derecha. */
+  splitEditor() {
+    if (this.secondEditor) return;
+    this.host.classList.add("split");
+    this.pane2 = document.createElement("div");
+    this.pane2.className = "editor-pane";
+    this.pane2.id = "pane-2";
+    this.host.appendChild(this.pane2);
+
+    // Segunda instancia de Monaco independiente (comparte los ITextModel).
+    this.secondEditor = monaco.editor.create(this.pane2, EditorManager.editorOptions());
+    this.secondEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      void this.savePath(this.col2Active);
+    });
+    this.secondEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyJ, () => togglePanel());
+    this.secondEditor.onDidFocusEditorText(() => (this.focusCol = 2));
+
+    // La nota activa pasa a la columna derecha (comportamiento "Split in two").
+    if (this.active) this.activateIn(this.active, 2);
+    this.renderTabbar();
+  }
+
+  /** Vuelve a 1 columna: cierra la segunda instancia de Monaco. */
+  unsplitEditor() {
+    if (!this.secondEditor) return;
+    this.secondEditor.dispose();
+    this.secondEditor = null;
+    this.pane2?.remove();
+    this.pane2 = null;
+    this.col2Active = null;
+    this.host.classList.remove("split");
+    // Todos los tabs vuelven a la columna 1.
+    this.tabCol.clear();
+    this.focusCol = 1;
+    this.renderTabbar();
+    this.editor.focus();
+  }
+
   renderTabbar() {
     const bar = document.getElementById("tabbar");
     if (!bar) return;
     bar.innerHTML = "";
     let dragIndex = -1;
     this.tabs.forEach((tab, idx) => {
+      const col = this.tabCol.get(tab.path) ?? 1;
+      const isActive =
+        tab.path === this.active || (!!this.secondEditor && tab.path === this.col2Active);
       const el = document.createElement("div");
-      el.className = "tab" + (tab.path === this.active ? " active" : "");
+      el.className =
+        "tab" +
+        (isActive ? " active" : "") +
+        (col === 2 && this.secondEditor ? " col2" : "");
+      el.title = col === 2 && this.secondEditor ? `${basename(tab.path)} — columna 2` : basename(tab.path);
       el.draggable = true;
       el.innerHTML = `${icons.file}<span>${basename(tab.path)}</span>${
         tab.dirty ? '<span class="dirty">●</span>' : ""
       }<button class="close" title="Cerrar">✕</button>`;
       el.addEventListener("click", (ev) => {
         if ((ev.target as HTMLElement).closest(".close")) return;
-        void this.openFile(tab.path);
+        // Un tab se activa en SU columna actual (una pestaña activa por columna).
+        void this.activateIn(tab.path, col);
       });
       el.addEventListener("mousedown", (ev) => {
         if (ev.button === 1) {

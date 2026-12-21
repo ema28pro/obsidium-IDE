@@ -3,6 +3,7 @@ mod ext_host;
 mod lsp;
 mod settings;
 mod state;
+mod terminal;
 mod watcher;
 
 pub fn run() {
@@ -36,6 +37,11 @@ pub fn run() {
             ext_host::ext_open,
             ext_host::ext_change,
             ext_host::ext_provide,
+            ext_host::ext_request,
+            terminal::terminal_create,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
             settings::get_settings,
             settings::save_settings,
         ])

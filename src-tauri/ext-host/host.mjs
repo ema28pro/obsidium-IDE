@@ -9,6 +9,26 @@
 //   ← {"id":1,"result":{...}}
 //   ← {"method":"log","params":"..."}          (notificación)
 //   ← {"method":"diagnostics","params":{...}}  (notificación)
+//
+// Métodos (requests con id, llamables desde Rust con request() genérico):
+//   ping { extensionsDir? } · load { path } · openText/changeText { path, text }
+//   provide { path, language, line, character }            → CompletionItem[]
+//   provideFormatting { path, language, options?, range? }  → TextEdit[] planos
+//   command { name, args? } · shutdown {}
+//   resolveQuickPick { id, picked? } · resolveInputBox { id, value? }
+//   resolveMessage { id, picked? }            (resuelven promesas pendientes de UI)
+//
+// Notificaciones (sin id):
+//   log, diagnostics, provider_registered,
+//   theme { name, colors }                                    (tema declarado)
+//   window_message { id?, kind, message, items }              (UI pendiente)
+//   window_quickpick { id, items, placeHolder?, ... }         (UI pendiente)
+//   window_inputbox { id, placeholder?, value?, ... }         (UI pendiente)
+//
+// Las UI "pendientes" (quickpick/inputbox/mensajes con items) van con un `id`
+// (`uiN`): el host guarda el resolver en `pendingUi` y el frontend responde
+// más tarde con resolveQuickPick/resolveInputBox/resolveMessage. Ver
+// src-tauri/EXT-API-NOTES.md para firmas exactas.
 
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -24,6 +44,12 @@ const require = createRequire(import.meta.url);
 
 const commands = new Map();
 const warned = new Set();
+
+// Promesas de UI pendientes: id (`uiN`) → { resolve, original? }.
+// `original` guarda los items tal como los pasó la extensión (strings u
+// objetos) para devolver el item elegido, no su representación plana.
+const pendingUi = new Map();
+let uiSeq = 0;
 
 function send(msg) {
   try {
@@ -58,17 +84,64 @@ const realApi = {
     },
   },
   window: {
-    showInformationMessage: (msg) => {
-      notify("window_message", { kind: "info", message: String(msg) });
-      return Promise.resolve(undefined);
+    // Documento falso del último openText/changeText (null si no hay ninguno).
+    // Getter para calcularlo en el momento del acceso.
+    get activeTextEditor() {
+      if (!lastOpenPath || !textMap.has(lastOpenPath)) return null;
+      const doc = makeDocument(lastOpenPath, languageFromPath(lastOpenPath));
+      const pos = new realApi.Position(0, 0);
+      return {
+        document: doc,
+        selection: { anchor: pos, active: pos, start: pos, end: pos },
+        // edit() es mínima: expone un builder sin efecto real. Las ediciones de
+        // verdad llegan al núcleo vía los TextEdits de los proveedores.
+        edit: async (cb) => {
+          try {
+            cb({
+              replace: () => {},
+              insert: () => {},
+              delete: () => {},
+              setEndOfLine: () => {},
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      };
     },
-    showWarningMessage: (msg) => {
-      notify("window_message", { kind: "warning", message: String(msg) });
-      return Promise.resolve(undefined);
+    showInformationMessage: (msg, ...rest) => showMessage("info", msg, ...rest),
+    showWarningMessage: (msg, ...rest) => showMessage("warning", msg, ...rest),
+    showErrorMessage: (msg, ...rest) => showMessage("error", msg, ...rest),
+    // UI asíncrona: notificamos con un id y devolvemos una promesa que el
+    // frontend resuelve más tarde con resolveQuickPick { id, picked }.
+    showQuickPick(items, options) {
+      const original = Array.isArray(items) ? [...items] : [];
+      const id = `ui${++uiSeq}`;
+      return new Promise((resolve) => {
+        pendingUi.set(id, { resolve, original });
+        notify("window_quickpick", {
+          id,
+          items: original.map(normalizeQuickItem),
+          placeHolder: options?.placeHolder,
+          canPickMany: options?.canPickMany ?? false,
+          ignoreFocusOut: options?.ignoreFocusOut ?? false,
+        });
+      });
     },
-    showErrorMessage: (msg) => {
-      notify("window_message", { kind: "error", message: String(msg) });
-      return Promise.resolve(undefined);
+    // Igual pero con resolveInputBox { id, value } (value omitido/null → undefined).
+    showInputBox(options) {
+      const id = `ui${++uiSeq}`;
+      return new Promise((resolve) => {
+        pendingUi.set(id, { resolve });
+        notify("window_inputbox", {
+          id,
+          placeholder: options?.placeHolder,
+          value: options?.value,
+          prompt: options?.prompt,
+          password: options?.password ?? false,
+        });
+      });
     },
     createOutputChannel: (name) => ({
       name,
@@ -77,14 +150,38 @@ const realApi = {
       show: () => {},
       dispose: () => {},
     }),
-    activeTextEditor: null,
   },
   workspace: {
     workspaceFolders: [],
+    name: undefined,
     getConfiguration: () => ({ get: () => undefined, has: () => false }),
     onDidSaveTextDocument: () => ({ dispose() {} }),
-    openTextDocument: async () => {
-      throw new Error("workspace.openTextDocument no está implementado todavía");
+    // No-op deliberado: el host NO conoce la ruta del vault del usuario (esa
+    // ruta vive en el núcleo Rust). Implementarlo con node:fs sobre
+    // extensionsDirPath sería el alcance equivocado. Ver EXT-API-NOTES.md.
+    findFiles: (include, exclude) => {
+      warnNotImplemented(
+        "workspace.findFiles",
+        "requiere integración con el núcleo Rust (el host no conoce la ruta del vault del usuario); devuelve undefined en lugar de Uri[]"
+      );
+      return Promise.resolve(undefined);
+    },
+    openTextDocument: (uriOrPath) => {
+      warnNotImplemented(
+        "workspace.openTextDocument",
+        "requiere integración con el núcleo Rust (el host no conoce la ruta del vault del usuario); devuelve undefined en lugar de TextDocument"
+      );
+      return Promise.resolve(undefined);
+    },
+    onDidChangeTextDocument: () => ({ dispose() {} }),
+    onDidOpenTextDocument: () => ({ dispose() {} }),
+    onWillSaveTextDocument: () => ({ dispose() {} }),
+    applyEdit: () => {
+      warnNotImplemented(
+        "workspace.applyEdit",
+        "requiere integración con el núcleo Rust para aplicar WorkspaceEdit a la UI; devuelve false"
+      );
+      return Promise.resolve(false);
     },
   },
   languages: {
@@ -94,6 +191,20 @@ const realApi = {
       providers.set(id, { langs, triggerCharacters, provider });
       notify("provider_registered", { id, languages: langs, triggerCharacters });
       return { dispose() { providers.delete(id); } };
+    },
+    // Formateo de documento completo: provider.provideDocumentFormattingEdits(
+    // document, options, token) → TextEdit[].
+    registerDocumentFormattingEditProvider(selector, provider) {
+      const id = `f${++formatterSeq}`;
+      formatters.set(id, { langs: normalizeSelector(selector), provider, range: false });
+      return { dispose() { formatters.delete(id); } };
+    },
+    // Formateo de un rango: provider.provideDocumentRangeFormattingEdits(
+    // document, range, options, token) → TextEdit[].
+    registerDocumentRangeFormattingEditProvider(selector, provider) {
+      const id = `f${++formatterSeq}`;
+      formatters.set(id, { langs: normalizeSelector(selector), provider, range: true });
+      return { dispose() { formatters.delete(id); } };
     },
     registerHoverProvider: () => ({ dispose() {} }),
     createDiagnosticCollection: (name) => ({
@@ -132,6 +243,26 @@ const realApi = {
     constructor(sl, sc, el, ec) {
       this.start = { line: sl, character: sc };
       this.end = { line: el ?? sl, character: ec ?? sc };
+    }
+  },
+  // TextEdit: { range, newText }. Necesario para los proveedores de formateo
+  // (antes `new vscode.TextEdit(...)` caía en el Proxy y devolvía undefined).
+  TextEdit: class TextEdit {
+    constructor(range, newText) {
+      this.range = range;
+      this.newText = newText;
+    }
+    static replace(range, newText) {
+      return new TextEdit(range, newText);
+    }
+    static insert(position, newText) {
+      return new TextEdit(
+        new realApi.Range(position.line, position.character, position.line, position.character),
+        newText
+      );
+    }
+    static delete(range) {
+      return new TextEdit(range, "");
     }
   },
   Position: class {
@@ -203,8 +334,94 @@ let extensionsDirPath = null;
 // Proveedores registrados por la extensión (puenteados a Monaco desde Rust).
 const providers = new Map();
 let providerSeq = 0;
+// Proveedores de formateo (los atiende el propio host vía "provideFormatting").
+const formatters = new Map(); // id → { langs, provider, range }
+let formatterSeq = 0;
 // Texto de los documentos abiertos (lo envía el núcleo Rust).
 const textMap = new Map();
+// Último documento abierto (para window.activeTextEditor).
+let lastOpenPath = null;
+
+// Idioma aproximado a partir de la extensión del archivo (para el documento
+// falso de activeTextEditor; el núcleo no nos envía el language id).
+function languageFromPath(p) {
+  const ext = path.extname(p).slice(1).toLowerCase();
+  const map = {
+    js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript",
+    ts: "typescript", tsx: "typescript",
+    json: "json", md: "markdown", css: "css", scss: "scss", html: "html",
+    py: "python", rs: "rust", go: "go", toml: "toml", yaml: "yaml", yml: "yaml",
+    xml: "xml", sql: "sql", sh: "shellscript",
+  };
+  return map[ext] ?? "plaintext";
+}
+
+// Warning único para APIs no-op deliberadas (documentadas en EXT-API-NOTES.md).
+function warnNotImplemented(api, detail) {
+  const key = `noop:${api}`;
+  if (warned.has(key)) return;
+  warned.add(key);
+  notify("log", `vscode.${api} no está implementado en Obsidium: ${detail}`);
+}
+
+// Items de quickpick/mensajes → representación plana para el frontend.
+function normalizeQuickItem(item) {
+  if (typeof item === "string") return { label: item };
+  return {
+    label: item?.label ?? "",
+    description: item?.description,
+    detail: item?.detail,
+  };
+}
+function normalizeMessageItem(item) {
+  if (typeof item === "string") return { title: item };
+  return { title: item?.title ?? "", isCloseAffordance: !!item?.isCloseAffordance };
+}
+
+// Mensajes de window.*: si hay items (strings, MessageItem, o un array de
+// ellos en el segundo parámetro) la promesa queda pendiente hasta que el
+// frontend responda con resolveMessage { id, picked }. Sin items, resuelve
+// undefined inmediatamente (igual que antes).
+function showMessage(kind, message, ...rest) {
+  const original = [];
+  for (const r of rest) {
+    if (Array.isArray(r)) original.push(...r);
+    else if (typeof r === "string") original.push(r);
+    else if (r && typeof r === "object" && "title" in r) original.push(r);
+    // Los objetos tipo MessageOptions ({ modal: true }) se ignoran.
+  }
+  if (!original.length) {
+    notify("window_message", { kind, message: String(message), items: [] });
+    return Promise.resolve(undefined);
+  }
+  const id = `ui${++uiSeq}`;
+  return new Promise((resolve) => {
+    pendingUi.set(id, { resolve, original });
+    notify("window_message", { id, kind, message: String(message), items: original.map(normalizeMessageItem) });
+  });
+}
+
+// Resuelve una promesa de UI pendiente. `picked` acepta:
+//   - número → índice en los items originales (recomendado para el frontend)
+//   - string → primer item cuyo label/title coincida
+//   - null/undefined/otro → undefined (cancelado/despedido)
+// Devuelve true si había una promesa pendiente con ese id.
+function resolvePending(id, picked) {
+  const entry = pendingUi.get(id);
+  if (!entry) return false;
+  pendingUi.delete(id);
+  let value;
+  if (typeof picked === "number" && entry.original) {
+    value = entry.original[picked];
+  } else if (typeof picked === "string" && entry.original) {
+    value = entry.original.find((it) => {
+      const label = typeof it === "string" ? it : (it?.label ?? it?.title);
+      return label === picked;
+    });
+  }
+  entry.resolve(value);
+  return true;
+}
 
 function normalizeSelector(selector) {
   const langs = [];
@@ -264,7 +481,7 @@ function makeDocument(p, language) {
 }
 
 // Reporte honesto de compatibilidad según lo que la extensión declara.
-const SUPPORTED_CONTRIBS = new Set(["commands", "languages", "keybindings", "configuration", "snippets"]);
+const SUPPORTED_CONTRIBS = new Set(["commands", "languages", "keybindings", "configuration", "snippets", "themes"]);
 function compatibilityReport(m) {
   const supported = [];
   const unsupported = [];
@@ -300,6 +517,8 @@ async function loadExtension(p) {
   } else if (typeof mod === "function") {
     await mod(context);
   }
+  // Si la extensión declara contribuciones de tema, notificamos sus colores.
+  loadThemes(p);
   return {
     name: manifest.displayName ?? manifest.name,
     id: manifest.publisher ? `${manifest.publisher}.${manifest.name}` : manifest.name,
@@ -340,6 +559,82 @@ async function provideCompletions({ path, language, line, character }) {
   }));
 }
 
+// Serializa posiciones/rangos/TextEdits a JSON plano (los proveedores pueden
+// devolver instancias de vscode.Range / vscode.TextEdit o objetos planos).
+function serializePosition(p) {
+  return { line: p?.line ?? 0, character: p?.character ?? 0 };
+}
+function serializeRange(r) {
+  if (r && r.start && r.end) {
+    return { start: serializePosition(r.start), end: serializePosition(r.end) };
+  }
+  return { start: serializePosition(undefined), end: serializePosition(undefined) };
+}
+function serializeTextEdit(e) {
+  if (e == null) return null;
+  if (typeof e === "string") {
+    return { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: e };
+  }
+  return { range: serializeRange(e.range), newText: String(e.newText ?? "") };
+}
+
+// Itera los proveedores de formateo registrados que acepten `language` y
+// devuelve los TextEdits serializados [{ range: {start,end}, newText }].
+async function provideFormatting({ path: docPath, language, options, range }) {
+  const doc = makeDocument(docPath, language);
+  const fmtOptions = options ?? { tabSize: 4, insertSpaces: true };
+  const token = { isCancelled: false };
+  const edits = [];
+  for (const [, f] of formatters) {
+    if (f.langs.length && !f.langs.includes(language)) continue;
+    try {
+      let result;
+      if (f.range) {
+        // Rango pedido por el frontend, o el documento completo por defecto.
+        const r = range
+          ? new realApi.Range(range.start.line, range.start.character, range.end.line, range.end.character)
+          : new realApi.Range(
+              0, 0,
+              doc.lineCount - 1,
+              doc.lineAt(doc.lineCount - 1).text.length
+            );
+        result = await f.provider.provideDocumentRangeFormattingEdits(doc, r, fmtOptions, token);
+      } else {
+        result = await f.provider.provideDocumentFormattingEdits(doc, fmtOptions, token);
+      }
+      if (Array.isArray(result)) edits.push(...result);
+    } catch (e) {
+      notify("log", `error en proveedor de formateo: ${e?.message ?? e}`);
+    }
+  }
+  return edits.map(serializeTextEdit).filter(Boolean);
+}
+
+// Temas declarados en contributes.themes: leemos el primer JSON de tema
+// (formato VSCode) y notificamos `theme` { name, colors } con los workbench
+// colors (editor.background, sideBar.background, statusBar.background, ...).
+// Nota: se notifica el primer tema declarado; la selección activa la haría el
+// núcleo/frontend (aquí no conocemos cuál está aplicado).
+function loadThemes(p) {
+  const themes = manifest?.contributes?.themes;
+  if (!Array.isArray(themes) || !themes.length) return;
+  const first = themes[0];
+  if (!first?.path) return;
+  const themePath = path.resolve(p, first.path);
+  if (!fs.existsSync(themePath)) {
+    notify("log", `tema declarado no encontrado: ${first.path}`);
+    return;
+  }
+  try {
+    const data = JSON.parse(fs.readFileSync(themePath, "utf8"));
+    const colors = data.colors ?? {};
+    notify("theme", { name: first.label ?? data.name ?? manifest.name, colors });
+    notify("log", `tema cargado: ${first.label ?? data.name ?? manifest.name} (${Object.keys(colors).length} colores)`);
+  } catch (e) {
+    notify("log", `error leyendo el tema: ${e?.message ?? e}`);
+  }
+}
+
 async function runCommand(name, args) {
   const fn = commands.get(name);
   if (!fn) throw new Error(`comando no registrado: ${name}`);
@@ -366,13 +661,27 @@ rl.on("line", (line) => {
       }
       if (method === "openText") {
         textMap.set(params.path, String(params.text ?? ""));
+        lastOpenPath = params.path;
         return true;
       }
       if (method === "changeText") {
         textMap.set(params.path, String(params.text ?? ""));
+        lastOpenPath = params.path;
         return true;
       }
       if (method === "provide") return provideCompletions(params);
+      if (method === "provideFormatting") return provideFormatting(params);
+      // Resolución de UI pendiente (ver pendingUi / resolvePending arriba).
+      if (method === "resolveQuickPick") return resolvePending(params.id, params.picked);
+      if (method === "resolveMessage") return resolvePending(params.id, params.picked);
+      if (method === "resolveInputBox") {
+        const entry = pendingUi.get(params.id);
+        if (!entry) return false;
+        pendingUi.delete(params.id);
+        // value null/omitido → undefined (cancelado); string → tal cual.
+        entry.resolve(typeof params.value === "string" ? params.value : undefined);
+        return true;
+      }
       if (method === "load") return loadExtension(params.path);
       if (method === "command") return runCommand(params.name, params.args);
       if (method === "shutdown") {

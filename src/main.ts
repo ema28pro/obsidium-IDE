@@ -9,6 +9,7 @@ import { initSearchPanel } from "./search";
 import { GraphView } from "./graph";
 import { initQuickOpen } from "./quickopen";
 import { icons } from "./icons";
+import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
 
 // ---------------------------------------------------------------------------
 // Referencias del DOM
@@ -51,6 +52,11 @@ const graph = new GraphView($("graph-canvas"), {
   close: () => graph.hide(),
 });
 
+// Panel inferior estilo VSCode (Problemas / Output)
+initBottomPanel({
+  openFile: (path, line) => void editor.openFile(path, line),
+});
+
 initQuickOpen({
   openFile: (path) => void editor.openFile(path),
   commands: () => [
@@ -64,6 +70,9 @@ initQuickOpen({
     },
     { id: "graph", title: "Grafo del vault", run: () => state.index && graph.show(state.index.graph) },
     { id: "save", title: "Guardar (Ctrl+S)", run: () => void editor.saveActive() },
+    { id: "split", title: "Dividir editor", run: () => { editor.toggleSplit(); updateSplitButton(); } },
+    { id: "problems", title: "Mostrar problemas (Ctrl+J)", run: () => togglePanel(true) },
+    { id: "output", title: "Mostrar output", run: () => togglePanel(true) },
     { id: "ext-install", title: "Instalar extensión (.vsix)…", run: () => void installExtension() },
     { id: "ext-list", title: "Extensiones instaladas", run: () => void listExtensions() },
     {
@@ -235,10 +244,27 @@ $("btn-new-note").addEventListener("click", () => void newNote());
 
 $("graph-close").addEventListener("click", () => graph.hide());
 
+// ---------------------------------------------------------------------------
+// Split view del editor
+// ---------------------------------------------------------------------------
+
+function updateSplitButton() {
+  $("btn-split").classList.toggle("active", editor.isSplit());
+}
+$("btn-split").addEventListener("click", () => {
+  editor.toggleSplit();
+  updateSplitButton();
+});
+
 window.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === "Escape" && !$("graph-overlay").classList.contains("hidden")) {
     graph.hide();
+  }
+  // Ctrl+J: panel inferior (Problemas / Output)
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "j") {
+    e.preventDefault();
+    togglePanel();
   }
   if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
@@ -322,7 +348,14 @@ function renderStatus() {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  // Errores JS no capturados también aparecen en el canal Output
+  window.addEventListener("error", (e) => logOutput(`⚠ ${e.message}`));
   void refreshLspStatus();
+  // APIs de extensiones: mensajes/quickpick/inputbox y temas
+  void listen<Record<string, unknown>>("ext-ui", (ev) => handleExtUi(ev.payload));
+  void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
+    applyExtTheme(ev.payload)
+  );
   try {
     settings = await api.getSettings();
     if (settings.lastVault) {
@@ -335,6 +368,85 @@ async function init() {
 }
 
 void init();
+
+// ---------------------------------------------------------------------------
+// APIs de extensiones: mensajes, quick pick, input box y temas
+// ---------------------------------------------------------------------------
+
+/** Traduce los colores del tema de la extensión a nuestras CSS variables. */
+const THEME_VAR_MAP: Record<string, string> = {
+  "editor.background": "--bg",
+  "sideBar.background": "--bg-alt",
+  "activityBar.background": "--bg-panel",
+  "statusBar.background": "--accent",
+  "statusBar.noFolderBackground": "--accent",
+  "focusBorder": "--accent2",
+  "list.activeSelectionBackground": "--list-active",
+};
+
+function applyExtTheme(theme: { name?: string; colors?: Record<string, string> }) {
+  const colors = theme.colors ?? {};
+  let applied = 0;
+  for (const [key, cssVar] of Object.entries(THEME_VAR_MAP)) {
+    const value = colors[key];
+    if (value) {
+      document.documentElement.style.setProperty(cssVar, value);
+      applied++;
+    }
+  }
+  if (applied > 0) {
+    logOutput(`🎨 Tema "${theme.name ?? "sin nombre"}" aplicado (${applied} colores)`);
+  }
+}
+
+function pickIndex(title: string, items: unknown[]): number | null {
+  const list = items
+    .map((it, i) => {
+      const label =
+        typeof it === "string" ? it : (it as { label?: string })?.label ?? JSON.stringify(it);
+      return `${i}) ${label}`;
+    })
+    .join("\n");
+  const raw = prompt(`${title}\n\n${list}`);
+  if (raw == null) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isInteger(n) && n >= 0 && n < items.length ? n : null;
+}
+
+/** Resuelve las UIs pendientes del extension host (MVP: prompt/confirm). */
+function handleExtUi(p: Record<string, unknown>) {
+  const id = typeof p.id === "string" ? p.id : null;
+  const message = typeof p.message === "string" ? p.message : undefined;
+
+  // window_message sin items: solo informativo.
+  if (message !== undefined && !Array.isArray(p.items)) {
+    const kind = typeof p.kind === "string" ? p.kind : "info";
+    const icon = kind === "error" ? "❌" : kind === "warning" ? "⚠️" : "ℹ️";
+    logOutput(`${icon} [extensión] ${message}`);
+    return;
+  }
+
+  if (!id) return;
+
+  if (Array.isArray(p.items) && message !== undefined) {
+    // showInformationMessage(msg, items)
+    const idx = pickIndex(`${message}`, p.items);
+    void api.extRequest("resolveMessage", { id, picked: idx });
+    return;
+  }
+
+  if (Array.isArray(p.items)) {
+    // showQuickPick
+    const idx = pickIndex("Elige una opción:", p.items);
+    void api.extRequest("resolveQuickPick", { id, picked: idx });
+    return;
+  }
+
+  // showInputBox
+  const placeholder = typeof p.placeholder === "string" ? p.placeholder : "Entrada:";
+  const value = prompt(placeholder, typeof p.value === "string" ? p.value : "");
+  void api.extRequest("resolveInputBox", { id, value: value ?? undefined });
+}
 
 // El backend emite `vault-changed` cuando el watcher detecta cambios en disco.
 void listen<{ paths: string[] }>("vault-changed", async () => {

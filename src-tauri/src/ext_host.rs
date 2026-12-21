@@ -203,11 +203,22 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
     let extensions = extensions_dir(app);
     let process = tauri::async_runtime::spawn_blocking(move || {
         ExtHostProcess::spawn(&host_script(), move |method, params| match method {
-            "log" | "window_message" => {
+            "log" => {
                 let _ = app2.emit("ext-log", params.clone());
+            }
+            // UI pendiente del extension host: el frontend escucha un único
+            // evento "ext-ui" con el objeto completo (id, kind, items, ...) y
+            // responde con resolveMessage/resolveQuickPick/resolveInputBox vía
+            // el request() genérico. Ver src-tauri/EXT-API-NOTES.md.
+            "window_message" | "window_quickpick" | "window_inputbox" => {
+                let _ = app2.emit("ext-ui", params.clone());
             }
             "diagnostics" => {
                 let _ = app2.emit("ext-diagnostics", params.clone());
+            }
+            // Tema declarado por la extensión (contributes.themes): { name, colors }.
+            "theme" => {
+                let _ = app2.emit("ext-theme", params.clone());
             }
             _ => {}
         })
@@ -413,6 +424,21 @@ pub async fn ext_provide(
         },
         _ => Vec::new(),
     })
+}
+
+/// Request genérico al extension host (métodos documentados en
+/// EXT-API-NOTES.md: provideFormatting, resolveQuickPick, resolveInputBox,
+/// resolveMessage…).
+#[tauri::command]
+pub async fn ext_request(app: AppHandle, method: String, params: Option<Value>) -> Result<Value, String> {
+    let Some(host) = host_slot().lock().unwrap().clone() else {
+        return Err("extension host no está corriendo".into());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        host.request(&method, &params.unwrap_or(Value::Null), Duration::from_secs(15))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Ejecuta un comando registrado por una extensión.
