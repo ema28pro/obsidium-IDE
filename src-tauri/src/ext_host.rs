@@ -354,6 +354,67 @@ pub async fn ext_load(app: AppHandle, extension_path: String) -> Result<Value, S
     .map_err(|e| e.to_string())?
 }
 
+/// Notifica al extension host el contenido de un documento abierto.
+#[tauri::command]
+pub async fn ext_open(app: AppHandle, path: String, text: String) -> Result<(), String> {
+    let Some(host) = host_slot().lock().unwrap().clone() else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        host.request("openText", &serde_json::json!({ "path": path, "text": text }), Duration::from_secs(5))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Notifica un cambio de documento (el extension host guarda el texto para
+/// los proveedores de la extensión).
+#[tauri::command]
+pub async fn ext_change(app: AppHandle, path: String, text: String) -> Result<(), String> {
+    let Some(host) = host_slot().lock().unwrap().clone() else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        host.request("changeText", &serde_json::json!({ "path": path, "text": text }), Duration::from_secs(5))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Pide completado a los proveedores de las extensiones activas.
+#[tauri::command]
+pub async fn ext_provide(
+    app: AppHandle,
+    path: String,
+    language: String,
+    line: u32,
+    character: u32,
+) -> Result<Vec<Value>, String> {
+    let Some(host) = host_slot().lock().unwrap().clone() else {
+        return Ok(Vec::new());
+    };
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        host.request(
+            "provide",
+            &serde_json::json!({ "path": path, "language": language, "line": line, "character": character }),
+            Duration::from_secs(10),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // El host devuelve items o un objeto con items; normalizamos a lista.
+    Ok(match result {
+        Value::Array(items) => items,
+        Value::Object(map) => match map.get("items") {
+            Some(Value::Array(items)) => items.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    })
+}
+
 /// Ejecuta un comando registrado por una extensión.
 #[tauri::command]
 pub async fn ext_command(

@@ -10,6 +10,7 @@ pub fn run() {
         .manage(state::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::pick_vault,
+            commands::pick_file,
             commands::open_vault,
             commands::get_index,
             commands::read_file,
@@ -32,6 +33,9 @@ pub fn run() {
             ext_host::ext_install,
             ext_host::ext_load,
             ext_host::ext_command,
+            ext_host::ext_open,
+            ext_host::ext_change,
+            ext_host::ext_provide,
             settings::get_settings,
             settings::save_settings,
         ])

@@ -126,6 +126,32 @@ export const api = {
   lspDiagnostics: (path: string) =>
     invoke<LspDiagnostic[]>("lsp_diagnostics", { path }).catch(() => []),
   lspStatus: () => invoke<LspServerStatus[]>("lsp_status"),
+  pickFile: () => invoke<string | null>("pick_file"),
+  extStatus: () =>
+    invoke<{ runtime: string; runtimeAvailable: boolean; running: boolean; extensions: string[] }>(
+      "ext_status"
+    ),
+  extInstall: (vsixPath: string) => invoke<Record<string, unknown>>("ext_install", { vsixPath }),
+  extLoad: (extensionPath: string) =>
+    invoke<{
+      name: string;
+      id: string;
+      version: string;
+      activated: boolean;
+      commands: string[];
+      compatibility?: { supported: string[]; unsupported: string[] };
+    }>("ext_load", { extensionPath }).catch((e) => {
+      alert(`No se pudo activar la extensión: ${e}`);
+      return null;
+    }),
+  extCommand: (name: string, args?: unknown[]) =>
+    invoke<unknown>("ext_command", { name, args: args ?? null }),
+  extOpen: (path: string, text: string) =>
+    invoke<void>("ext_open", { path, text }).catch(() => {}),
+  extChange: (path: string, text: string) =>
+    invoke<void>("ext_change", { path, text }).catch(() => {}),
+  extProvide: (path: string, language: string, line: number, character: number) =>
+    invoke<LspCompletionItem[]>("ext_provide", { path, language, line, character }).catch(() => []),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
 };

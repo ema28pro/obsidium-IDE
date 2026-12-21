@@ -195,8 +195,15 @@ function registerLspProviders() {
           position.lineNumber - 1,
           position.column - 1
         );
+        // Extensiones activas: sus proveedores se suman a los del LSP.
+        const extItems = await api.extProvide(
+          path,
+          lang,
+          position.lineNumber - 1,
+          position.column - 1
+        );
         return {
-          suggestions: items.map((item) => {
+          suggestions: [...items, ...extItems].map((item) => {
             const label = typeof item.label === "string" ? item.label : item.label.value;
             return {
               label,
@@ -246,7 +253,9 @@ function scheduleLspChange(path: string, model: monaco.editor.ITextModel) {
     path,
     setTimeout(() => {
       if (model.isDisposed()) return;
-      void api.lspDidChange(path, lang, model.getValue());
+      const text = model.getValue();
+      void api.lspDidChange(path, lang, text);
+      void api.extChange(path, text); // extensiones: texto fresco
     }, 700)
   );
 }
@@ -324,6 +333,8 @@ export class EditorManager {
           if (ds.length) applyDiagnostics({ path, diagnostics: ds });
         });
       }
+      // Extension host: comparte el texto del documento con las extensiones.
+      void api.extOpen(path, content);
       this.tabs.push(tab);
     }
     this.activate(tab.path, line);

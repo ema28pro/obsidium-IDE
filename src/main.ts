@@ -55,6 +55,8 @@ initQuickOpen({
     },
     { id: "graph", title: "Grafo del vault", run: () => state.index && graph.show(state.index.graph) },
     { id: "save", title: "Guardar (Ctrl+S)", run: () => void editor.saveActive() },
+    { id: "ext-install", title: "Instalar extensión (.vsix)…", run: () => void installExtension() },
+    { id: "ext-list", title: "Extensiones instaladas", run: () => void listExtensions() },
     {
       id: "reload",
       title: "Recargar índice del vault",
@@ -148,8 +150,39 @@ async function openNotesVault() {
   await openVaultPath(path);
 }
 
-async function newNote() {
-  const name = prompt("Nombre de la nota (sin .md):");
+async function installExtension() {
+  const file = await api.pickFile();
+  if (!file) return;
+  try {
+    const res = await api.extInstall(file);
+    const loaded = await api.extLoad(String(res.path));
+    if (!loaded) return;
+    const rep = loaded.compatibility;
+    const lines = [
+      `✅ ${loaded.name} v${loaded.version} — activada`,
+      loaded.commands.length ? `Comandos: ${loaded.commands.join(", ")}` : "Sin comandos",
+      rep?.supported?.length ? `Soportado: ${rep.supported.join(", ")}` : "",
+      rep?.unsupported?.length ? `⚠ Sin soporte aún: ${rep.unsupported.join(", ")}` : "",
+    ].filter(Boolean);
+    alert(lines.join("\n"));
+  } catch (e) {
+    alert(`No se pudo instalar: ${e}`);
+  }
+}
+
+async function listExtensions() {
+  const st = await api.extStatus();
+  const lines = [
+    `Runtime: ${st.runtime} ${st.runtimeAvailable ? "✓ disponible" : "✗ no disponible"}`,
+    `Extension host: ${st.running ? "corriendo" : "detenido"}`,
+    "",
+    "Instaladas:",
+    st.extensions.length ? "  " + st.extensions.join("\n  ") : "  (ninguna)",
+  ];
+  alert(lines.join("\n"));
+}
+
+async function newNote() {  const name = prompt("Nombre de la nota (sin .md):");
   if (!name?.trim()) return;
   const path = `${name.trim()}.md`;
   try {

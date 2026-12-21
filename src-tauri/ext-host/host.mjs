@@ -88,7 +88,13 @@ const realApi = {
     },
   },
   languages: {
-    registerCompletionItemProvider: () => ({ dispose() {} }),
+    registerCompletionItemProvider(selector, provider, ...triggerCharacters) {
+      const id = `p${++providerSeq}`;
+      const langs = normalizeSelector(selector);
+      providers.set(id, { langs, triggerCharacters, provider });
+      notify("provider_registered", { id, languages: langs, triggerCharacters });
+      return { dispose() { providers.delete(id); } };
+    },
     registerHoverProvider: () => ({ dispose() {} }),
     createDiagnosticCollection: (name) => ({
       name,
@@ -194,6 +200,82 @@ let extPath = null;
 let manifest = null;
 let extensionsDirPath = null;
 
+// Proveedores registrados por la extensión (puenteados a Monaco desde Rust).
+const providers = new Map();
+let providerSeq = 0;
+// Texto de los documentos abiertos (lo envía el núcleo Rust).
+const textMap = new Map();
+
+function normalizeSelector(selector) {
+  const langs = [];
+  for (const item of Array.isArray(selector) ? selector : [selector]) {
+    if (typeof item === "string") langs.push(item);
+    else if (item?.language) langs.push(item.language);
+  }
+  return langs;
+}
+
+function makeDocument(p, language) {
+  const text = textMap.get(p) ?? "";
+  const uri = realApi.Uri.file(p);
+  const lines = text.split("\n");
+  return {
+    uri,
+    languageId: language,
+    lineCount: lines.length,
+    getText: (range) => {
+      if (!range) return text;
+      const startLine = range.start.line, startChar = range.start.character;
+      const endLine = range.end.line, endChar = range.end.character;
+      let out = "";
+      for (let i = startLine; i <= endLine && i < lines.length; i++) {
+        const lineText = lines[i];
+        const from = i === startLine ? startChar : 0;
+        const to = i === endLine ? endChar : lineText.length;
+        out += lineText.slice(from, to);
+        if (i < endLine) out += "\n";
+      }
+      return out;
+    },
+    lineAt: (n) => ({ lineNumber: n, text: lines[n] ?? "", range: new realApi.Range(n, 0, n, (lines[n] ?? "").length) }),
+    getWordUntilPosition: (pos) => {
+      const lineText = lines[pos.line] ?? "";
+      let start = pos.character, end = pos.character;
+      const isWord = (c) => /[\w$.]/.test(c);
+      while (start > 0 && isWord(lineText[start - 1])) start--;
+      while (end < lineText.length && isWord(lineText[end])) end++;
+      return { word: lineText.slice(start, end), startColumn: start + 1, endColumn: end + 1 };
+    },
+    positionAt: (offset) => {
+      let acc = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const len = lines[i].length + 1;
+        if (acc + len > offset) return new realApi.Position(i, offset - acc);
+        acc += len;
+      }
+      return new realApi.Position(lines.length - 1, 0);
+    },
+    offsetAt: (pos) => {
+      let acc = 0;
+      for (let i = 0; i < pos.line && i < lines.length; i++) acc += lines[i].length + 1;
+      return acc + pos.character;
+    },
+  };
+}
+
+// Reporte honesto de compatibilidad según lo que la extensión declara.
+const SUPPORTED_CONTRIBS = new Set(["commands", "languages", "keybindings", "configuration", "snippets"]);
+function compatibilityReport(m) {
+  const supported = [];
+  const unsupported = [];
+  const contribs = m.contributes ?? {};
+  for (const key of Object.keys(contribs)) {
+    (SUPPORTED_CONTRIBS.has(key) ? supported : unsupported).push(key);
+  }
+  if (m.activationEvents?.length) supported.push("activationEvents");
+  return { supported, unsupported };
+}
+
 async function loadExtension(p) {
   extPath = p;
   ensureVscodeShim(extensionsDirPath ?? path.dirname(p));
@@ -224,7 +306,38 @@ async function loadExtension(p) {
     version: manifest.version,
     activated: true,
     commands: [...commands.keys()],
+    compatibility: compatibilityReport(manifest),
   };
+}
+
+async function provideCompletions({ path, language, line, character }) {
+  const doc = makeDocument(path, language);
+  const pos = new realApi.Position(line, character);
+  const items = [];
+  for (const [, p] of providers) {
+    if (p.langs.length && !p.langs.includes(language)) continue;
+    try {
+      const result = await p.provider.provideCompletionItems(doc, pos, {
+        isCancelled: false,
+      });
+      if (Array.isArray(result)) items.push(...result);
+      else if (result && Array.isArray(result.items)) items.push(...result.items);
+    } catch (e) {
+      notify("log", `error en proveedor de completado: ${e?.message ?? e}`);
+    }
+  }
+  return items.map((item) => ({
+    label: typeof item.label === "string" ? item.label : item.label?.label ?? "",
+    insertText: item.insertText ?? (typeof item.label === "string" ? item.label : item.label?.label ?? ""),
+    detail: item.detail,
+    documentation:
+      typeof item.documentation === "string" || item.documentation == null
+        ? item.documentation
+        : item.documentation.value,
+    kind: item.kind,
+    sortText: item.sortText,
+    filterText: item.filterText,
+  }));
 }
 
 async function runCommand(name, args) {
@@ -251,6 +364,15 @@ rl.on("line", (line) => {
         extensionsDirPath = params?.extensionsDir ?? extensionsDirPath;
         return { pong: true, extension: manifest?.name ?? null };
       }
+      if (method === "openText") {
+        textMap.set(params.path, String(params.text ?? ""));
+        return true;
+      }
+      if (method === "changeText") {
+        textMap.set(params.path, String(params.text ?? ""));
+        return true;
+      }
+      if (method === "provide") return provideCompletions(params);
       if (method === "load") return loadExtension(params.path);
       if (method === "command") return runCommand(params.name, params.args);
       if (method === "shutdown") {

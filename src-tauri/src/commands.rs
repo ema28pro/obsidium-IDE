@@ -50,6 +50,17 @@ pub(crate) fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, Stri
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+pub async fn pick_file() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Seleccionar extensión (.vsix)")
+        .add_filter("Extensión de VSCode", &["vsix"])
+        .add_filter("Todos los archivos", &["*"])
+        .pick_file()
+        .await;
+    Ok(picked.map(|h| h.path().to_string_lossy().to_string()))
+}
+
+#[tauri::command]
 pub async fn pick_vault() -> Result<Option<String>, String> {
     let picked = rfd::AsyncFileDialog::new()
         .set_title("Abrir vault (carpeta de notas)")
