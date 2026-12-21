@@ -65,6 +65,9 @@ impl ExtHostProcess {
             .map_err(|e| format!("no se pudo iniciar {runtime} para el extension host: {e}"))?;
 
         let mut stdout = child.stdout.take().ok_or("sin stdout del ext-host")?;
+        let stderr = child.stderr.take();
+        let stdin = child.stdin.take();
+
         let mut pending_map: Arc<Mutex<HashMap<i64, SyncSender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
@@ -91,7 +94,7 @@ impl ExtHostProcess {
         });
 
         // stderr → log (no bloqueante)
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = stderr {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().map_while(Result::ok) {
@@ -102,7 +105,7 @@ impl ExtHostProcess {
 
         Ok(Self {
             _child: Mutex::new(Some(child)),
-            stdin: Mutex::new(child.stdin.take()),
+            stdin: Mutex::new(stdin),
             next_id: AtomicI64::new(1),
             pending: Mutex::new(HashMap::new()),
         })
@@ -192,7 +195,7 @@ fn host_slot() -> &'static Arc<Mutex<Option<Arc<ExtHostProcess>>>> {
     HOST.get_or_init(|| Arc::new(Mutex::new(None)))
 }
 
-fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
+async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
     if let Some(host) = host_slot().lock().unwrap().clone() {
         return Ok(host);
     }

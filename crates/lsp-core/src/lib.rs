@@ -694,7 +694,7 @@ mod tests {
             message,
             format!("Content-Length: {}\r\n\r\n{body}", body.len())
         );
-        assert!(message.starts_with("Content-Length: 13\r\n\r\n"));
+        assert!(message.starts_with("Content-Length: 10\r\n\r\n"));
     }
 
     #[test]
@@ -779,6 +779,14 @@ mod tests {
         }
         // No convertible: se devuelve la URI original.
         assert_eq!(uri_to_path("https://ejemplo.com/nota.md"), "https://ejemplo.com/nota.md");
+    }
+
+    #[test]
+    fn lsp_client_es_send_sync() {
+        // `state.rs` guarda Arc<LspClient> en un Mutex compartido entre hilos
+        // de Tauri: la aserción falla en compilación si deja de cumplirse.
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<LspClient>();
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use lsp_core::{lsp_types, LspClient, LspNotification, ServerDescriptor};
+use lsp_core::{lsp_types, is_available, LspClient, LspNotification, ServerDescriptor};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
 
@@ -89,7 +89,7 @@ async fn ensure_client(
     let Some(cfg) = server_for_language(language) else {
         return Ok(None);
     };
-    if !LspClient::is_available(cfg.command) {
+    if !is_available(cfg.command) {
         // Silencioso: sin el binario, la app funciona sin LSP.
         return Ok(None);
     }
@@ -97,8 +97,9 @@ async fn ensure_client(
     let root = vault_root(state)?;
     let app2 = app.clone();
     let id = cfg.id.to_string();
+    let lang = language.to_string();
     let client = tauri::async_runtime::spawn_blocking(move || {
-        spawn_server(app2, root, cfg, language.to_string())
+        spawn_server(app2, root, cfg, lang)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -274,22 +275,21 @@ pub async fn lsp_hover(
 /// Aplana el contenido de un Hover (MarkedString | MarkupContent | Vec<…>)
 /// a una única cadena Markdown para Monaco.
 fn hover_to_markdown(hover: lsp_types::Hover) -> String {
-    use lsp_types::{HoverContents, MarkedString};
     match hover.contents {
-        HoverContents::Scalar(marked) => marked_string_to_md(marked),
-        HoverContents::Array(items) => items
+        lsp_types::HoverContents::Scalar(marked) => marked_string_to_md(marked),
+        lsp_types::HoverContents::Array(items) => items
             .into_iter()
             .map(marked_string_to_md)
             .collect::<Vec<_>>()
             .join("\n\n"),
-        HoverContents::Markup(markup) => markup.value,
+        lsp_types::HoverContents::Markup(markup) => markup.value,
     }
 }
 
-fn marked_string_to_md(marked: MarkedString) -> String {
+fn marked_string_to_md(marked: lsp_types::MarkedString) -> String {
     match marked {
-        MarkedString::String(s) => s,
-        MarkedString::LanguageString(lang_str) => {
+        lsp_types::MarkedString::String(s) => s,
+        lsp_types::MarkedString::LanguageString(lang_str) => {
             format!("```{}\n{}\n```", lang_str.language, lang_str.value)
         }
     }
@@ -316,7 +316,7 @@ pub fn lsp_status(state: State<AppState>) -> Vec<serde_json::Value> {
             json!({
                 "id": s.id,
                 "languages": s.languages,
-                "installed": LspClient::is_available(s.command),
+                "installed": is_available(s.command),
                 "running": running.contains_key(s.id),
             })
         })
