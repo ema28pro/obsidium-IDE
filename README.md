@@ -69,17 +69,20 @@ con `[[Nombre de nota]]`.
 
 ## Hoja de ruta
 
-1. **Fase 2a — LSP:** cliente LSP en Rust (`lsp-types` + JSON-RPC) para
-   rust-analyzer, marksman (Markdown), pyright… con hover, completado,
-   go-to-definition y diagnósticos.
-2. **Fase 2b — Extensiones VSIX:** host de extensiones compatible con VSCode:
-   ejecutar `package.json` + JS de un `.vsix` en un proceso Node.js separado
-   (mismo modelo del extension host de VSCode) y puentear el subconjunto de la
-   API `vscode.*` que soportemos.
-3. **Núcleo del editor en Rust:** migrar el editing a `editor-core` (ropey +
-   deshacer) con la UI como renderer, al estilo Zed.
-4. **Extras Obsidian:** incrustaciones `![[imagen]]`, bloques, sincronización
-   de scroll en la vista previa, propiedades YAML, etiquetas `#tag` en el grafo.
+**Estado actual (opción A en marcha):** el extension host REAL de VSCode corre
+validado sobre nuestro pipe (bundle + protocolo verificados con harness), y el
+crate `exthost` de RSCode está vendido; la integración en Tauri (`exthost_real.rs`,
+`impl MainThread`) está en curso. El shim ligero queda como fallback.
+
+1. **Cerrar la opción A:** `exthost_real_start` con init_data del scan, `impl
+   MainThread` conectado a vault/Monaco, `$startExtensionHost` activando una
+   extensión real de Open VSX.
+2. **Núcleo del editor en Rust:** migrar el editing a `editor-core` (ropey) con
+   la UI como renderer, al estilo Zed — solo si el uso diario lo pide.
+3. **Extras Obsidian que sí piden datos:** incrustaciones `![[bloque]]`,
+   sincronización de scroll de la preview, propiedades YAML, `#tags` en el grafo.
+4. **Stabilización de uso diario:** instalador NSIS (`npm run tauri build`),
+   íconos, autoupdate, telemetría ninguna.
 
 ## Créditos e inspiración
 

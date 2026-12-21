@@ -1,0 +1,27 @@
+Obsidium
+Copyright (c) 2026 ema28pro
+
+Este proyecto incluye código derivado de las siguientes fuentes, conforme a
+sus licencias:
+
+1. **RSCode** (https://github.com/rokartur/rscode) — Apache License 2.0
+   - Crates vendidos en `crates/rscode-{exthost,config,files,search,storage}`:
+     protocolo de frames `PersistentProtocol`, RPC del extension host, named
+     pipes de Windows, sesiones, MainThread shapes, escaneo de extensiones.
+   - Parches y build tool: `port/patches/*.patch`, `port/tools/build/build-exthost`,
+     `port/tools/lib/vscode-src.ts`, `port/product.json` (adaptado con el nombre
+     Obsidium).
+   - Copyright (c) Artur Rok y contribuidores de RSCode.
+
+2. **Visual Studio Code (Code - OSS)** (https://github.com/microsoft/vscode) — MIT
+   - El bundle `out-exthost/` se construye del árbol de VS Code 1.151.0
+     (`bootstrap-exthost`, `extensionHostProcess`, servicios del extension host).
+   - Copyright (c) Microsoft Corporation. Véase ThirdPartyNotices del upstream.
+
+3. **CodeMirror** (MIT) — editor de la fase CodeMirror (rama legacy-codemirror).
+4. **Monaco Editor** (MIT) — el componente editor (código de VS Code).
+5. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
+   Rust/npm según sus licencias (MIT/Apache-2.0), listadas en
+   Cargo.lock y package-lock.json.
+
+Obsidium mismo se distribuye bajo MIT (ver LICENSE).
