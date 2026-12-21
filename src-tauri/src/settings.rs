@@ -5,7 +5,10 @@ use tauri::{AppHandle, Manager};
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    /// Última carpeta abierta (se restaura al arrancar, como un IDE).
     pub last_vault: Option<String>,
+    /// Carpeta designada como "vault de notas": siempre se abre con un clic.
+    pub notes_vault: Option<String>,
 }
 
 fn settings_path(app: &AppHandle) -> PathBuf {

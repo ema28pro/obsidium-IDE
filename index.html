@@ -28,6 +28,7 @@
         <nav id="activitybar">
           <button class="ab-btn active" data-view="explorer" title="Explorador (Ctrl+B)"></button>
           <button class="ab-btn" data-view="search" title="Buscar en el vault (Ctrl+Shift+F)"></button>
+          <button class="ab-btn" data-view="notes" title="Vault de notas (fijado en settings)"></button>
           <div class="ab-spacer"></div>
           <button class="ab-btn" data-view="graph" title="Grafo del vault"></button>
         </nav>
@@ -36,7 +37,10 @@
           <div id="view-explorer">
             <div class="panel-header">
               <span id="vault-name">EXPLORADOR</span>
-              <button id="btn-new-note" title="Nueva nota">+</button>
+              <span class="header-actions">
+                <button id="btn-pin-vault" title="Fijar esta carpeta como vault de notas">☆</button>
+                <button id="btn-new-note" title="Nueva nota">+</button>
+              </span>
             </div>
             <div id="filetree" class="panel-body"></div>
           </div>

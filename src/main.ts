@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
+import type { Settings } from "./api";
 import { basename, setIndex, state } from "./state";
 import { EditorManager } from "./editor";
 import { renderTree } from "./tree";
@@ -71,6 +72,7 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
       if (state.index) graph.show(state.index.graph);
       return;
     }
+    if (view === "notes") return; // tiene su propio listener
     // Alterna vistas del sidebar (explorador / búsqueda)
     const isActive = btn.classList.contains("active");
     document.querySelectorAll<HTMLElement>(".ab-btn").forEach((b) => {
@@ -96,12 +98,51 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
 });
 
 // ---------------------------------------------------------------------------
+// Settings en memoria (se persisten via save_settings)
+// ---------------------------------------------------------------------------
+
+let settings: Settings = { lastVault: null, notesVault: null };
+
+// ---------------------------------------------------------------------------
 // Acciones globales
 // ---------------------------------------------------------------------------
 
 $("btn-open-vault").addEventListener("click", async () => {
   const path = await api.pickVault();
   if (path) await openVaultPath(path);
+});
+
+// ☆ Fija (o quita) la carpeta actual como vault de notas.
+$("btn-pin-vault").addEventListener("click", () => {
+  if (!state.root) return;
+  settings.notesVault = settings.notesVault === state.root ? null : state.root;
+  void api.saveSettings(settings);
+  updateVaultButtons();
+});
+
+function updateVaultButtons() {
+  const isVault = !!state.root && state.root === settings.notesVault;
+  const pin = $("btn-pin-vault");
+  pin.textContent = isVault ? "★" : "☆";
+  pin.title = isVault
+    ? "Quitar el vault de notas fijado"
+    : "Fijar esta carpeta como vault de notas";
+  const name = $("vault-name");
+  name.textContent = state.root
+    ? basename(state.root).toUpperCase() + (isVault ? " ★" : "")
+    : "EXPLORADOR";
+}
+
+// Botón "Vault de notas": abre la carpeta fijada; si no hay ninguna, la pide.
+document.querySelector<HTMLElement>('.ab-btn[data-view="notes"]')?.addEventListener("click", async () => {
+  if (settings.notesVault) {
+    await openVaultPath(settings.notesVault);
+    return;
+  }
+  const path = await api.pickVault();
+  if (!path) return;
+  settings.notesVault = path;
+  await openVaultPath(path);
 });
 
 $("btn-new-note").addEventListener("click", async () => {
@@ -169,7 +210,9 @@ export async function openVaultPath(path: string) {
   renderTree(treeHooks);
   void rightPanel.refresh();
   renderStatus();
-  await api.saveSettings({ lastVault: path });
+  settings.lastVault = path;
+  await api.saveSettings(settings);
+  updateVaultButtons();
 }
 
 function renderStatus() {
@@ -193,13 +236,13 @@ function renderStatus() {
 
 async function init() {
   try {
-    const settings = await api.getSettings();
+    settings = await api.getSettings();
     if (settings.lastVault) {
       await openVaultPath(settings.lastVault);
       return;
     }
   } catch {
-    // settings corruptas o vault que ya no existe: mostramos bienvenida
+    // settings corruptas o carpeta que ya no existe: mostramos bienvenida
   }
 }
 

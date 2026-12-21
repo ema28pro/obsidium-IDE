@@ -60,6 +60,7 @@ export interface SearchMatch {
 
 export interface Settings {
   lastVault: string | null;
+  notesVault: string | null;
 }
 
 export const api = {
