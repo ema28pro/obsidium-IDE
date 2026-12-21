@@ -350,6 +350,20 @@ input:focus { border-color: var(--accent); }
 #btn-split:hover { color: #fff; background: #2a2d2e; }
 #btn-split.active { color: var(--accent2); }
 
+/* Placeholder de columna vacía en el split */
+.pane-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-dim);
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 4;
+}
+.pane-placeholder.hidden { display: none !important; }
+
 /* Botón modo Markdown (editar ⇄ vista previa) */
 #btn-md-mode {
   flex: none;

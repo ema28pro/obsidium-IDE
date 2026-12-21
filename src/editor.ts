@@ -384,6 +384,8 @@ export class EditorManager {
 
     if (col === 2 && this.secondEditor) {
       this.secondEditor.getDomNode()?.style.removeProperty("display");
+      this.secondEditor.updateOptions({ readOnly: false });
+      this.hidePanePlaceholder(2);
       this.secondEditor.setModel(tab.model);
       this.col2Active = path;
       if (line != null && line >= 1) {
@@ -422,11 +424,15 @@ export class EditorManager {
     if (this.col2Active === path) {
       const next2 = this.tabs.find((t) => (this.tabCol.get(t.path) ?? 1) === 2);
       if (next2 && this.secondEditor) {
+        this.secondEditor.updateOptions({ readOnly: false });
+        this.hidePanePlaceholder(2);
         this.secondEditor.setModel(next2.model);
         this.col2Active = next2.path;
       } else {
         this.col2Active = null;
         this.secondEditor?.setModel(null);
+        this.secondEditor?.updateOptions({ readOnly: true });
+        this.showPanePlaceholder(2);
       }
     }
 
@@ -536,9 +542,26 @@ export class EditorManager {
     else this.splitEditor();
   }
 
+  /** Placeholder de columna vacía (no editable hasta que un tab la habite). */
+  private showPanePlaceholder(col: 1 | 2): void {
+    const pane = col === 2 ? this.pane2 : null;
+    if (!pane) return;
+    let ph = pane.querySelector<HTMLDivElement>(".pane-placeholder");
+    if (!ph) {
+      ph = document.createElement("div");
+      ph.className = "pane-placeholder";
+      ph.textContent = "Abre un archivo en esta columna (Ctrl+P)";
+      pane.appendChild(ph);
+    }
+    ph.classList.remove("hidden");
+  }
+
+  private hidePanePlaceholder(col: 1 | 2): void {
+    this.pane2?.querySelector(".pane-placeholder")?.classList.add("hidden");
+  }
+
   /** Divide el área del editor: la nota activa se abre a la derecha. */
-  splitEditor() {
-    if (this.secondEditor) return;
+  splitEditor() {    if (this.secondEditor) return;
     this.host.classList.add("split");
     this.pane2 = document.createElement("div");
     this.pane2.className = "editor-pane";
@@ -546,7 +569,12 @@ export class EditorManager {
     this.host.appendChild(this.pane2);
 
     // Segunda instancia de Monaco independiente (comparte los ITextModel).
-    this.secondEditor = monaco.editor.create(this.pane2, EditorManager.editorOptions());
+    this.secondEditor = monaco.editor.create(this.pane2, {
+      ...EditorManager.editorOptions(),
+      readOnly: true, // sin tab asignado: la columna no es editable
+      placeholder: "Abre un archivo en esta columna (arrastra un tab o divide)",
+    });
+    this.showPanePlaceholder(2);
     this.secondEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       void this.savePath(this.col2Active);
     });

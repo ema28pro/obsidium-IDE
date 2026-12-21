@@ -120,7 +120,10 @@ export async function toggleMarkdownMode(): Promise<MarkdownMode | null> {
 function updateButton(mode: MarkdownMode, isMd: boolean) {
   const btn = document.getElementById("btn-md-mode");
   if (!btn) return;
+  // Contextual: solo visible cuando la nota activa es Markdown.
+  btn.classList.toggle("hidden", !isMd);
   btn.classList.toggle("on", mode === "preview");
+  btn.textContent = mode === "preview" ? "📝" : "👁";
   btn.title = isMd
     ? mode === "preview"
       ? "Volver a edición (Ctrl+E)"
