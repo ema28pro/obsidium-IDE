@@ -179,7 +179,7 @@ fn host_script() -> PathBuf {
         .unwrap_or(dev)
 }
 
-fn extensions_dir(app: &AppHandle) -> PathBuf {
+pub(crate) fn extensions_dir(app: &AppHandle) -> PathBuf {
     let dir = app
         .path()
         .app_data_dir()

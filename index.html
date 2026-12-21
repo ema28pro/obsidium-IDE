@@ -29,6 +29,8 @@
           <button class="ab-btn active" data-view="explorer" title="Explorador (Ctrl+B)"></button>
           <button class="ab-btn" data-view="search" title="Buscar en el vault (Ctrl+Shift+F)"></button>
           <button class="ab-btn" data-view="notes" title="Vault de notas (fijado en settings)"></button>
+          <button class="ab-btn" data-view="extensions" title="Extensiones"></button>
+          <button class="ab-btn" data-view="sourcecontrol" title="Control de código"></button>
           <div class="ab-spacer"></div>
           <button class="ab-btn" data-view="graph" title="Grafo del vault"></button>
         </nav>
@@ -55,6 +57,29 @@
               </label>
               <div id="search-results"></div>
             </div>
+          </div>
+
+          <div id="view-extensions" class="hidden">
+            <div class="panel-header">
+              <span>EXTENSIONES <span id="ext-count-badge" class="count-badge" hidden></span></span>
+              <span class="header-actions">
+                <button id="btn-ext-vsix" class="ph-text-btn" title="Instalar desde un archivo .vsix…">Instalar .vsix…</button>
+              </span>
+            </div>
+            <div class="ovsx-row">
+              <input id="ovsx-id" placeholder="Id de Open VSX (ej. esbenp.prettier-vscode)" spellcheck="false" />
+              <button id="btn-ext-ovsx" title="Instalar la última versión desde Open VSX">Instalar</button>
+            </div>
+            <div class="panel-body" id="ext-list"></div>
+          </div>
+
+          <div id="view-sourcecontrol" class="hidden">
+            <div class="panel-header"><span>CONTROL DE CÓDIGO</span></div>
+            <div class="sc-commit">
+              <input id="sc-message" placeholder="Mensaje de commit (Enter)" spellcheck="false" />
+              <button id="sc-commit-btn" title="Commit de los cambios preparados">✓</button>
+            </div>
+            <div class="panel-body" id="sc-body"></div>
           </div>
 
           <div id="ext-views" class="hidden"></div>

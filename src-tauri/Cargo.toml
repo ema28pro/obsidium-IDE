@@ -29,6 +29,7 @@ notify-debouncer-full = "0.5"
 pulldown-cmark = { version = "0.13", features = ["html"] }
 urlencoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+ureq = { version = "2", features = ["json"] }
 portable-pty = "0.9"
 exthost = { path = "../crates/rscode-exthost" }
 config = { path = "../crates/rscode-config" }

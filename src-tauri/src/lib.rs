@@ -1,7 +1,9 @@
 mod commands;
 mod exthost_real;
 mod ext_host;
+mod git;
 mod lsp;
+mod openvsx;
 mod settings;
 mod state;
 mod terminal;
@@ -43,6 +45,14 @@ pub fn run() {
             exthost_real::exthost_real_status,
             exthost_real::exthost_real_stop,
             exthost_real::exthost_real_resolve,
+            git::git_status,
+            git::git_stage,
+            git::git_unstage,
+            git::git_commit,
+            git::git_diff,
+            git::git_show_head,
+            openvsx::ext_install_from_openvsx,
+            openvsx::ext_extensions_dir,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,

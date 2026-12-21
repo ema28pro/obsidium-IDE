@@ -64,6 +64,29 @@ export interface Settings {
 }
 
 // ---------------------------------------------------------------------------
+// Control de código (git.rs) y extensiones (openvsx.rs)
+// ---------------------------------------------------------------------------
+
+export interface GitChange {
+  path: string;
+  /** M | A | D | R | ? (U para conflictos sin resolver) */
+  status: string;
+  staged: boolean;
+}
+
+export interface OpenVsxInstallResult {
+  installed: boolean;
+  id: string;
+  path: string;
+  name: string;
+  version: string;
+  displayName?: string | null;
+  description?: string | null;
+  publisher?: string | null;
+  openvsxVersion?: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // LSP (puente a lsp-core en Rust)
 // ---------------------------------------------------------------------------
 
@@ -165,4 +188,15 @@ export const api = {
   extSetCwd: (cwd: string) => invoke<void>("ext_set_cwd", { cwd }).catch(() => {}),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  gitStatus: (vaultRoot: string) => invoke<GitChange[]>("git_status", { vaultRoot }),
+  gitStage: (vaultRoot: string, paths: string[]) => invoke<void>("git_stage", { vaultRoot, paths }),
+  gitUnstage: (vaultRoot: string, paths: string[]) => invoke<void>("git_unstage", { vaultRoot, paths }),
+  gitCommit: (vaultRoot: string, message: string) =>
+    invoke<{ ok: boolean; output: string }>("git_commit", { vaultRoot, message }),
+  gitDiff: (vaultRoot: string, path: string, staged: boolean) =>
+    invoke<string>("git_diff", { vaultRoot, path, staged }),
+  gitShowHead: (vaultRoot: string, path: string) => invoke<string>("git_show_head", { vaultRoot, path }),
+  extInstallFromOpenvsx: (id: string) =>
+    invoke<OpenVsxInstallResult>("ext_install_from_openvsx", { id }),
+  extExtensionsDir: () => invoke<string>("ext_extensions_dir"),
 };

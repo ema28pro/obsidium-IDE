@@ -13,6 +13,8 @@ import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
 import { initExtensionViews } from "./extensionviews";
 import { initGrammarBridge } from "./grammars";
 import { initMarkdownModes, syncMarkdownMode } from "./markdownmodes";
+import { initExtensionsView, installExtension, refreshExtensionsView } from "./extensionsview";
+import { initSourceControl, refreshSourceControl } from "./sourcecontrol";
 
 // ---------------------------------------------------------------------------
 // Referencias del DOM
@@ -110,13 +112,14 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
       return;
     }
     if (view === "notes") return; // tiene su propio listener
-    // Alterna vistas del sidebar (explorador / búsqueda)
+    // Alterna vistas del sidebar (explorador / búsqueda / extensiones / git)
     const isActive = btn.classList.contains("active");
     document.querySelectorAll<HTMLElement>(".ab-btn").forEach((b) => {
       if (b.dataset.view !== "graph") b.classList.remove("active");
     });
-    $("view-explorer").classList.add("hidden");
-    $("view-search").classList.add("hidden");
+    for (const id of ["view-explorer", "view-search", "view-extensions", "view-sourcecontrol"]) {
+      $(id).classList.add("hidden");
+    }
     if (isActive) {
       // Se pulsó sobre la vista ya activa: colapsamos el sidebar
       $("sidebar").style.display = "none";
@@ -127,9 +130,15 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
     btn.classList.add("active");
     if (view === "explorer") {
       $("view-explorer").classList.remove("hidden");
-    } else {
+    } else if (view === "search") {
       $("view-search").classList.remove("hidden");
       searchPanel.focus();
+    } else if (view === "extensions") {
+      $("view-extensions").classList.remove("hidden");
+      void refreshExtensionsView();
+    } else if (view === "sourcecontrol") {
+      $("view-sourcecontrol").classList.remove("hidden");
+      void refreshSourceControl();
     }
   });
 });
@@ -176,26 +185,6 @@ async function openNotesVault() {
   if (!path) return;
   settings.notesVault = path;
   await openVaultPath(path);
-}
-
-async function installExtension() {
-  const file = await api.pickFile();
-  if (!file) return;
-  try {
-    const res = await api.extInstall(file);
-    const loaded = await api.extLoad(String(res.path));
-    if (!loaded) return;
-    const rep = loaded.compatibility;
-    const lines = [
-      `✅ ${loaded.name} v${loaded.version} — activada`,
-      loaded.commands.length ? `Comandos: ${loaded.commands.join(", ")}` : "Sin comandos",
-      rep?.supported?.length ? `Soportado: ${rep.supported.join(", ")}` : "",
-      rep?.unsupported?.length ? `⚠ Sin soporte aún: ${rep.unsupported.join(", ")}` : "",
-    ].filter(Boolean);
-    alert(lines.join("\n"));
-  } catch (e) {
-    alert(`No se pudo instalar: ${e}`);
-  }
 }
 
 async function listExtensions() {
@@ -309,6 +298,7 @@ export async function openVaultPath(path: string) {
   await api.saveSettings(settings);
   void api.extSetCwd(path); // workspace.fs de las extensiones apunta al vault
   void api.extRealStart(path); // extension host REAL de VSCode (opción A)
+  void refreshSourceControl(); // estado git de la carpeta recién abierta
   updateVaultButtons();
 }
 
@@ -373,6 +363,10 @@ async function init() {
     getActive: () => editor.active,
     openFile: (path) => void editor.openFile(path),
   });
+  // Vista EXTENSIONS (lista instaladas, .vsix y Open VSX)
+  initExtensionsView();
+  // Vista SOURCE CONTROL (git status/stage/commit + diff Monaco)
+  initSourceControl();
   // Gramáticas TextMate contribuidas por extensiones (resaltado extra)
   void initGrammarBridge();
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>

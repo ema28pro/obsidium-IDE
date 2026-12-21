@@ -1,4 +1,4 @@
-//! Main-thread side of one extension host session: init data, the startup calls the
+﻿//! Main-thread side of one extension host session: init data, the startup calls the
 //! workbench's MainThread* actors make, and a dispatcher for requests from the host.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -115,6 +115,8 @@ pub fn init_data<'a>(paths: &SessionPaths, extensions: &'a [ScannedExtension], v
         "logsLocation": file_uri(&window_logs_path(paths.user_data).join("exthost")),
         // The local host starts EagerManualStart: the main side sends $startExtensionHost.
         "autoStart": false,
+        "consoleForward": { "includeStack": false, "logNative": false },
+        "uiKind": 1,
         "remote": { "isRemote": false, "authority": null, "connectionData": null },
         // A dev build (no quality) forwards console stacks; the app turns them off on a packaged stable build, extension
         // tests turn both off.
@@ -998,7 +1000,7 @@ mod tests {
     fn init_data_borrows_only_this_windows_manifests_in_scan_order() {
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: None };
         let extensions = [
-            ScannedExtension { id: "Pub.Z".into(), location: PathBuf::new(), description: json!({ "main": "./index.js", "activationEvents": ["onUri"], "displayName": "Z \"quoted\"\n🦀" }).into() },
+            ScannedExtension { id: "Pub.Z".into(), location: PathBuf::new(), description: json!({ "main": "./index.js", "activationEvents": ["onUri"], "displayName": "Z \"quoted\"\nðŸ¦€" }).into() },
             ScannedExtension { id: "pub.a".into(), location: PathBuf::new(), description: json!({ "name": "a" }).into() },
         ];
         let mut init = init_data(&paths, &extensions, "1.151.0");
