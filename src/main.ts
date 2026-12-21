@@ -5,8 +5,6 @@ import { basename, setIndex, state } from "./state";
 import { EditorManager } from "./editor";
 import { renderTree } from "./tree";
 import type { TreeHooks } from "./tree";
-import { initRightPanel } from "./panel";
-import type { RPMode } from "./panel";
 import { initSearchPanel } from "./search";
 import { GraphView } from "./graph";
 import { initQuickOpen } from "./quickopen";
@@ -23,10 +21,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // ---------------------------------------------------------------------------
 
 const editor = new EditorManager($("editor-host"), {
-  onActiveChanged: () => {
-    void rightPanel.refresh();
-    renderStatus();
-  },
+  onActiveChanged: () => renderStatus(),
   onDirtyChanged: () => renderStatus(),
 });
 
@@ -34,11 +29,6 @@ const treeHooks: TreeHooks = {
   openFile: (path) => void editor.openFile(path),
   getActive: () => editor.active,
 };
-
-const rightPanel = initRightPanel({
-  openFile: (path, line) => void editor.openFile(path, line),
-  getActive: () => editor.active,
-});
 
 const searchPanel = initSearchPanel({
   openFile: (path, line) => void editor.openFile(path, line),
@@ -162,24 +152,10 @@ $("btn-new-note").addEventListener("click", async () => {
 
 $("graph-close").addEventListener("click", () => graph.hide());
 
-// Panel de vista previa: oculto por defecto, estilo VSCode.
-function togglePanel() {
-  const rp = $("rightpanel");
-  const btn = $("btn-toggle-panel");
-  rp.classList.toggle("hidden");
-  btn.classList.toggle("on", !rp.classList.contains("hidden"));
-  if (!rp.classList.contains("hidden")) void rightPanel.refresh();
-}
-$("btn-toggle-panel").addEventListener("click", togglePanel);
-
 window.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === "Escape" && !$("graph-overlay").classList.contains("hidden")) {
     graph.hide();
-  }
-  if (mod && e.shiftKey && e.key.toLowerCase() === "v") {
-    e.preventDefault();
-    togglePanel();
   }
   if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
@@ -208,7 +184,6 @@ export async function openVaultPath(path: string) {
   $("vault-name").textContent = basename(res.root).toUpperCase();
 
   renderTree(treeHooks);
-  void rightPanel.refresh();
   renderStatus();
   settings.lastVault = path;
   await api.saveSettings(settings);
@@ -255,7 +230,6 @@ void listen<{ paths: string[] }>("vault-changed", async () => {
     const index = await api.index();
     setIndex(index);
     renderTree(treeHooks);
-    void rightPanel.refresh();
     graph.update(index.graph);
     renderStatus();
   } catch {
@@ -268,8 +242,7 @@ declare global {
   interface Window {
     __obsidium: {
       editor: EditorManager;
-      rightPanel: { refresh: () => Promise<void>; setMode: (m: RPMode) => void };
     };
   }
 }
-window.__obsidium = { editor, rightPanel };
+window.__obsidium = { editor };

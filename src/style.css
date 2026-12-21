@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg: #1e1e1e;
   --bg-alt: #252526;
   --bg-ctrl: #2d2d2d;
@@ -156,7 +156,7 @@ input:focus { border-color: var(--accent); }
 }
 .cs-row input { width: auto; }
 
-/* Árbol de archivos */
+/* Ãrbol de archivos */
 #filetree .row {
   display: flex;
   align-items: center;
@@ -173,7 +173,7 @@ input:focus { border-color: var(--accent); }
 #filetree .row .chevron { width: 10px; height: 10px; opacity: 0.8; transition: transform 0.1s; }
 #filetree .row.open .chevron { transform: rotate(90deg); }
 
-/* Búsqueda */
+/* BÃºsqueda */
 #search-results { padding: 4px 0; }
 .sr-group {
   padding: 6px 12px 4px;
@@ -210,18 +210,6 @@ input:focus { border-color: var(--accent); }
   flex: none;
   min-width: 0;
 }
-#btn-toggle-panel {
-  flex: none;
-  width: 40px;
-  background: transparent;
-  border: none;
-  border-left: 1px solid var(--border);
-  color: #9d9d9d;
-  cursor: pointer;
-  font-size: 14px;
-}
-#btn-toggle-panel:hover { background: #3a3a3a; color: #fff; }
-#btn-toggle-panel.on { color: #fff; background: #37373d; }
 #tabbar {
   flex: 1;
   display: flex;
@@ -274,105 +262,6 @@ input:focus { border-color: var(--accent); }
   justify-content: center;
   color: var(--fg-dim);
   font-size: 15px;
-}
-
-/* Panel derecho */
-#rightpanel {
-  width: 340px;
-  background: var(--bg-alt);
-  border-left: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  flex: none;
-}
-#rp-tabs { display: flex; border-bottom: 1px solid var(--border); flex: none; }
-.rp-btn {
-  flex: 1;
-  padding: 9px 0;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: #9d9d9d;
-  cursor: pointer;
-  font-size: 12px;
-}
-.rp-btn:hover { color: #ccc; }
-.rp-btn.active { color: #fff; border-bottom-color: var(--accent); }
-#rp-body { flex: 1; overflow: auto; padding: 14px; }
-.rp-empty { color: var(--fg-dim); padding-top: 12px; text-align: center; }
-.rp-loading { color: var(--fg-dim); padding-top: 12px; text-align: center; }
-
-/* Vista previa Markdown */
-.md-preview { line-height: 1.65; font-size: 14px; }
-.md-preview h1, .md-preview h2, .md-preview h3,
-.md-preview h4, .md-preview h5, .md-preview h6 {
-  margin: 1.2em 0 0.5em;
-  line-height: 1.3;
-}
-.md-preview h1 { font-size: 1.7em; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-.md-preview h2 { font-size: 1.4em; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
-.md-preview h3 { font-size: 1.2em; }
-.md-preview p { margin: 0.6em 0; }
-.md-preview a { color: #4daafc; text-decoration: none; }
-.md-preview a:hover { text-decoration: underline; }
-.md-preview a.missing { color: #c586c0; }
-.md-preview code {
-  font-family: var(--font-mono);
-  background: #1b1b1b;
-  padding: 2px 5px;
-  border-radius: 3px;
-  font-size: 0.9em;
-}
-.md-preview pre {
-  background: #1b1b1b;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
-  overflow-x: auto;
-}
-.md-preview pre code { background: transparent; padding: 0; }
-.md-preview blockquote {
-  border-left: 3px solid var(--accent2);
-  margin: 0.6em 0;
-  padding: 2px 14px;
-  color: #b8b8b8;
-}
-.md-preview table { border-collapse: collapse; margin: 0.8em 0; }
-.md-preview th, .md-preview td { border: 1px solid var(--border); padding: 5px 10px; }
-.md-preview ul.md-todo-list, .md-preview ul { padding-left: 22px; }
-.md-preview hr { border: none; border-top: 1px solid var(--border); }
-.md-preview img { max-width: 100%; }
-
-/* Esquema */
-.outline-item {
-  display: flex;
-  gap: 8px;
-  padding: 3px 4px;
-  cursor: pointer;
-  color: #ccc;
-  border-radius: 4px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.outline-item:hover { background: #2a2d2e; color: #fff; }
-.outline-item .h { color: var(--accent2); font-weight: 700; flex: none; }
-
-/* Retroenlaces */
-.bl-item { margin-bottom: 12px; }
-.bl-source {
-  color: #4daafc;
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 12.5px;
-}
-.bl-source:hover { text-decoration: underline; }
-.bl-context {
-  font-size: 12px;
-  color: #a8a8a8;
-  font-family: var(--font-mono);
-  margin-top: 3px;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 /* Barra de estado */
@@ -430,7 +319,7 @@ input:focus { border-color: var(--accent); }
 }
 #graph-close:hover { background: #3a3a3a; }
 
-/* Apertura rápida (Ctrl+P) */
+/* Apertura rÃ¡pida (Ctrl+P) */
 #quickopen {
   position: fixed;
   top: 0; left: 0; right: 0;
