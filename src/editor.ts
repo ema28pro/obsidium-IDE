@@ -5,10 +5,39 @@ import { basicSetup } from "codemirror";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { LanguageDescription } from "@codemirror/language";
+import { autocompletion } from "@codemirror/autocomplete";
+import type { CompletionContext } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { api } from "./api";
 import { basename, state } from "./state";
 import { icons } from "./icons";
+
+/**
+ * Autocompletado de wikilinks (patrón Obsidian/Silica): al escribir `[[`
+ * se ofrecen las notas del vault; al elegir una se inserta `[[nota]]`.
+ */
+function wikiCompletions(context: CompletionContext) {
+  const before = context.matchBefore(/\[\[([^\]\[]*)$/);
+  if (!before) return null;
+  const query = before.text.slice(2).trim().toLowerCase();
+  const files = (state.index?.files ?? []).filter((f) => f.isMd);
+  const options = files
+    .filter(
+      (f) =>
+        !query ||
+        f.stem.toLowerCase().includes(query) ||
+        f.path.toLowerCase().includes(query)
+    )
+    .slice(0, 40)
+    .map((f) => ({
+      label: f.stem,
+      detail: f.path,
+      apply: `${f.stem}]]`,
+      type: "text",
+    }));
+  if (options.length === 0) return null;
+  return { from: before.from + 2, options, validFor: /^[^\]\[]*$/ };
+}
 
 /**
  * Extensiones de lenguaje según el tipo de archivo:
@@ -90,6 +119,7 @@ export class EditorManager {
     return [
       basicSetup,
       EditorView.lineWrapping,
+      autocompletion({ override: [wikiCompletions] }),
       oneDark,
       vscodeTheme,
       EditorView.updateListener.of((v: ViewUpdate) => {

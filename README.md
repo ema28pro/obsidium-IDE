@@ -62,6 +62,18 @@ con `[[Nombre de nota]]`.
    (mismo modelo del extension host de VSCode) y puentear el subconjunto de la
    API `vscode.*` que soportemos.
 3. **Núcleo del editor en Rust:** migrar el editing a `editor-core` (ropey +
-   CRDT/deshacer) con la UI como renderer, al estilo Zed.
+   deshacer) con la UI como renderer, al estilo Zed.
 4. **Extras Obsidian:** incrustaciones `![[imagen]]`, bloques, sincronización
    de scroll en la vista previa, propiedades YAML, etiquetas `#tag` en el grafo.
+
+## Créditos e inspiración
+
+Obsidium toma *patrones* (no código) de estos proyectos:
+
+- **Zed** (GPL): núcleo del editor con ropes (`editor-core`).
+- **VSCode** (MIT): layout del workbench, keybindings, quick open.
+- **Obsidian** (cerrado): concepto de vault, wikilinks, backlinks, grafo.
+- **Opensidian** (GPLv3, Rust+Tauri v2): referencia de arquitectura Tauri.
+- **Silica** (MIT, Rust+GPUI): idea del autocompletado de wikilinks.
+- **Rustidian** (MIT): escritura atómica de notas.
+

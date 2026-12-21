@@ -104,7 +104,23 @@ pub fn save_file(state: State<AppState>, path: String, content: String) -> Resul
     if let Some(dir) = full.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&full, content).map_err(|e| e.to_string())
+    // Escritura atómica (patrón de Rustidian): se escribe a un archivo temporal
+    // y se renombra sobre el destino, para no corromper la nota si el proceso
+    // muere a mitad de la escritura.
+    let file_name = full
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let tmp = full
+        .parent()
+        .unwrap_or(&root)
+        .join(format!(".{file_name}.obsidium-tmp"));
+    std::fs::write(&tmp, &content).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &full).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(())
 }
 
 #[tauri::command]
