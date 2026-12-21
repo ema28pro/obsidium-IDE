@@ -1,29 +1,29 @@
-//! Fase 2b: host de extensiones VSIX.
+﻿//! Fase 2b: host de extensiones VSIX.
 //!
 //! Spawnea un proceso Node.js lateral (`ext-host/host.mjs`) que ejecuta
 //! extensiones reales de VSCode con un shim de la API `vscode.*`. El puente
-//! es JSON por líneas sobre stdin/stdout, espejo del patrón de `lsp-core`.
+//! es JSON por lÃ­neas sobre stdin/stdout, espejo del patrÃ³n de `lsp-core`.
 //!
 //! Comandos expuestos al frontend:
 //! - `ext_status`: { node_disponible, corriendo, extension }
 //! - `ext_install(vsix_path)`: extrae el .vsix a la carpeta de extensiones
-//! - `ext_load(extension_path)`: activa una extensión
-//! - `ext_command(name, args)`: ejecuta un comando registrado por la extensión
+//! - `ext_load(extension_path)`: activa una extensiÃ³n
+//! - `ext_command(name, args)`: ejecuta un comando registrado por la extensiÃ³n
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Runtime para el sidecar: preferimos Bun (arranque más rápido y menos RAM)
-/// y caemos a Node.js si no está. Ambos ejecutan `host.mjs` igual.
+/// Runtime para el sidecar: preferimos Bun (arranque mÃ¡s rÃ¡pido y menos RAM)
+/// y caemos a Node.js si no estÃ¡. Ambos ejecutan `host.mjs` igual.
 fn runtime_command() -> &'static str {
     static RUNTIME: OnceLock<&'static str> = OnceLock::new();
     *RUNTIME.get_or_init(|| {
@@ -42,12 +42,12 @@ fn runtime_command() -> &'static str {
     })
 }
 
-/// Proceso del extension host con IPC JSON-líneas (mismo modelo que LspClient).
+/// Proceso del extension host con IPC JSON-lÃ­neas (mismo modelo que LspClient).
 pub struct ExtHostProcess {
     _child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     next_id: AtomicI64,
-    pending: Mutex<HashMap<i64, SyncSender<Result<Value, String>>>>,
+    pending: Mutex<HashMap<i64, Sender<Result<Value, String>>>>,
 }
 
 impl ExtHostProcess {
@@ -68,10 +68,10 @@ impl ExtHostProcess {
         let stderr = child.stderr.take();
         let stdin = child.stdin.take();
 
-        let mut pending_map: Arc<Mutex<HashMap<i64, SyncSender<Result<Value, String>>>>> =
+        let mut pending_map: Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
-        // Hilo lector: respuestas → pending; notificaciones → callback.
+        // Hilo lector: respuestas â†’ pending; notificaciones â†’ callback.
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -84,7 +84,7 @@ impl ExtHostProcess {
                         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
                     };
                     if let Some(tx) = pending_map.lock().unwrap().remove(&id) {
-                        let _ = tx.try_send(result);
+                        let _ = tx.send(result);
                     }
                 } else if let Some(method) = msg.get("method").and_then(Value::as_str) {
                     let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -93,7 +93,7 @@ impl ExtHostProcess {
             }
         });
 
-        // stderr → log (no bloqueante)
+        // stderr â†’ log (no bloqueante)
         if let Some(stderr) = stderr {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
@@ -125,7 +125,7 @@ impl ExtHostProcess {
     /// Request bloqueante con timeout.
     fn request(&self, method: &str, params: &Value, timeout: Duration) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (tx, rx) = std::sync::mpsc::channel();
         self.pending.lock().unwrap().insert(id, tx);
         let msg = serde_json::json!({ "id": id, "method": method, "params": params });
         if let Err(e) = self.send_raw(&msg) {
@@ -171,7 +171,7 @@ fn host_script() -> PathBuf {
     if dev.exists() {
         return dev;
     }
-    // En producción: junto al ejecutable o en recursos.
+    // En producciÃ³n: junto al ejecutable o en recursos.
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("ext-host").join("host.mjs")))
@@ -196,7 +196,8 @@ fn host_slot() -> &'static Arc<Mutex<Option<Arc<ExtHostProcess>>>> {
 }
 
 async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
-    if let Some(host) = host_slot().lock().unwrap().clone() {
+    let host = host_slot().lock().unwrap().clone();
+    if let Some(host) = host {
         return Ok(host);
     }
     let app2 = app.clone();
@@ -206,17 +207,23 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "log" => {
                 let _ = app2.emit("ext-log", params.clone());
             }
-            // UI pendiente del extension host: el frontend escucha un único
+            // UI pendiente del extension host: el frontend escucha un Ãºnico
             // evento "ext-ui" con el objeto completo (id, kind, items, ...) y
-            // responde con resolveMessage/resolveQuickPick/resolveInputBox vía
-            // el request() genérico. Ver src-tauri/EXT-API-NOTES.md.
+            // responde con resolveMessage/resolveQuickPick/resolveInputBox vÃ­a
+            // el request() genÃ©rico. Ver src-tauri/EXT-API-NOTES.md.
             "window_message" | "window_quickpick" | "window_inputbox" => {
                 let _ = app2.emit("ext-ui", params.clone());
             }
             "diagnostics" => {
                 let _ = app2.emit("ext-diagnostics", params.clone());
             }
-            // Tema declarado por la extensión (contributes.themes): { name, colors }.
+            "open_document" => {
+                let _ = app2.emit("ext-open-document", params.clone());
+            }
+            "workspace_edit" => {
+                let _ = app2.emit("ext-workspace-edit", params.clone());
+            }
+            // Tema declarado por la extensiÃ³n (contributes.themes): { name, colors }.
             "theme" => {
                 let _ = app2.emit("ext-theme", params.clone());
             }
@@ -225,7 +232,10 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
         .and_then(|host| {
             host.request(
                 "ping",
-                &serde_json::json!({ "extensionsDir": extensions }),
+                &serde_json::json!({
+                    "extensionsDir": extensions,
+                    "vaultDir": ext_cwd().lock().unwrap().clone(),
+                }),
                 Duration::from_secs(5),
             )?;
             Ok(host)
@@ -277,7 +287,7 @@ pub async fn ext_status(app: AppHandle) -> Result<Value, String> {
 }
 
 /// Extrae un .vsix (zip con carpeta `extension/`) a la carpeta de extensiones
-/// y devuelve el manifiesto de la extensión instalada.
+/// y devuelve el manifiesto de la extensiÃ³n instalada.
 #[tauri::command]
 pub async fn ext_install(app: AppHandle, vsix_path: String) -> Result<Value, String> {
     let dest_root = extensions_dir(&app);
@@ -299,7 +309,7 @@ fn install_vsix(vsix: &Path, dest_root: &Path) -> Result<Value, String> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        // Protección contra zip-slip: solo rutas contenidas en `staging`.
+        // ProtecciÃ³n contra zip-slip: solo rutas contenidas en `staging`.
         let Some(rel) = entry.enclosed_name() else { continue };
         let out = staging.join(rel);
         if entry.is_dir() {
@@ -349,7 +359,7 @@ fn install_vsix(vsix: &Path, dest_root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Activa una extensión instalada (carpeta con package.json).
+/// Activa una extensiÃ³n instalada (carpeta con package.json).
 #[tauri::command]
 pub async fn ext_load(app: AppHandle, extension_path: String) -> Result<Value, String> {
     let host = ensure_host(&app).await?;
@@ -380,7 +390,7 @@ pub async fn ext_open(app: AppHandle, path: String, text: String) -> Result<(), 
 }
 
 /// Notifica un cambio de documento (el extension host guarda el texto para
-/// los proveedores de la extensión).
+/// los proveedores de la extensiÃ³n).
 #[tauri::command]
 pub async fn ext_change(app: AppHandle, path: String, text: String) -> Result<(), String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
@@ -426,13 +436,34 @@ pub async fn ext_provide(
     })
 }
 
-/// Request genérico al extension host (métodos documentados en
+// Carpeta del vault compartida con el host (para workspace.fs, applyEditâ€¦).
+static EXT_CWD: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn ext_cwd() -> &'static Mutex<Option<String>> {
+    EXT_CWD.get_or_init(|| Mutex::new(None))
+}
+
+#[tauri::command]
+pub async fn ext_set_cwd(app: AppHandle, cwd: String) -> Result<(), String> {
+    *ext_cwd().lock().unwrap() = Some(cwd.clone());
+    let host = host_slot().lock().unwrap().clone();
+    if let Some(host) = host {
+        tauri::async_runtime::spawn_blocking(move || {
+            host.request("setCwd", &serde_json::json!({ "vaultDir": cwd }), Duration::from_secs(5))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    Ok(())
+}
+
+/// Request genÃ©rico al extension host (mÃ©todos documentados en
 /// EXT-API-NOTES.md: provideFormatting, resolveQuickPick, resolveInputBox,
-/// resolveMessage…).
+/// resolveMessageâ€¦).
 #[tauri::command]
 pub async fn ext_request(app: AppHandle, method: String, params: Option<Value>) -> Result<Value, String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
-        return Err("extension host no está corriendo".into());
+        return Err("extension host no estÃ¡ corriendo".into());
     };
     tauri::async_runtime::spawn_blocking(move || {
         host.request(&method, &params.unwrap_or(Value::Null), Duration::from_secs(15))
@@ -441,7 +472,7 @@ pub async fn ext_request(app: AppHandle, method: String, params: Option<Value>) 
     .map_err(|e| e.to_string())?
 }
 
-/// Ejecuta un comando registrado por una extensión.
+/// Ejecuta un comando registrado por una extensiÃ³n.
 #[tauri::command]
 pub async fn ext_command(
     app: AppHandle,

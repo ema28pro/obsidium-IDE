@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type { LspServerStatus, Settings } from "./api";
 import { basename, setIndex, state } from "./state";
-import { EditorManager } from "./editor";
+import { EditorManager, toRelPath } from "./editor";
 import { renderTree, revealPath } from "./tree";
 import type { TreeHooks } from "./tree";
 import { initSearchPanel } from "./search";
@@ -297,6 +297,7 @@ export async function openVaultPath(path: string) {
   renderStatus();
   settings.lastVault = path;
   await api.saveSettings(settings);
+  void api.extSetCwd(path); // workspace.fs de las extensiones apunta al vault
   updateVaultButtons();
 }
 
@@ -355,6 +356,15 @@ async function init() {
   void listen<Record<string, unknown>>("ext-ui", (ev) => handleExtUi(ev.payload));
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
     applyExtTheme(ev.payload)
+  );
+  // Las extensiones abren documentos y aplican WorkspaceEdits:
+  void listen<{ path: string; text?: string }>("ext-open-document", (ev) => {
+    const rel = toRelPath(ev.payload.path);
+    if (rel) void editor.openFile(rel);
+  });
+  void listen<{ edits: Array<{ path: string; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }> }>(
+    "ext-workspace-edit",
+    (ev) => void editor.applyWorkspaceEdits(ev.payload.edits ?? [])
   );
   try {
     settings = await api.getSettings();

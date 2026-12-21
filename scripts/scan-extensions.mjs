@@ -193,21 +193,25 @@ for (let offset = 0; offset < TOTAL; offset += PAGE) {
 console.log(`\n  → ${metas.length} extensiones encontradas`);
 writeJson("extensions-meta.json", metas);
 
-console.log("[2/4] Descargando package.json de cada extensión…");
+console.log("[2/4] Descargando manifiestos (package.json) de cada extensión…");
 const MANIFEST_CONCURRENCY = 14;
+// El item de búsqueda no trae files.manifest: pedimos el endpoint de versión,
+// que incluye manifest + download (y puede ofrecer builds por plataforma).
 const manifests = await pool(metas, async (m) => {
-  if (!m.manifestUrl) return null;
-  const json = await getJson(m.manifestUrl);
-  return { ...m, manifest: json };
+  const ext = await getJson(`https://open-vsx.org/api/${m.namespace}/${m.name}/${m.version}`);
+  const f = ext?.files ?? {};
+  const manifest = f.manifest ? await getJson(f.manifest) : null;
+  return { ...m, downloadUrl: m.downloadUrl ?? f.download ?? null, manifest };
 });
 const valid = manifests.filter(Boolean);
-console.log(`  → ${valid.length} manifiestos obtenidos`);
+console.log(`  → ${valid.length} extensiones procesadas (${valid.filter((v) => v.manifest).length} con manifiesto)`);
 
 // Frecuencia de contributes (declarativo)
 const contribCount = new Map();
 const activationCount = new Map();
 for (const v of valid) {
   const contribs = v.manifest?.contributes ?? {};
+  if (!v.manifest) continue;
   for (const key of Object.keys(contribs)) {
     contribCount.set(key, (contribCount.get(key) ?? 0) + 1);
   }

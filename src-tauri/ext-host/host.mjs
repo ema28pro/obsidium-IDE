@@ -292,6 +292,173 @@ const realApi = {
   },
 };
 
+// --- Statics/enums del scan Open VSX (dic 2026) ------------------------------
+// Añadidos POST-definición para no pisar las implementaciones de arriba.
+
+realApi.ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3, Four: 4, Five: 5, Six: 6, Seven: 7, Eight: 8, Nine: 9 };
+realApi.ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
+realApi.ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
+realApi.FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 };
+realApi.l10n = {
+  t: (message, ...args) => {
+    if (typeof message === "object" && message !== null) message = message.message ?? String(message);
+    return String(message).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? `{${i}}`));
+  },
+};
+
+Object.assign(realApi.Position, {
+  create: (line, character) => new realApi.Position(line, character ?? 0),
+  is: (obj) => obj instanceof realApi.Position || (typeof obj === "object" && obj !== null && typeof obj.line === "number" && typeof obj.character === "number"),
+});
+Object.assign(realApi.Range, {
+  is: (obj) => obj instanceof realApi.Range || (typeof obj === "object" && obj !== null && "start" in obj && "end" in obj),
+});
+Object.assign(realApi.TextEdit, {
+  replace: (range, newText) => new realApi.TextEdit(range, newText),
+  insert: (position, newText) => new realApi.TextEdit({ start: position, end: position }, newText),
+  delete: (range) => new realApi.TextEdit(range, ""),
+  is: (obj) => obj instanceof realApi.TextEdit || (typeof obj === "object" && obj !== null && "range" in obj && "newText" in obj),
+});
+
+Object.assign(realApi.Uri, {
+  from: (obj) => realApi.Uri.file(obj?.fsPath ?? obj?.path ?? String(obj)),
+  joinPath: (base, ...segments) => realApi.Uri.file(path.join(base?.fsPath ?? String(base), ...segments)),
+});
+
+realApi.WorkspaceEdit = class WorkspaceEdit {
+  constructor() {
+    this._edits = [];
+  }
+  replace(uri, range, newText) {
+    this._edits.push({ path: uri?.fsPath ?? String(uri), range, newText });
+  }
+  insert(uri, position, newText) {
+    this._edits.push({ path: uri?.fsPath ?? String(uri), range: { start: position, end: position }, newText });
+  }
+  delete(uri, range) {
+    this._edits.push({ path: uri?.fsPath ?? String(uri), range, newText: "" });
+  }
+  get size() {
+    return this._edits.length;
+  }
+  entries() {
+    return this._edits.map((e) => [realApi.Uri.file(e.path), [e]]);
+  }
+};
+
+// TextDocument con statics create/update (29 extensiones lo usan): registra
+// el texto y notifica al núcleo para abrir el documento en el editor.
+realApi.TextDocument = class TextDocument {
+  constructor(uri, languageId, version = 1, content = "") {
+    this.uri = typeof uri === "string" ? realApi.Uri.file(uri) : uri;
+    this.languageId = languageId ?? "";
+    this.version = version;
+    this._text = content;
+  }
+  getText() {
+    return this._text;
+  }
+  static create(uriArg, languageId, version = 1, content = "") {
+    const p = uriArg?.fsPath ?? String(uriArg);
+    textMap.set(p, content);
+    notify("open_document", { path: p, text: content });
+    return makeDocument(p, languageId ?? inferLanguage(p));
+  }
+  static update(doc, changes, _version) {
+    const p = doc?.uri?.fsPath;
+    if (!p) return doc;
+    let text = textMap.get(p) ?? "";
+    for (const c of changes ?? []) {
+      if (c.range === undefined) text = c.text ?? "";
+      else {
+        const d = makeDocument(p, doc.languageId);
+        const s = d.offsetAt(c.range.start);
+        const e = d.offsetAt(c.range.end);
+        text = text.slice(0, s) + (c.text ?? "") + text.slice(e);
+      }
+    }
+    textMap.set(p, text);
+    notify("open_document", { path: p, text });
+    return doc;
+  }
+};
+
+Object.assign(realApi.window, {
+  showTextDocument: async (doc) => {
+    const p = doc?.uri?.fsPath ?? String(doc?.uri ?? doc ?? "");
+    notify("open_document", { path: p });
+    return { document: doc, editable: true };
+  },
+  withProgress: async (_options, task) => {
+    // MVP: ejecuta la tarea directamente (el progreso es cosmético).
+    const token = {
+      isCancellationRequested: false,
+      onCancellationRequested: () => ({ dispose() {} }),
+    };
+    return await task({ report() {} }, token);
+  },
+});
+
+// workspace.fs real: opera sobre el vault (la ruta llega vía setCwd/ping).
+function vaultPath(uri) {
+  const raw = typeof uri === "string" ? uri : uri?.fsPath ?? uri?.path ?? String(uri);
+  return path.isAbsolute(raw) ? raw : path.join(vaultDir ?? process.cwd(), raw);
+}
+
+function inferLanguage(p) {
+  const ext = path.extname(p).toLowerCase();
+  return (
+    {
+      ".rs": "rust", ".md": "markdown", ".markdown": "markdown", ".py": "python",
+      ".ts": "typescript", ".tsx": "typescript", ".js": "javascript", ".jsx": "javascript",
+      ".mjs": "javascript", ".cjs": "javascript", ".json": "json", ".css": "css",
+      ".html": "html", ".toml": "toml", ".yaml": "yaml", ".yml": "yaml",
+    }[ext] ?? "plaintext"
+  );
+}
+
+Object.assign(realApi.workspace, {
+  fs: {
+    readFile: async (uri) => fs.readFile(vaultPath(uri)),
+    readDirectory: async (uri) =>
+      fs
+        .readdirSync(vaultPath(uri), { withFileTypes: true })
+        .map((d) => [d.name, d.isDirectory() ? realApi.FileType.Directory : realApi.FileType.File]),
+    writeFile: async (uri, content) => {
+      const p = vaultPath(uri);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, content);
+    },
+    delete: async (uri, opts) => fs.rmSync(vaultPath(uri), { recursive: !!opts?.recursive, force: true }),
+    rename: async (src, dst) => fs.renameSync(vaultPath(src), vaultPath(dst)),
+    createDirectory: async (uri) => fs.mkdirSync(vaultPath(uri), { recursive: true }),
+    stat: async (uri) => {
+      const st = fs.statSync(vaultPath(uri));
+      return {
+        size: st.size,
+        mtime: st.mtimeMs,
+        ctime: st.ctimeMs,
+        type: st.isDirectory() ? realApi.FileType.Directory : realApi.FileType.File,
+      };
+    },
+  },
+  applyEdit: async (edit) => {
+    const edits = edit?._edits ?? [];
+    notify("workspace_edit", {
+      edits: edits.map((e) => ({ path: e.path, range: e.range, newText: e.newText })),
+    });
+    return true;
+  },
+  openTextDocument: async (arg) => {
+    const p = typeof arg === "string" ? arg : arg?.fsPath ?? String(arg);
+    const abs = path.isAbsolute(p) ? p : path.join(vaultDir ?? ".", p);
+    const text = fs.readFileSync(abs, "utf8");
+    textMap.set(abs, text);
+    return makeDocument(abs, inferLanguage(abs));
+  },
+  textDocuments: [],
+});
+
 // Proxy: cualquier parte de la API que no implementemos responde con un
 // no-op en lugar de reventar la activación de la extensión.
 const vscode = new Proxy(realApi, {
@@ -330,6 +497,7 @@ function ensureVscodeShim(extensionsDir) {
 let extPath = null;
 let manifest = null;
 let extensionsDirPath = null;
+let vaultDir = null;
 
 // Proveedores registrados por la extensión (puenteados a Monaco desde Rust).
 const providers = new Map();
@@ -657,7 +825,12 @@ rl.on("line", (line) => {
     .then(() => {
       if (method === "ping") {
         extensionsDirPath = params?.extensionsDir ?? extensionsDirPath;
+        if (params?.vaultDir) vaultDir = params.vaultDir;
         return { pong: true, extension: manifest?.name ?? null };
+      }
+      if (method === "setCwd") {
+        if (params?.vaultDir) vaultDir = params.vaultDir;
+        return true;
       }
       if (method === "openText") {
         textMap.set(params.path, String(params.text ?? ""));

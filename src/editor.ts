@@ -124,6 +124,18 @@ function relPathOf(model: monaco.editor.ITextModel): string {
   return decodeURIComponent(model.uri.path).replace(/^\//, "");
 }
 
+/** Convierte una ruta absoluta (fsPath de una extensión) a ruta relativa al vault. */
+export function toRelPath(absPath: string): string | null {
+  const root = state.root;
+  if (!root) return null;
+  const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+  const rootN = norm(root);
+  let p = norm(absPath);
+  if (!p.startsWith(rootN)) return null;
+  let rel = absPath.replace(/\\/g, "/").slice(root.length + 1);
+  return rel.replace(/^\//, "");
+}
+
 function lspKindToMonaco(kind: number | undefined): monaco.languages.CompletionItemKind {
   // Mapeo aproximado LSP → Monaco.
   const map: Record<number, monaco.languages.CompletionItemKind> = {
@@ -509,6 +521,45 @@ export class EditorManager {
     if (!this.active) return null;
     const f = state.index?.files.find((f) => f.path === this.active);
     return f ? f.stem : basename(this.active);
+  }
+
+  /**
+   * Aplica un WorkspaceEdit de una extensión: si el archivo está abierto
+   * edita el modelo; si no, lee-modifica-guarda en disco.
+   */
+  async applyWorkspaceEdits(
+    edits: Array<{ path: string; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }>
+  ): Promise<void> {
+    for (const e of edits) {
+      const rel = toRelPath(e.path);
+      if (!rel) continue;
+      const model = monaco.editor.getModel(monaco.Uri.file("/" + rel));
+      const range = new monaco.Range(
+        e.range.start.line + 1,
+        e.range.start.character + 1,
+        e.range.end.line + 1,
+        e.range.end.character + 1
+      );
+      if (model && !model.isDisposed()) {
+        model.pushEditOperations([], [{ range, text: e.newText }], () => null);
+        const tab = this.tabs.find((t) => t.path === rel);
+        if (tab && !tab.dirty) {
+          tab.dirty = true;
+          this.renderTabbar();
+          this.hooks.onDirtyChanged();
+        }
+      } else {
+        try {
+          const text = await api.readFile(rel);
+          const doc = monaco.editor.createModel(text, undefined, monaco.Uri.file("/" + rel));
+          doc.pushEditOperations([], [{ range, text: e.newText }], () => null);
+          await api.saveFile(rel, doc.getValue());
+          doc.dispose();
+        } catch {
+          // archivo fuera del vault o inaccesible: se ignora
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
