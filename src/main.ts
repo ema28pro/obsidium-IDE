@@ -308,6 +308,7 @@ export async function openVaultPath(path: string) {
   settings.lastVault = path;
   await api.saveSettings(settings);
   void api.extSetCwd(path); // workspace.fs de las extensiones apunta al vault
+  void api.extRealStart(path); // extension host REAL de VSCode (opción A)
   updateVaultButtons();
 }
 
@@ -429,7 +430,7 @@ function applyExtTheme(theme: { name?: string; colors?: Record<string, string> }
   }
 }
 
-function pickIndex(title: string, items: unknown[]): number | null {
+function pickIndex(title: string, items: unknown[]): number | undefined {
   const list = items
     .map((it, i) => {
       const label =
@@ -438,9 +439,9 @@ function pickIndex(title: string, items: unknown[]): number | null {
     })
     .join("\n");
   const raw = prompt(`${title}\n\n${list}`);
-  if (raw == null) return null;
+  if (raw == null) return undefined;
   const n = Number.parseInt(raw, 10);
-  return Number.isInteger(n) && n >= 0 && n < items.length ? n : null;
+  return Number.isInteger(n) && n >= 0 && n < items.length ? n : undefined;
 }
 
 /** Resuelve las UIs pendientes del extension host (MVP: prompt/confirm). */
@@ -458,24 +459,33 @@ function handleExtUi(p: Record<string, unknown>) {
 
   if (!id) return;
 
+  // Host real: exthost_real_resolve; shim: ext_request (fallback histórico).
+  const viaRealHost = realHost?.running === true;
+  const resolve = (kind: string, picked?: number, value?: string) => {
+    if (viaRealHost) void api.extRealResolve(kind, id, picked, value);
+    else if (kind === "message") void api.extRequest("resolveMessage", { id, picked: picked ?? undefined });
+    else if (kind === "quickpick") void api.extRequest("resolveQuickPick", { id, picked: picked ?? undefined });
+    else void api.extRequest("resolveInputBox", { id, value });
+  };
+
   if (Array.isArray(p.items) && message !== undefined) {
     // showInformationMessage(msg, items)
     const idx = pickIndex(`${message}`, p.items);
-    void api.extRequest("resolveMessage", { id, picked: idx });
+    resolve("message", idx);
     return;
   }
 
   if (Array.isArray(p.items)) {
     // showQuickPick
     const idx = pickIndex("Elige una opción:", p.items);
-    void api.extRequest("resolveQuickPick", { id, picked: idx });
+    resolve("quickpick", idx);
     return;
   }
 
   // showInputBox
   const placeholder = typeof p.placeholder === "string" ? p.placeholder : "Entrada:";
   const value = prompt(placeholder, typeof p.value === "string" ? p.value : "");
-  void api.extRequest("resolveInputBox", { id, value: value ?? undefined });
+  resolve("inputbox", undefined, value ?? undefined);
 }
 
 // El backend emite `vault-changed` cuando el watcher detecta cambios en disco.

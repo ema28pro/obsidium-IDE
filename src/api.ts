@@ -128,6 +128,12 @@ export const api = {
     invoke<{ running: boolean; extensions: string[]; entry: string }>("exthost_real_status").catch(
       () => null
     ),
+  extRealStart: (vaultRoot: string) =>
+    invoke<{ running: boolean }>("exthost_real_start", { vaultRoot }).catch(() => null),
+  extRealResolve: (kind: string, id: string, picked?: number, value?: string) =>
+    invoke<boolean>("exthost_real_resolve", { kind, id, picked: picked ?? null, value: value ?? null }).catch(
+      () => false
+    ),
   pickFile: () => invoke<string | null>("pick_file"),
   extStatus: () =>
     invoke<{ runtime: string; runtimeAvailable: boolean; running: boolean; extensions: string[] }>(

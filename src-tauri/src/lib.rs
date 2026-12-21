@@ -1,4 +1,5 @@
 mod commands;
+mod exthost_real;
 mod ext_host;
 mod lsp;
 mod settings;
@@ -38,6 +39,10 @@ pub fn run() {
             ext_host::ext_provide,
             ext_host::ext_request,
             ext_host::ext_set_cwd,
+            exthost_real::exthost_real_start,
+            exthost_real::exthost_real_status,
+            exthost_real::exthost_real_stop,
+            exthost_real::exthost_real_resolve,
             terminal::terminal_create,
             terminal::terminal_write,
             terminal::terminal_resize,

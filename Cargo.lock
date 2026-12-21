@@ -2970,7 +2970,10 @@ dependencies = [
 name = "obsidium"
 version = "0.1.0"
 dependencies = [
+ "config",
  "editor-core",
+ "exthost",
+ "files",
  "lsp-core",
  "notify 8.2.2",
  "notify-debouncer-full",
