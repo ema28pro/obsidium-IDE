@@ -14,6 +14,7 @@ import { initExtensionViews } from "./extensionviews";
 import { initGrammarBridge } from "./grammars";
 import { initMarkdownModes, syncMarkdownMode, getMarkdownModes, setMarkdownModeFor } from "./markdownmodes";
 import { saveSession, loadSession } from "./session";
+import { initWelcomeTab, syncWelcomeTab, pushRecent } from "./welcometab";
 import { initExtensionsView, installExtension, refreshExtensionsView } from "./extensionsview";
 import { initSourceControl, refreshSourceControl } from "./sourcecontrol";
 
@@ -27,10 +28,10 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // Módulos de la app
 // ---------------------------------------------------------------------------
 
-const editor = new EditorManager($("editor-host"), {
-  onActiveChanged: () => {
+const editor = new EditorManager($("editor-host"), {  onActiveChanged: () => {
     renderBreadcrumbs(editor.active);
     syncMarkdownMode(editor.active);
+    syncWelcomeTab(editor.tabs.length);
     renderStatus();
     saveEditorSession();
   },
@@ -314,6 +315,8 @@ export async function openVaultPath(path: string) {
   renderBreadcrumbs(editor.active);
   renderStatus();
   settings.lastVault = path;
+  // Historial de recientes para la pestaña Bienvenido
+  settings.recent = [path, ...(settings.recent ?? []).filter((r) => r !== path)].slice(0, 10);
   await api.saveSettings(settings);
   void api.extSetCwd(path); // workspace.fs de las extensiones apunta al vault
   void api.extRealStart(path); // extension host REAL de VSCode (opción A)
@@ -395,6 +398,16 @@ async function init() {
   initSourceControl();
   // Gramáticas TextMate contribuidas por extensiones (resaltado extra)
   void initGrammarBridge();
+  // Pestaña Bienvenido (dentro del editor, estilo VSCode/Antigravity)
+  initWelcomeTab({
+    openFolder: () => void openFolderDialog(),
+    openNotes: () => void openNotesVault(),
+    newNote: () => void newNote(),
+    graph: () => state.index && graph.show(state.index.graph),
+    installExt: () => void installExtension(),
+    openRecent: (p) => void openVaultPath(p),
+  });
+  syncWelcomeTab(0); // hasta que se abra un vault con tabs
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
     applyExtTheme(ev.payload)
   );

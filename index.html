@@ -7,23 +7,7 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="welcome">
-      <div class="welcome-card">
-        <div class="welcome-logo">O</div>
-        <h1>Obsidium</h1>
-        <p>
-          Editor de código ligero estilo VSCode / Zed,<br />
-          hecho en <strong>Rust</strong> — con extras para notas Markdown.
-        </p>
-        <button id="btn-open-vault">Abrir carpeta…</button>
-        <p class="hint">
-          Abre cualquier carpeta de código. Los archivos <code>.md</code> obtienen
-          vista previa, wikilinks <code>[[nota]]</code>, retroenlaces y grafo.
-        </p>
-      </div>
-    </div>
-
-    <div id="app" class="hidden">
+    <div id="app">
       <div id="workbench">
         <nav id="activitybar">
           <button class="ab-btn active" data-view="explorer" title="Explorador (Ctrl+B)"></button>
@@ -97,7 +81,28 @@
             <button id="btn-md-mode" title="Vista previa Markdown (Ctrl+E)">👁</button>
           </div>
           <div id="breadcrumbs"></div>
+
+          <div id="welcome-tab" class="hidden">
+            <div class="wt-inner">
+              <div class="wt-logo">O</div>
+              <h1>Obsidium</h1>
+              <div class="wt-actions">
+                <button id="wt-open-folder" class="wt-primary">📂 &nbsp;Abrir carpeta…</button>
+                <button id="wt-open-notes">📌 &nbsp;Abrir vault de notas</button>
+              </div>
+              <div class="wt-section">Recientes</div>
+              <div id="wt-recents" class="wt-recents"></div>
+              <div class="wt-section">Inicio</div>
+              <div class="wt-links">
+                <button class="wt-link" id="wt-new-note">📄 Nueva nota…</button>
+                <button class="wt-link" id="wt-graph">🕸 Grafo del vault</button>
+                <button class="wt-link" id="wt-ext-install">🧩 Instalar extensión (.vsix)…</button>
+              </div>
+              <p class="wt-hint">Los archivos <code>.md</code> obtienen vista previa (Ctrl+E) y grafo.</p>
+            </div>
+          </div>
           <div id="editor-host"></div>
+
         </main>
       </div>
 

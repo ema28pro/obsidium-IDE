@@ -61,6 +61,8 @@ export interface SearchMatch {
 export interface Settings {
   lastVault: string | null;
   notesVault: string | null;
+  /** Historial de carpetas recientes (pestaña Bienvenido). */
+  recent?: string[];
   /** Estado de sesión estilo VSCode (tabs, split, modos, árbol…). */
   session?: Record<string, unknown> | null;
 }
