@@ -76,7 +76,7 @@ pub struct Graph {
     pub edges: Vec<GraphEdge>,
 }
 
-/// Ãndice completo del vault.
+/// Índice completo del vault.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Index {

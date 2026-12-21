@@ -279,7 +279,7 @@ export class EditorManager {
   private col2Active: string | null = null;
   /** Columna de activación de cada tab (por defecto 1). */
   private tabCol = new Map<string, 1 | 2>();
-  /** Ãšltima columna con el foco: los archivos nuevos se abren ahí. */
+  /** Última columna con el foco: los archivos nuevos se abren ahí. */
   private focusCol: 1 | 2 = 1;
 
   constructor(host: HTMLElement, hooks: EditorHooks) {

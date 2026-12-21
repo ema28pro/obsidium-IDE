@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #1e1e1e;
   --bg-alt: #252526;
   --bg-ctrl: #2d2d2d;
@@ -156,7 +156,7 @@ input:focus { border-color: var(--accent); }
 }
 .cs-row input { width: auto; }
 
-/* Ãrbol de archivos */
+/* Árbol de archivos */
 #filetree .row {
   display: flex;
   align-items: center;
@@ -241,7 +241,7 @@ input:focus { border-color: var(--accent); }
   margin: 4px 0;
 }
 
-/* BÃºsqueda */
+/* Búsqueda */
 #search-results { padding: 4px 0; }
 .sr-group {
   padding: 6px 12px 4px;
@@ -521,7 +521,7 @@ input:focus { border-color: var(--accent); }
 }
 #graph-close:hover { background: #3a3a3a; }
 
-/* Apertura rÃ¡pida (Ctrl+P) */
+/* Apertura rápida (Ctrl+P) */
 #quickopen {
   position: fixed;
   top: 0; left: 0; right: 0;
