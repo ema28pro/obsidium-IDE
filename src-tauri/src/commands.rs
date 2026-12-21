@@ -12,7 +12,7 @@ pub struct OpenVaultOut {
     pub index: Index,
 }
 
-fn vault_root(state: &State<AppState>) -> Result<PathBuf, String> {
+pub(crate) fn vault_root(state: &State<AppState>) -> Result<PathBuf, String> {
     state
         .vault
         .lock()
@@ -22,7 +22,7 @@ fn vault_root(state: &State<AppState>) -> Result<PathBuf, String> {
 }
 
 /// Une la ruta relativa (con seguridad anti-traversal) con la raíz del vault.
-fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
         return Err("ruta vacía".into());
     }

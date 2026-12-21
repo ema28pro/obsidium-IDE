@@ -1,4 +1,6 @@
 mod commands;
+mod ext_host;
+mod lsp;
 mod settings;
 mod state;
 mod watcher;
@@ -18,9 +20,22 @@ pub fn run() {
             commands::render_markdown,
             commands::resolve_link,
             commands::search_vault,
+            lsp::lsp_did_open,
+            lsp::lsp_did_change,
+            lsp::lsp_did_save,
+            lsp::lsp_did_close,
+            lsp::lsp_completion,
+            lsp::lsp_hover,
+            lsp::lsp_diagnostics,
+            lsp::lsp_status,
+            ext_host::ext_status,
+            ext_host::ext_install,
+            ext_host::ext_load,
+            ext_host::ext_command,
             settings::get_settings,
             settings::save_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+

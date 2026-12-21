@@ -63,6 +63,38 @@ export interface Settings {
   notesVault: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// LSP (puente a lsp-core en Rust)
+// ---------------------------------------------------------------------------
+
+export interface LspDiagnostic {
+  range: {
+    start: { line: number; character: number };
+    end: { line: number; character: number };
+  };
+  message: string;
+  severity?: number;
+  source?: string;
+  code?: number | string;
+}
+
+export interface LspCompletionItem {
+  label: string | { value: string };
+  insertText?: string;
+  detail?: string;
+  documentation?: string | { value: string };
+  kind?: number;
+  sortText?: string;
+  filterText?: string;
+}
+
+export interface LspServerStatus {
+  id: string;
+  languages: string[];
+  installed: boolean;
+  running: boolean;
+}
+
 export const api = {
   pickVault: () => invoke<string | null>("pick_vault"),
   openVault: (path: string) => invoke<OpenVaultResult>("open_vault", { path }),
@@ -77,6 +109,23 @@ export const api = {
     invoke<string | null>("resolve_link", { target, from: from ?? null }),
   search: (query: string, caseSensitive: boolean, max: number) =>
     invoke<SearchMatch[]>("search_vault", { query, caseSensitive, max }),
+  lspDidOpen: (path: string, language: string, content: string) =>
+    invoke<void>("lsp_did_open", { path, language, content }).catch(() => {}),
+  lspDidChange: (path: string, language: string, content: string) =>
+    invoke<void>("lsp_did_change", { path, language, content }).catch(() => {}),
+  lspDidSave: (path: string, language: string) =>
+    invoke<void>("lsp_did_save", { path, language }).catch(() => {}),
+  lspDidClose: (path: string, language: string) =>
+    invoke<void>("lsp_did_close", { path, language }).catch(() => {}),
+  lspCompletion: (path: string, language: string, line: number, character: number) =>
+    invoke<LspCompletionItem[]>("lsp_completion", { path, language, line, character }).catch(
+      () => []
+    ),
+  lspHover: (path: string, language: string, line: number, character: number) =>
+    invoke<string | null>("lsp_hover", { path, language, line, character }).catch(() => null),
+  lspDiagnostics: (path: string) =>
+    invoke<LspDiagnostic[]>("lsp_diagnostics", { path }).catch(() => []),
+  lspStatus: () => invoke<LspServerStatus[]>("lsp_status"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
 };

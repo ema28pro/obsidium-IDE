@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -10,4 +11,6 @@ pub struct AppState {
     pub vault: Mutex<Option<PathBuf>>,
     /// Vigilante de cambios de archivos del vault.
     pub watcher: Mutex<Option<WatcherHandle>>,
+    /// Servidores LSP activos, por id de servidor.
+    pub lsp: Mutex<HashMap<String, std::sync::Arc<lsp_core::LspClient>>>,
 }

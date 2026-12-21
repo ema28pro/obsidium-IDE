@@ -1,0 +1,371 @@
+//! Fase 2b: host de extensiones VSIX.
+//!
+//! Spawnea un proceso Node.js lateral (`ext-host/host.mjs`) que ejecuta
+//! extensiones reales de VSCode con un shim de la API `vscode.*`. El puente
+//! es JSON por líneas sobre stdin/stdout, espejo del patrón de `lsp-core`.
+//!
+//! Comandos expuestos al frontend:
+//! - `ext_status`: { node_disponible, corriendo, extension }
+//! - `ext_install(vsix_path)`: extrae el .vsix a la carpeta de extensiones
+//! - `ext_load(extension_path)`: activa una extensión
+//! - `ext_command(name, args)`: ejecuta un comando registrado por la extensión
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Runtime para el sidecar: preferimos Bun (arranque más rápido y menos RAM)
+/// y caemos a Node.js si no está. Ambos ejecutan `host.mjs` igual.
+fn runtime_command() -> &'static str {
+    static RUNTIME: OnceLock<&'static str> = OnceLock::new();
+    *RUNTIME.get_or_init(|| {
+        let ok = |cmd: &str| {
+            Command::new(cmd)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if ok("bun") {
+            "bun"
+        } else {
+            "node"
+        }
+    })
+}
+
+/// Proceso del extension host con IPC JSON-líneas (mismo modelo que LspClient).
+pub struct ExtHostProcess {
+    _child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    next_id: AtomicI64,
+    pending: Mutex<HashMap<i64, SyncSender<Result<Value, String>>>>,
+}
+
+impl ExtHostProcess {
+    fn spawn(
+        host_script: &Path,
+        on_notification: impl Fn(&str, &Value) + Send + 'static,
+    ) -> Result<Self, String> {
+        let runtime = runtime_command();
+        let mut child = Command::new(runtime)
+            .arg(host_script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("no se pudo iniciar {runtime} para el extension host: {e}"))?;
+
+        let mut stdout = child.stdout.take().ok_or("sin stdout del ext-host")?;
+        let mut pending_map: Arc<Mutex<HashMap<i64, SyncSender<Result<Value, String>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        // Hilo lector: respuestas → pending; notificaciones → callback.
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(id) = msg.get("id").and_then(Value::as_i64) {
+                    let result = if let Some(err) = msg.get("error") {
+                        Err(err.as_str().unwrap_or("error desconocido").to_string())
+                    } else {
+                        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+                    };
+                    if let Some(tx) = pending_map.lock().unwrap().remove(&id) {
+                        let _ = tx.try_send(result);
+                    }
+                } else if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                    on_notification(method, &params);
+                }
+            }
+        });
+
+        // stderr → log (no bloqueante)
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    eprintln!("[ext-host] {line}");
+                }
+            });
+        }
+
+        Ok(Self {
+            _child: Mutex::new(Some(child)),
+            stdin: Mutex::new(child.stdin.take()),
+            next_id: AtomicI64::new(1),
+            pending: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn send_raw(&self, msg: &Value) -> Result<(), String> {
+        let mut guard = self.stdin.lock().unwrap();
+        let stdin = guard.as_mut().ok_or("ext-host cerrado")?;
+        let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Request bloqueante con timeout.
+    fn request(&self, method: &str, params: &Value, timeout: Duration) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.pending.lock().unwrap().insert(id, tx);
+        let msg = serde_json::json!({ "id": id, "method": method, "params": params });
+        if let Err(e) = self.send_raw(&msg) {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(e);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(format!("timeout esperando respuesta del ext-host ({method})"))
+            }
+        }
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.send_raw(&serde_json::json!({ "id": -1, "method": "shutdown", "params": {} }));
+        if let Ok(mut guard) = self._child.lock() {
+            if let Some(child) = guard.as_mut() {
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = child.kill();
+            }
+        }
+        *self.stdin.lock().unwrap() = None;
+    }
+}
+
+impl Drop for ExtHostProcess {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn host_script() -> PathBuf {
+    // En desarrollo: src-tauri/ext-host/host.mjs junto al manifest.
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("ext-host")
+        .join("host.mjs");
+    if dev.exists() {
+        return dev;
+    }
+    // En producción: junto al ejecutable o en recursos.
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("ext-host").join("host.mjs")))
+        .filter(|p| p.exists())
+        .unwrap_or(dev)
+}
+
+fn extensions_dir(app: &AppHandle) -> PathBuf {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("extensions");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+static HOST: OnceLock<Arc<Mutex<Option<Arc<ExtHostProcess>>>>> = OnceLock::new();
+
+fn host_slot() -> &'static Arc<Mutex<Option<Arc<ExtHostProcess>>>> {
+    HOST.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
+    if let Some(host) = host_slot().lock().unwrap().clone() {
+        return Ok(host);
+    }
+    let app2 = app.clone();
+    let extensions = extensions_dir(app);
+    let process = tauri::async_runtime::spawn_blocking(move || {
+        ExtHostProcess::spawn(&host_script(), move |method, params| match method {
+            "log" | "window_message" => {
+                let _ = app2.emit("ext-log", params.clone());
+            }
+            "diagnostics" => {
+                let _ = app2.emit("ext-diagnostics", params.clone());
+            }
+            _ => {}
+        })
+        .and_then(|host| {
+            host.request(
+                "ping",
+                &serde_json::json!({ "extensionsDir": extensions }),
+                Duration::from_secs(5),
+            )?;
+            Ok(host)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let arc = Arc::new(process);
+    *host_slot().lock().unwrap() = Some(arc.clone());
+    Ok(arc)
+}
+
+// ---------------------------------------------------------------------------
+// Comandos
+// ---------------------------------------------------------------------------
+
+/// Estado del extension host para la UI.
+#[tauri::command]
+pub async fn ext_status(app: AppHandle) -> Result<Value, String> {
+    let runtime = runtime_command();
+    let runtime_ok = Command::new(runtime)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let running = host_slot()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|_| true)
+        .unwrap_or(false);
+    let extensions = extensions_dir(&app)
+        .read_dir()
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str().map(String::from))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "runtime": runtime,
+        "runtimeAvailable": runtime_ok,
+        "running": running,
+        "extensions": extensions,
+    }))
+}
+
+/// Extrae un .vsix (zip con carpeta `extension/`) a la carpeta de extensiones
+/// y devuelve el manifiesto de la extensión instalada.
+#[tauri::command]
+pub async fn ext_install(app: AppHandle, vsix_path: String) -> Result<Value, String> {
+    let dest_root = extensions_dir(&app);
+    let vsix = PathBuf::from(&vsix_path);
+    let manifest = tauri::async_runtime::spawn_blocking(move || install_vsix(&vsix, &dest_root))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(manifest)
+}
+
+fn install_vsix(vsix: &Path, dest_root: &Path) -> Result<Value, String> {
+    use zip::ZipArchive;
+    let file = std::fs::File::open(vsix).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+    let staging = dest_root.join(format!(".instalando-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        // Protección contra zip-slip: solo rutas contenidas en `staging`.
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let out = staging.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out_file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        }
+    }
+
+    // El contenido del .vsix vive en `extension/`.
+    let ext_dir = if staging.join("package.json").exists() {
+        staging.clone()
+    } else if staging.join("extension").join("package.json").exists() {
+        staging.join("extension")
+    } else {
+        return Err("el .vsix no contiene package.json".into());
+    };
+
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(ext_dir.join("package.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let name = manifest
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("extension");
+    let version = manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("0.0.0");
+    let final_dir = dest_root.join(format!("{name}-{version}"));
+    let _ = std::fs::remove_dir_all(&final_dir);
+    std::fs::rename(&ext_dir, &final_dir).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&staging);
+
+    Ok(serde_json::json!({
+        "installed": true,
+        "path": final_dir,
+        "name": name,
+        "version": version,
+        "manifest": manifest,
+    }))
+}
+
+/// Activa una extensión instalada (carpeta con package.json).
+#[tauri::command]
+pub async fn ext_load(app: AppHandle, extension_path: String) -> Result<Value, String> {
+    let host = ensure_host(&app).await?;
+    let p = PathBuf::from(&extension_path);
+    tauri::async_runtime::spawn_blocking(move || {
+        host.request(
+            "load",
+            &serde_json::json!({ "path": p }),
+            Duration::from_secs(30),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Ejecuta un comando registrado por una extensión.
+#[tauri::command]
+pub async fn ext_command(
+    app: AppHandle,
+    name: String,
+    args: Option<Vec<Value>>,
+) -> Result<Value, String> {
+    let host = ensure_host(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        host.request(
+            "command",
+            &serde_json::json!({ "name": name, "args": args }),
+            Duration::from_secs(30),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

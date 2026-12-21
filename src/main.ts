@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { Settings } from "./api";
+import type { LspServerStatus, Settings } from "./api";
 import { basename, setIndex, state } from "./state";
 import { EditorManager } from "./editor";
 import { renderTree } from "./tree";
@@ -44,6 +44,29 @@ const graph = new GraphView($("graph-canvas"), {
 
 initQuickOpen({
   openFile: (path) => void editor.openFile(path),
+  commands: () => [
+    { id: "open-folder", title: "Abrir carpeta…", run: () => void openFolderDialog() },
+    { id: "notes-vault", title: "Ir al vault de notas", run: () => void openNotesVault() },
+    { id: "new-note", title: "Nueva nota", run: () => void newNote() },
+    {
+      id: "search",
+      title: "Buscar en el vault (Ctrl+Shift+F)",
+      run: () => document.querySelector<HTMLElement>('.ab-btn[data-view="search"]')?.click(),
+    },
+    { id: "graph", title: "Grafo del vault", run: () => state.index && graph.show(state.index.graph) },
+    { id: "save", title: "Guardar (Ctrl+S)", run: () => void editor.saveActive() },
+    {
+      id: "reload",
+      title: "Recargar índice del vault",
+      run: () => {
+        void (async () => {
+          if (!state.root) return;
+          setIndex(await api.index());
+          renderTree(treeHooks);
+        })();
+      },
+    },
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -92,15 +115,53 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
 // ---------------------------------------------------------------------------
 
 let settings: Settings = { lastVault: null, notesVault: null };
+let lspServers: LspServerStatus[] = [];
+
+async function refreshLspStatus() {
+  try {
+    lspServers = await api.lspStatus();
+  } catch {
+    lspServers = [];
+  }
+  renderStatus();
+}
 
 // ---------------------------------------------------------------------------
 // Acciones globales
 // ---------------------------------------------------------------------------
 
-$("btn-open-vault").addEventListener("click", async () => {
+$("btn-open-vault").addEventListener("click", () => void openFolderDialog());
+
+async function openFolderDialog() {
   const path = await api.pickVault();
   if (path) await openVaultPath(path);
-});
+}
+
+async function openNotesVault() {
+  if (settings.notesVault) {
+    await openVaultPath(settings.notesVault);
+    return;
+  }
+  const path = await api.pickVault();
+  if (!path) return;
+  settings.notesVault = path;
+  await openVaultPath(path);
+}
+
+async function newNote() {
+  const name = prompt("Nombre de la nota (sin .md):");
+  if (!name?.trim()) return;
+  const path = `${name.trim()}.md`;
+  try {
+    await api.createFile(path, `# ${name.trim()}\n\n`);
+    const index = await api.index();
+    setIndex(index);
+    renderTree(treeHooks);
+    await editor.openFile(path);
+  } catch (e) {
+    alert(`No se pudo crear la nota: ${e}`);
+  }
+}
 
 // ☆ Fija (o quita) la carpeta actual como vault de notas.
 $("btn-pin-vault").addEventListener("click", () => {
@@ -124,31 +185,11 @@ function updateVaultButtons() {
 }
 
 // Botón "Vault de notas": abre la carpeta fijada; si no hay ninguna, la pide.
-document.querySelector<HTMLElement>('.ab-btn[data-view="notes"]')?.addEventListener("click", async () => {
-  if (settings.notesVault) {
-    await openVaultPath(settings.notesVault);
-    return;
-  }
-  const path = await api.pickVault();
-  if (!path) return;
-  settings.notesVault = path;
-  await openVaultPath(path);
-});
+document
+  .querySelector<HTMLElement>('.ab-btn[data-view="notes"]')
+  ?.addEventListener("click", () => void openNotesVault());
 
-$("btn-new-note").addEventListener("click", async () => {
-  const name = prompt("Nombre de la nota (sin .md):");
-  if (!name?.trim()) return;
-  const path = `${name.trim()}.md`;
-  try {
-    await api.createFile(path, `# ${name.trim()}\n\n`);
-    const index = await api.index();
-    setIndex(index);
-    renderTree(treeHooks);
-    await editor.openFile(path);
-  } catch (e) {
-    alert(`No se pudo crear la nota: ${e}`);
-  }
-});
+$("btn-new-note").addEventListener("click", () => void newNote());
 
 $("graph-close").addEventListener("click", () => graph.hide());
 
@@ -198,6 +239,7 @@ function renderStatus() {
   const parts = [
     state.root ? basename(state.root) : "sin carpeta",
     `${noteCount} notas · ${linkCount} enlaces`,
+    `LSP ${lspServers.filter((s) => s.running).length}/${lspServers.length}`,
   ];
   left.textContent = parts.join("  ·  ");
   right.textContent = editor.active
@@ -210,6 +252,7 @@ function renderStatus() {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  void refreshLspStatus();
   try {
     settings = await api.getSettings();
     if (settings.lastVault) {

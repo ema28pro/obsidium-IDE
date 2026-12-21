@@ -2,6 +2,13 @@
 name = "lsp-core"
 version.workspace = true
 edition.workspace = true
-description = "Esqueleto de la fase 2: clientes LSP y host de extensiones VSIX"
+description = "Cliente LSP sobre stdio (JSON-RPC) en Rust puro, sin tokio"
 
 [dependencies]
+# Nota: la 0.97 reemplazó `Url` por `Uri` (fluent-uri) y ya no re-exporta
+# `lsp_types::Url`, que es parte de la API pública de esta crate
+# (`file_url` → `lsp_types::Url`). Usamos la 0.95.x, la última estable
+# que re-exporta `url::Url`.
+lsp-types = "0.95"
+serde = { workspace = true }
+serde_json = { workspace = true }
