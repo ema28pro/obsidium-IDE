@@ -11,6 +11,7 @@ import { initQuickOpen } from "./quickopen";
 import { icons } from "./icons";
 import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
 import { initExtensionViews } from "./extensionviews";
+import { initMarkdownModes, syncMarkdownMode } from "./markdownmodes";
 
 // ---------------------------------------------------------------------------
 // Referencias del DOM
@@ -25,6 +26,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const editor = new EditorManager($("editor-host"), {
   onActiveChanged: () => {
     renderBreadcrumbs(editor.active);
+    syncMarkdownMode(editor.active);
     renderStatus();
   },
   onDirtyChanged: () => renderStatus(),
@@ -357,6 +359,11 @@ async function init() {
   void listen<Record<string, unknown>>("ext-ui", (ev) => handleExtUi(ev.payload));
   // Vistas de extensiones (trees + webviews) en el sidebar
   initExtensionViews({ log: logOutput });
+  // Modos de Markdown (editar ⇄ vista previa, Ctrl+E)
+  initMarkdownModes({
+    getActive: () => editor.active,
+    openFile: (path) => void editor.openFile(path),
+  });
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
     applyExtTheme(ev.payload)
   );

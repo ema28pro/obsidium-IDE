@@ -23,7 +23,9 @@
 //
 // Notificaciones (sin id):
 //   log, diagnostics, provider_registered,
-//   theme { name, colors }                                    (tema declarado)
+//   theme { name, colors, tokenColors? }                      (tema declarado)
+//   ext-grammar { language, scopeName, content }              (gramática TextMate JSON)
+//   ext-grammar-language { id, aliases?, extensions? }        (idioma declarado)
 //   window_message { id?, kind, message, items }              (UI pendiente)
 //   window_quickpick { id, items, placeHolder?, ... }         (UI pendiente)
 //   window_inputbox { id, placeholder?, value?, ... }         (UI pendiente)
@@ -860,7 +862,7 @@ function makeDocument(p, language) {
 // Reporte honesto de compatibilidad según lo que la extensión declara.
 const SUPPORTED_CONTRIBS = new Set([
   "commands", "languages", "keybindings", "configuration", "snippets", "themes",
-  "views", "viewsContainers",
+  "views", "viewsContainers", "grammars",
 ]);
 function compatibilityReport(m) {
   const supported = [];
@@ -899,6 +901,10 @@ async function loadExtension(p) {
   }
   // Si la extensión declara contribuciones de tema, notificamos sus colores.
   loadThemes(p);
+  // Idiomas y gramáticas TextMate declarados (contributes.languages /
+  // contributes.grammars): se notifican al frontend para conectarlos con
+  // Monaco vía el puente de src/grammars.ts.
+  loadGrammars(p);
   // Vistas declaradas en el manifiesto (views / viewsContainers): el frontend
   // crea las secciones del sidebar. Los proveedores ya están registrados si
   // activate() llamó a createTreeView/registerWebviewViewProvider.
@@ -1084,11 +1090,155 @@ function loadThemes(p) {
   try {
     const data = JSON.parse(fs.readFileSync(themePath, "utf8"));
     const colors = data.colors ?? {};
-    notify("theme", { name: first.label ?? data.name ?? manifest.name, colors });
+    // tokenColors: reglas de color por scope TextMate (si el tema las trae).
+    // El frontend las usa como tema del Registry de monaco-textmate para que
+    // los resaltados de las gramáticas de extensiones salgan coloreados.
+    const tokenColors = Array.isArray(data.tokenColors) ? data.tokenColors : undefined;
+    notify("theme", { name: first.label ?? data.name ?? manifest.name, colors, tokenColors });
     notify("log", `tema cargado: ${first.label ?? data.name ?? manifest.name} (${Object.keys(colors).length} colores)`);
   } catch (e) {
     notify("log", `error leyendo el tema: ${e?.message ?? e}`);
   }
+}
+
+// Gramáticas TextMate declaradas en contributes.grammars:
+//   [{ language, scopeName, path }]
+// Leemos cada archivo (JSON, posiblemente con comentarios // o /* */ y comas
+// finales) y notificamos `ext-grammar` { language, scopeName, content } con el
+// JSON como string (puede ser grande; se envía igual). Los archivos .tmLanguage
+// (XML plist) se ignoran con un aviso: sin parser plist en el host no hay
+// forma de convertirlos. El frontend (src/grammars.ts) los conecta con Monaco.
+//
+// También notificamos contributes.languages (alias de idioma) como
+// `ext-grammar-language` { id, aliases?, extensions? } ANTES que las
+// gramáticas, para que el frontend conozca los alias al registrar el idioma.
+function loadGrammars(p) {
+  const contribs = manifest?.contributes ?? {};
+  const languages = contribs.languages;
+  if (Array.isArray(languages)) {
+    for (const l of languages) {
+      if (!l?.id) continue;
+      notify("ext-grammar-language", {
+        id: String(l.id),
+        aliases: Array.isArray(l.aliases) ? l.aliases : undefined,
+        extensions: Array.isArray(l.extensions) ? l.extensions : undefined,
+      });
+    }
+  }
+  const grammars = contribs.grammars;
+  if (!Array.isArray(grammars)) return;
+  for (const g of grammars) {
+    if (!g?.scopeName || !g?.path) continue;
+    try {
+      const file = path.resolve(p, g.path);
+      if (!fs.existsSync(file)) {
+        notify("log", `gramática declarada no encontrada: ${g.path}`);
+        continue;
+      }
+      if (/\.plist$|\.tmLanguage$/i.test(g.path)) {
+        notify("log", `gramática ignorada (plist XML, se requiere JSON): ${g.path}`);
+        continue;
+      }
+      const raw = fs.readFileSync(file, "utf8");
+      const content = parseGrammarJson(raw, g.path);
+      if (content == null) {
+        notify("log", `gramática ignorada (JSON inválido tras limpiar comentarios): ${g.path}`);
+        continue;
+      }
+      notify("ext-grammar", {
+        language: typeof g.language === "string" ? g.language : null,
+        scopeName: g.scopeName,
+        content,
+      });
+      notify("log", `gramática cargada: ${g.scopeName} (${content.length} bytes)`);
+    } catch (e) {
+      notify("log", `error leyendo la gramática ${g.path ?? "(sin ruta)"}: ${e?.message ?? e}`);
+    }
+  }
+}
+
+// JSON.parse de una gramática con tolerancia a JSONC (comentarios // y /* */,
+// comas finales antes de } o ]). Primero intenta parsear tal cual; si falla
+// limpia los comentarios/comas con un escáner conservador que respeta strings
+// (un regex simple corrompería patrones como /\/\/.*/ dentro del JSON) y
+// reintenta. Devuelve el JSON limpio como string, o null si no se pudo.
+function parseGrammarJson(raw, relPath) {
+  let text = raw.replace(/^\uFEFF/, "");
+  try {
+    const data = JSON.parse(text);
+    return normalizeGrammar(data);
+  } catch {
+    /* JSONC: seguimos */
+  }
+  text = stripJsonComments(text);
+  try {
+    const data = JSON.parse(text);
+    return normalizeGrammar(data);
+  } catch (e) {
+    notify("log", `JSON inválido en ${relPath}: ${e?.message ?? e}`);
+    return null;
+  }
+}
+
+function normalizeGrammar(data) {
+  if (data == null || typeof data !== "object" || Array.isArray(data)) return null;
+  const content = JSON.stringify(data);
+  return content.length > 0 ? content : null;
+}
+
+// Escáner de comentarios JSONC: recorre el texto respetando strings (con
+// escapes), elimina // hasta fin de línea y /* */ multilínea (conservando los
+// saltos de línea para que los errores apunten a la misma zona) y elimina
+// comas colgantes (,} o ,] fuera de strings).
+function stripJsonComments(text) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\" && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") out += "\n";
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    if (c === ",") {
+      // Coma colgante: si tras espacios salto de línea viene } o ], la omitimos.
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === "}" || text[j] === "]") {
+        i++;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return out;
 }
 
 async function runCommand(name, args) {

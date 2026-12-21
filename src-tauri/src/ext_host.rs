@@ -227,6 +227,15 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "theme" => {
                 let _ = app2.emit("ext-theme", params.clone());
             }
+            // GramÃ¡tica TextMate declarada (contributes.grammars):
+            // { language, scopeName, content } con el JSON como string.
+            "ext-grammar" => {
+                let _ = app2.emit("ext-grammar", params.clone());
+            }
+            // Idioma declarado (contributes.languages): { id, aliases?, extensions? }.
+            "ext-grammar-language" => {
+                let _ = app2.emit("ext-grammar-language", params.clone());
+            }
             // Vistas contribuidas (views/viewsContainers): tree + webview.
             // view_registered / views_registered / tree_changed → "ext-views".
             "view_registered" | "views_registered" | "tree_changed" => {

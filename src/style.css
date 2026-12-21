@@ -350,6 +350,67 @@ input:focus { border-color: var(--accent); }
 #btn-split:hover { color: #fff; background: #2a2d2e; }
 #btn-split.active { color: var(--accent2); }
 
+/* Botón modo Markdown (editar ⇄ vista previa) */
+#btn-md-mode {
+  flex: none;
+  width: 34px;
+  background: transparent;
+  border: none;
+  color: #bbb;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+#btn-md-mode:hover { color: #fff; background: #2a2d2e; }
+#btn-md-mode.on { color: var(--accent2); }
+
+/* Vista previa Markdown: cubre el editor cuando la nota está en modo preview */
+#md-preview-host {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 16px 26px;
+  z-index: 5;
+}
+#editor-host.md-preview-active > :not(#md-preview-host) { visibility: hidden; }
+#editor-host { position: relative; }
+
+.md-preview { line-height: 1.7; font-size: 15px; max-width: 900px; }
+.md-preview h1, .md-preview h2, .md-preview h3,
+.md-preview h4, .md-preview h5, .md-preview h6 { margin: 1.2em 0 0.5em; line-height: 1.3; }
+.md-preview h1 { font-size: 1.7em; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.md-preview h2 { font-size: 1.4em; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+.md-preview p { margin: 0.6em 0; }
+.md-preview a { color: #4daafc; text-decoration: none; }
+.md-preview a:hover { text-decoration: underline; }
+.md-preview a.missing { color: #c586c0; }
+.md-preview code {
+  font-family: var(--font-mono);
+  background: #1b1b1b;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-size: 0.9em;
+}
+.md-preview pre {
+  background: #1b1b1b;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+.md-preview pre code { background: transparent; padding: 0; }
+.md-preview blockquote {
+  border-left: 3px solid var(--accent2);
+  margin: 0.6em 0;
+  padding: 2px 14px;
+  color: #b8b8b8;
+}
+.md-preview table { border-collapse: collapse; margin: 0.8em 0; }
+.md-preview th, .md-preview td { border: 1px solid var(--border); padding: 5px 10px; }
+.md-preview hr { border: none; border-top: 1px solid var(--border); }
+.md-preview img { max-width: 100%; }
+.rp-loading, .rp-empty { color: var(--fg-dim); padding-top: 12px; text-align: center; }
+
 /* Tab asignado a la columna 2 del split: se distingue por su borde superior */
 .tab.active.col2 { border-top-color: var(--accent2); }
 
