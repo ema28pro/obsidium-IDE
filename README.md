@@ -72,7 +72,13 @@ con `[[Nombre de nota]]`.
 **Estado actual (opción A en marcha):** el extension host REAL de VSCode corre
 validado sobre nuestro pipe (bundle + protocolo verificados con harness), y el
 crate `exthost` de RSCode está vendido; la integración en Tauri (`exthost_real.rs`,
-`impl MainThread`) está en curso. El shim ligero queda como fallback.
+`impl MainThread`) está en curso.
+
+**Política anti-fallback:** un solo sistema por función. Cuando el host real
+esté validado, el shim ligero (`src-tauri/ext-host/host.mjs` + `ext_host.rs` +
+sus comandos) **se elimina** — no convive como modo alternativo. El historial
+git lo conserva; el repo no. Lo mismo aplicará a cualquier duplicado que
+aparezca (p. ej. `editor-core` dormido: se usa o se elimina).
 
 1. **Cerrar la opción A:** `exthost_real_start` con init_data del scan, `impl
    MainThread` conectado a vault/Monaco, `$startExtensionHost` activando una
