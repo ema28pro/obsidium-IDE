@@ -12,8 +12,8 @@ La prioridad es el editor: abre cualquier carpeta de código y trabaja con tabs,
 
 - ✅ Abrir cualquier carpeta (se recuerda entre sesiones)
 - ✅ Árbol de archivos, tabs, guardar (Ctrl+S), apertura rápida (Ctrl+P)
-- ✅ Resaltado de sintaxis multi-lenguaje (TS/JS, Python, Rust, C/C++, JSON, HTML/CSS, YAML… via tree-sitter/Lezer) y bloques de código resaltados dentro de Markdown
-- ✅ Vista previa Markdown opcional (Ctrl+Shift+V): tablas, tareas, tachado, renderizada **en Rust** (pulldown-cmark)
+- ✅ Editor **Monaco** — el componente real de VSCode (MIT): minimap, IntelliSense para TS/JS, multi-cursor, resaltado para decenas de lenguajes
+- ✅ Wikilinks con autocompletado al escribir `[[`
 - ✅ Imágenes incrustadas `![[foto.png]]` y `![](ruta.png)` dentro del vault
 - ✅ **Wikilinks** `[[nota]]`, `[[nota|alias]]`, `[[nota#sección]]` — clic para navegar
 - ✅ Notas faltantes: clic en un enlace inexistente ofrece crear la nota

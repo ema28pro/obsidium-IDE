@@ -249,11 +249,9 @@ input:focus { border-color: var(--accent); }
 }
 .tab .close:hover { background: #4a4a4a; color: #fff; }
 #editor-host { flex: 1; min-height: 0; position: relative; }
-#editor-host .cm-editor { height: 100%; }
-#editor-host .cm-scroller {
-  font-family: var(--font-mono) !important;
-  font-size: 14px;
-  line-height: 1.55;
+#editor-host .monaco-editor {
+  position: absolute;
+  font-family: var(--font-mono);
 }
 #editor-empty {
   height: 100%;

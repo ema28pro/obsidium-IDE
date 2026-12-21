@@ -1,186 +1,165 @@
-import { EditorState, Compartment } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import type { ViewUpdate } from "@codemirror/view";
-import { basicSetup } from "codemirror";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { languages } from "@codemirror/language-data";
-import { LanguageDescription } from "@codemirror/language";
-import { autocompletion } from "@codemirror/autocomplete";
-import type { CompletionContext } from "@codemirror/autocomplete";
-import { oneDark } from "@codemirror/theme-one-dark";
+import * as monaco from "monaco-editor";
+import editorWorker from "monaco-editor/editor/editor.worker?worker";
+import tsWorker from "monaco-editor/language/typescript/ts.worker?worker";
+import jsonWorker from "monaco-editor/language/json/json.worker?worker";
+import cssWorker from "monaco-editor/language/css/css.worker?worker";
+import htmlWorker from "monaco-editor/language/html/html.worker?worker";
 import { api } from "./api";
 import { basename, state } from "./state";
 import { icons } from "./icons";
 
-/**
- * Autocompletado de wikilinks (patrón Obsidian/Silica): al escribir `[[`
- * se ofrecen las notas del vault; al elegir una se inserta `[[nota]]`.
- */
-function wikiCompletions(context: CompletionContext) {
-  const before = context.matchBefore(/\[\[([^\]\[]*)$/);
-  if (!before) return null;
-  const query = before.text.slice(2).trim().toLowerCase();
-  const files = (state.index?.files ?? []).filter((f) => f.isMd);
-  const options = files
-    .filter(
-      (f) =>
-        !query ||
-        f.stem.toLowerCase().includes(query) ||
-        f.path.toLowerCase().includes(query)
-    )
-    .slice(0, 40)
-    .map((f) => ({
-      label: f.stem,
-      detail: f.path,
-      apply: `${f.stem}]]`,
-      type: "text",
-    }));
-  if (options.length === 0) return null;
-  return { from: before.from + 2, options, validFor: /^[^\]\[]*$/ };
-}
+// Monaco = el componente editor real de VSCode (MIT). Cada lenguaje corre en
+// su propio Web Worker; los que no listamos caen al worker genérico.
+type WorkerCtor = new () => Worker;
 
-/**
- * Extensiones de lenguaje según el tipo de archivo:
- * - .md: Markdown con bloques de código resaltados (JS, Python, Rust, …)
- * - resto: resaltado del lenguaje correspondiente via language-data
- *   (TS/JS, Python, Rust, C/C++, JSON, HTML/CSS, TOML, YAML, …)
- */
-async function langExtensionsFor(path: string): Promise<any[]> {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
-    return [markdown({ base: markdownLanguage, codeLanguages: languages })];
-  }
-  try {
-    const desc = LanguageDescription.matchFilename(languages, lower);
-    if (desc) {
-      const support = await desc.load();
-      return [support.extension];
-    }
-  } catch {
-    // lenguaje desconocido: texto plano
-  }
-  return [];
-}
+const workerMap: Record<string, WorkerCtor> = {
+  json: jsonWorker,
+  css: cssWorker,
+  scss: cssWorker,
+  less: cssWorker,
+  html: htmlWorker,
+  handlebars: htmlWorker,
+  razor: htmlWorker,
+  typescript: tsWorker,
+  javascript: tsWorker,
+};
 
-export interface Tab {
-  path: string;
-  state: EditorState;
-  dirty: boolean;
-}
+(self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
+  getWorker(_workerId: string, label: string): Worker {
+    return new (workerMap[label] ?? editorWorker)();
+  },
+};
 
 export interface EditorHooks {
   onActiveChanged: (path: string | null) => void;
   onDirtyChanged: () => void;
 }
 
-/** Tema oscuro estilo VSCode sobre One Dark. */
-const vscodeTheme = EditorView.theme(
-  {
-    "&": { color: "#d4d4d4", backgroundColor: "#1e1e1e" },
-    ".cm-content": { caretColor: "#aeafad" },
-    "&.cm-focused": { outline: "none" },
-    ".cm-gutters": {
-      backgroundColor: "#1e1e1e",
-      color: "#858585",
-      border: "none",
-    },
-    ".cm-activeLine": { backgroundColor: "#2a2a2a" },
-    ".cm-activeLineGutter": { backgroundColor: "#2a2a2a", color: "#c6c6c6" },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-      backgroundColor: "#264f78",
-    },
-    ".cm-scroller": { fontFamily: "Consolas, 'Cascadia Code', monospace" },
-  },
-  { dark: true }
-);
+export interface Tab {
+  path: string;
+  model: monaco.editor.ITextModel;
+  dirty: boolean;
+}
 
+/**
+ * Autocompletado de wikilinks (patrón Obsidian): al escribir `[[` se ofrecen
+ * las notas del vault; al elegir una se inserta `[[nota]]`.
+ */
+function registerWikiCompletions() {
+  monaco.languages.registerCompletionItemProvider("markdown", {
+    triggerCharacters: ["["],
+    provideCompletionItems(model, position) {
+      const line = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+      const match = /\[\[([^\]\[]*)$/.exec(line);
+      if (!match) return { suggestions: [] };
+      const query = match[1].trim().toLowerCase();
+      const files = (state.index?.files ?? []).filter((f) => f.isMd);
+      const range = new monaco.Range(
+        position.lineNumber,
+        position.column - match[1].length,
+        position.lineNumber,
+        position.column
+      );
+      const suggestions = files
+        .filter(
+          (f) =>
+            !query ||
+            f.stem.toLowerCase().includes(query) ||
+            f.path.toLowerCase().includes(query)
+        )
+        .slice(0, 40)
+        .map(
+          (f): monaco.languages.CompletionItem => ({
+            label: f.stem,
+            detail: f.path,
+            kind: monaco.languages.CompletionItemKind.File,
+            insertText: `${f.stem}]]`,
+            range,
+          })
+        );
+      return { suggestions };
+    },
+  });
+}
+
+/**
+ * Editor basado en Monaco (el de VSCode) con tabs propias estilo VSCode.
+ * Cada archivo es un ITextModel con su URI; los lenguajes se infieren por
+ * extensión y los workers dan resaltado/IntelliSense (TS/JS incluido).
+ */
 export class EditorManager {
-  view: EditorView;
+  editor: monaco.editor.IStandaloneCodeEditor;
   tabs: Tab[] = [];
   active: string | null = null;
   private hooks: EditorHooks;
 
   constructor(host: HTMLElement, hooks: EditorHooks) {
     this.hooks = hooks;
+
     const empty = document.createElement("div");
     empty.id = "editor-empty";
-    empty.textContent = "Abre una nota para empezar (Ctrl+P)";
+    empty.textContent = "Abre un archivo para empezar (Ctrl+P)";
     host.appendChild(empty);
 
-    this.view = new EditorView({
-      parent: host,
-      state: EditorState.create({ doc: "", extensions: this.extensions() }),
+    this.editor = monaco.editor.create(host, {
+      theme: "vs-dark",
+      automaticLayout: true,
+      wordWrap: "on",
+      fontSize: 14,
+      fontFamily: "Consolas, 'Cascadia Code', monospace",
+      minimap: { enabled: true },
+      scrollBeyondLastLine: false,
+      renderLineHighlight: "all",
+      smoothScrolling: true,
+      cursorBlinking: "smooth",
+      tabSize: 2,
     });
-    this.view.dom.style.display = "none";
+    this.editor.getDomNode()?.style.setProperty("display", "none");
+
+    registerWikiCompletions();
+
+    this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      void this.saveActive();
+    });
   }
 
-  private extensions(): any[] {
-    const self = this;
-    return [
-      basicSetup,
-      EditorView.lineWrapping,
-      autocompletion({ override: [wikiCompletions] }),
-      oneDark,
-      vscodeTheme,
-      EditorView.updateListener.of((v: ViewUpdate) => {
-        if (!v.docChanged) return;
-        const tab = self.tabs.find((t) => t.path === self.active);
-        if (tab && !tab.dirty) {
-          tab.dirty = true;
-          self.renderTabbar();
-          self.hooks.onDirtyChanged();
-        }
-      }),
-      keymap.of([
-        {
-          key: "Mod-s",
-          preventDefault: true,
-          run: () => {
-            void self.saveActive();
-            return true;
-          },
-        },
-      ]),
-    ];
+  private modelUri(path: string): monaco.Uri {
+    return monaco.Uri.file("/" + path.replace(/\\/g, "/"));
   }
 
   async openFile(path: string, line?: number) {
     let tab = this.tabs.find((t) => t.path === path);
     if (!tab) {
-      const [content, lang] = await Promise.all([api.readFile(path), langExtensionsFor(path)]);
-      const st = EditorState.create({
-        doc: content,
-        extensions: [...this.extensions(), ...lang],
+      const content = await api.readFile(path);
+      const uri = this.modelUri(path);
+      const existing = monaco.editor.getModel(uri);
+      const model = existing ?? monaco.editor.createModel(content, undefined, uri);
+      tab = { path, model, dirty: false };
+      model.onDidChangeContent(() => {
+        if (!tab || tab.dirty) return;
+        tab.dirty = true;
+        this.renderTabbar();
+        this.hooks.onDirtyChanged();
       });
-      tab = { path, state: st, dirty: false };
       this.tabs.push(tab);
     }
     this.activate(tab.path, line);
   }
 
   private activate(path: string, line?: number) {
-    // Congela el estado del tab saliente.
-    const current = this.tabs.find((t) => t.path === this.active);
-    if (current) current.state = this.view.state;
-
-    this.active = path;
     const tab = this.tabs.find((t) => t.path === path);
     if (!tab) return;
+    this.active = path;
 
     const empty = document.getElementById("editor-empty");
     if (empty) empty.remove();
-    this.view.dom.style.display = "";
-    this.view.setState(tab.state);
+    this.editor.getDomNode()?.style.removeProperty("display");
+    this.editor.setModel(tab.model);
 
     if (line != null && line >= 1) {
-      const doc = this.view.state.doc;
-      const l = Math.min(line, doc.lines);
-      const pos = doc.line(l).from;
-      this.view.dispatch({
-        selection: { anchor: pos },
-        effects: EditorView.scrollIntoView(pos, { y: "center" }),
-      });
-      this.view.focus();
+      this.editor.revealLineInCenter(line);
+      this.editor.setPosition({ lineNumber: line, column: 1 });
+      this.editor.focus();
     }
 
     this.renderTabbar();
@@ -190,29 +169,30 @@ export class EditorManager {
   closeTab(path: string) {
     const idx = this.tabs.findIndex((t) => t.path === path);
     if (idx < 0) return;
-    this.tabs.splice(idx, 1);
+    const [removed] = this.tabs.splice(idx, 1);
     if (this.active === path) {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
       if (next) {
         this.activate(next.path);
       } else {
         this.active = null;
-        this.view.dom.style.display = "none";
+        this.editor.getDomNode()?.style.setProperty("display", "none");
         this.renderTabbar();
         this.hooks.onActiveChanged(null);
       }
     } else {
       this.renderTabbar();
     }
+    if (removed && !removed.model.isDisposed()) removed.model.dispose();
   }
 
   async saveActive(): Promise<boolean> {
     if (!this.active) return false;
     try {
-      const content = this.view.state.doc.toString();
-      await api.saveFile(this.active, content);
       const tab = this.tabs.find((t) => t.path === this.active);
-      if (tab && tab.dirty) {
+      if (!tab) return false;
+      await api.saveFile(this.active, tab.model.getValue());
+      if (tab.dirty) {
         tab.dirty = false;
         this.renderTabbar();
         this.hooks.onDirtyChanged();
