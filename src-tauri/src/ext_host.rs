@@ -1,14 +1,14 @@
-﻿//! Fase 2b: host de extensiones VSIX.
+//! Fase 2b: host de extensiones VSIX.
 //!
 //! Spawnea un proceso Node.js lateral (`ext-host/host.mjs`) que ejecuta
 //! extensiones reales de VSCode con un shim de la API `vscode.*`. El puente
-//! es JSON por lÃ­neas sobre stdin/stdout, espejo del patrÃ³n de `lsp-core`.
+//! es JSON por líneas sobre stdin/stdout, espejo del patrón de `lsp-core`.
 //!
 //! Comandos expuestos al frontend:
 //! - `ext_status`: { node_disponible, corriendo, extension }
 //! - `ext_install(vsix_path)`: extrae el .vsix a la carpeta de extensiones
-//! - `ext_load(extension_path)`: activa una extensiÃ³n
-//! - `ext_command(name, args)`: ejecuta un comando registrado por la extensiÃ³n
+//! - `ext_load(extension_path)`: activa una extensión
+//! - `ext_command(name, args)`: ejecuta un comando registrado por la extensión
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,8 +22,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Runtime para el sidecar: preferimos Bun (arranque mÃ¡s rÃ¡pido y menos RAM)
-/// y caemos a Node.js si no estÃ¡. Ambos ejecutan `host.mjs` igual.
+/// Runtime para el sidecar: preferimos Bun (arranque más rápido y menos RAM)
+/// y caemos a Node.js si no está. Ambos ejecutan `host.mjs` igual.
 fn runtime_command() -> &'static str {
     static RUNTIME: OnceLock<&'static str> = OnceLock::new();
     *RUNTIME.get_or_init(|| {
@@ -42,7 +42,7 @@ fn runtime_command() -> &'static str {
     })
 }
 
-/// Proceso del extension host con IPC JSON-lÃ­neas (mismo modelo que LspClient).
+/// Proceso del extension host con IPC JSON-líneas (mismo modelo que LspClient).
 pub struct ExtHostProcess {
     _child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
@@ -71,7 +71,7 @@ impl ExtHostProcess {
         let pending_map: Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
-        // Hilo lector: respuestas â†’ pending; notificaciones â†’ callback.
+        // Hilo lector: respuestas → pending; notificaciones → callback.
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -93,7 +93,7 @@ impl ExtHostProcess {
             }
         });
 
-        // stderr â†’ log (no bloqueante)
+        // stderr → log (no bloqueante)
         if let Some(stderr) = stderr {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
@@ -171,7 +171,7 @@ fn host_script() -> PathBuf {
     if dev.exists() {
         return dev;
     }
-    // En producciÃ³n: junto al ejecutable o en recursos.
+    // En producción: junto al ejecutable o en recursos.
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("ext-host").join("host.mjs")))
@@ -207,10 +207,10 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "log" => {
                 let _ = app2.emit("ext-log", params.clone());
             }
-            // UI pendiente del extension host: el frontend escucha un Ãºnico
+            // UI pendiente del extension host: el frontend escucha un único
             // evento "ext-ui" con el objeto completo (id, kind, items, ...) y
-            // responde con resolveMessage/resolveQuickPick/resolveInputBox vÃ­a
-            // el request() genÃ©rico. Ver src-tauri/EXT-API-NOTES.md.
+            // responde con resolveMessage/resolveQuickPick/resolveInputBox vía
+            // el request() genérico. Ver src-tauri/EXT-API-NOTES.md.
             "window_message" | "window_quickpick" | "window_inputbox" => {
                 let _ = app2.emit("ext-ui", params.clone());
             }
@@ -223,7 +223,7 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "workspace_edit" => {
                 let _ = app2.emit("ext-workspace-edit", params.clone());
             }
-            // Tema declarado por la extensiÃ³n (contributes.themes): { name, colors }.
+            // Tema declarado por la extensión (contributes.themes): { name, colors }.
             "theme" => {
                 let _ = app2.emit("ext-theme", params.clone());
             }
@@ -305,7 +305,7 @@ pub async fn ext_status(app: AppHandle) -> Result<Value, String> {
 }
 
 /// Extrae un .vsix (zip con carpeta `extension/`) a la carpeta de extensiones
-/// y devuelve el manifiesto de la extensiÃ³n instalada.
+/// y devuelve el manifiesto de la extensión instalada.
 #[tauri::command]
 pub async fn ext_install(app: AppHandle, vsix_path: String) -> Result<Value, String> {
     let dest_root = extensions_dir(&app);
@@ -327,7 +327,7 @@ fn install_vsix(vsix: &Path, dest_root: &Path) -> Result<Value, String> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        // ProtecciÃ³n contra zip-slip: solo rutas contenidas en `staging`.
+        // Protección contra zip-slip: solo rutas contenidas en `staging`.
         let Some(rel) = entry.enclosed_name() else { continue };
         let out = staging.join(rel);
         if entry.is_dir() {
@@ -377,7 +377,7 @@ fn install_vsix(vsix: &Path, dest_root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Activa una extensiÃ³n instalada (carpeta con package.json).
+/// Activa una extensión instalada (carpeta con package.json).
 #[tauri::command]
 pub async fn ext_load(app: AppHandle, extension_path: String) -> Result<Value, String> {
     let host = ensure_host(&app).await?;
@@ -408,7 +408,7 @@ pub async fn ext_open(_app: AppHandle, path: String, text: String) -> Result<(),
 }
 
 /// Notifica un cambio de documento (el extension host guarda el texto para
-/// los proveedores de la extensiÃ³n).
+/// los proveedores de la extensión).
 #[tauri::command]
 pub async fn ext_change(_app: AppHandle, path: String, text: String) -> Result<(), String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
@@ -454,7 +454,7 @@ pub async fn ext_provide(
     })
 }
 
-// Carpeta del vault compartida con el host (para workspace.fs, applyEditâ€¦).
+// Carpeta del vault compartida con el host (para workspace.fs, applyEdit…).
 static EXT_CWD: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn ext_cwd() -> &'static Mutex<Option<String>> {
@@ -475,13 +475,13 @@ pub async fn ext_set_cwd(_app: AppHandle, cwd: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Request genÃ©rico al extension host (mÃ©todos documentados en
+/// Request genérico al extension host (métodos documentados en
 /// EXT-API-NOTES.md: provideFormatting, resolveQuickPick, resolveInputBox,
-/// resolveMessageâ€¦).
+/// resolveMessage…).
 #[tauri::command]
 pub async fn ext_request(_app: AppHandle, method: String, params: Option<Value>) -> Result<Value, String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
-        return Err("extension host no estÃ¡ corriendo".into());
+        return Err("extension host no está corriendo".into());
     };
     tauri::async_runtime::spawn_blocking(move || {
         host.request(&method, &params.unwrap_or(Value::Null), Duration::from_secs(15))
@@ -490,7 +490,7 @@ pub async fn ext_request(_app: AppHandle, method: String, params: Option<Value>)
     .map_err(|e| e.to_string())?
 }
 
-/// Ejecuta un comando registrado por una extensiÃ³n.
+/// Ejecuta un comando registrado por una extensión.
 #[tauri::command]
 pub async fn ext_command(
     app: AppHandle,

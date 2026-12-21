@@ -1,4 +1,4 @@
-﻿//! `vault` â€” corazÃ³n de las funciones estilo Obsidian.
+//! `vault` — corazón de las funciones estilo Obsidian.
 //!
 //! Escanea una carpeta (vault), extrae encabezados, wikilinks `[[...]]`,
 //! enlaces Markdown, resuelve objetivos a rutas reales, construye el mapa
@@ -38,7 +38,7 @@ pub struct FileInfo {
 #[serde(rename_all = "camelCase")]
 pub struct LinkEntry {
     pub from: String,
-    /// Texto crudo del objetivo: `[[destino]]`, `[[destino#secciÃ³n]]` o `(ruta.md)`.
+    /// Texto crudo del objetivo: `[[destino]]`, `[[destino#sección]]` o `(ruta.md)`.
     pub target: String,
     /// Ruta resuelta dentro del vault, si existe.
     pub resolved: Option<String>,
@@ -82,10 +82,10 @@ pub struct Graph {
 pub struct Index {
     pub files: Vec<FileInfo>,
     pub links: Vec<LinkEntry>,
-    /// Ruta destino -> orÃ­genes con contexto.
+    /// Ruta destino -> orígenes con contexto.
     pub backlinks: HashMap<String, Vec<BacklinkEntry>>,
     pub graph: Graph,
-    /// Mapas de resoluciÃ³n (no se serializan al frontend).
+    /// Mapas de resolución (no se serializan al frontend).
     #[serde(skip)]
     pub stems: HashMap<String, String>,
     #[serde(skip)]
@@ -155,8 +155,8 @@ fn extract_headings(content: &str) -> Vec<Heading> {
 // Construcción del índice
 // ---------------------------------------------------------------------------
 
-/// Escanea el vault y construye el Ã­ndice completo (archivos, enlaces,
-/// backlinks, grafo). DiseÃ±ado para vaults de cientos/miles de notas.
+/// Escanea el vault y construye el índice completo (archivos, enlaces,
+/// backlinks, grafo). Diseñado para vaults de cientos/miles de notas.
 pub fn build_index(root: &Path) -> std::io::Result<Index> {
     let mut files: Vec<FileInfo> = Vec::new();
     let mut contents: HashMap<String, String> = HashMap::new();
@@ -217,7 +217,7 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    // Mapas de resoluciÃ³n
+    // Mapas de resolución
     let mut stems: HashMap<String, String> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut paths_lower: HashMap<String, String> = HashMap::new();
@@ -265,8 +265,8 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
         }
     }
 
-    // Backlinks: desactivados por decisiÃ³n de alcance (el grafo se alimenta
-    // del mapa de links; el mapa de orÃ­genes ya no se calcula).
+    // Backlinks: desactivados por decisión de alcance (el grafo se alimenta
+    // del mapa de links; el mapa de orígenes ya no se calcula).
     let backlinks: HashMap<String, Vec<BacklinkEntry>> = HashMap::new();
 
     // Grafo (solo notas .md)
@@ -309,7 +309,7 @@ pub fn build_index(root: &Path) -> std::io::Result<Index> {
 }
 
 // ---------------------------------------------------------------------------
-// ResoluciÃ³n de enlaces
+// Resolución de enlaces
 // ---------------------------------------------------------------------------
 
 impl Index {
@@ -340,7 +340,7 @@ pub fn resolve_wiki(
     if let Some(p) = stems.get(&base) {
         return Some(p.clone());
     }
-    // 2) Por nombre de archivo completo (imÃ¡genes, PDFs, ...)
+    // 2) Por nombre de archivo completo (imágenes, PDFs, ...)
     let tl = t.to_lowercase();
     if let Some(p) = names.get(&tl) {
         return Some(p.clone());
@@ -405,12 +405,12 @@ fn is_image(path: &str) -> bool {
 
 /// Prepara el contenido para la vista previa:
 ///
-/// 1. ImÃ¡genes Markdown `![alt](ruta.png)`: si la imagen resuelve dentro del
+/// 1. Imágenes Markdown `![alt](ruta.png)`: si la imagen resuelve dentro del
 ///    vault (relativa a la nota), se emite `<img data-embed>`; si no, se deja
 ///    intacta.
 /// 2. Enlaces Markdown a notas `[texto](ruta.md)`: se convierten a
-///    `rusteditor://open?target=â€¦` para navegar con un clic.
-/// 3. Incrustaciones de imÃ¡genes `![[foto.png]]`: se emiten como `<img data-embed>`
+///    `rusteditor://open?target=…` para navegar con un clic.
+/// 3. Incrustaciones de imágenes `![[foto.png]]`: se emiten como `<img data-embed>`
 ///    (los wikilinks de nota `[[X]]` NO se convierten: quedan como texto).
 pub fn preprocess_links(
     content: &str,
@@ -418,7 +418,7 @@ pub fn preprocess_links(
     resolve_wiki: &dyn Fn(&str) -> Option<String>,
     resolve_md: &dyn Fn(&str, &str) -> Option<String>,
 ) -> String {
-    // 1) ImÃ¡genes Markdown
+    // 1) Imágenes Markdown
     let after_md_img = md_image_re()
         .replace_all(content, |caps: &Captures| {
             let label = &caps["label"];
@@ -427,7 +427,7 @@ pub fn preprocess_links(
                 let enc = urlencoding::encode(&r);
                 return format!(r#"<img data-embed="{enc}" alt="{label}" />"#);
             }
-            caps[0].to_string() // fuera del vault: se deja como estÃ¡
+            caps[0].to_string() // fuera del vault: se deja como está
         })
         .to_string();
 
@@ -444,7 +444,7 @@ pub fn preprocess_links(
         .to_string();
 
     // 3) Solo incrustaciones de imagen `![[foto.png]]`; los wikilinks de nota
-    //    se dejan como texto plano (decisiÃ³n de alcance).
+    //    se dejan como texto plano (decisión de alcance).
     wiki_re()
         .replace_all(&after_md_link, |caps: &Captures| {
             let embed = caps.name("embed").is_some_and(|m| m.as_str() == "!");
