@@ -1,4 +1,4 @@
-//! Puente entre los clientes LSP de `lsp-core` y el frontend (Monaco).
+﻿//! Puente entre los clientes LSP de `lsp-core` y el frontend (Monaco).
 //!
 //! Servidores soportados (deben estar instalados en el PATH del sistema):
 //! - rust-analyzer (Rust)
@@ -51,24 +51,14 @@ const SERVERS: &[ServerConfig] = &[
     },
 ];
 
-/// Id de lenguaje LSP según la extensión del archivo.
-pub fn language_for_ext(ext: &str) -> Option<&'static str> {
-    Some(match ext.to_lowercase().as_str() {
-        "rs" => "rust",
-        "md" | "markdown" => "markdown",
-        "py" | "pyw" => "python",
-        "ts" | "tsx" | "mts" | "cts" => "typescript",
-        "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        _ => return None,
-    })
-}
+/// Id de lenguaje LSP segÃºn la extensiÃ³n del archivo.
 
 fn server_for_language(lang: &str) -> Option<&'static ServerConfig> {
     SERVERS.iter().find(|s| s.languages.contains(&lang))
 }
 
-// Cache global de diagnósticos: el callback del LspClient no tiene acceso a
-// `State`, así que usamos un static compartido.
+// Cache global de diagnÃ³sticos: el callback del LspClient no tiene acceso a
+// `State`, asÃ­ que usamos un static compartido.
 static DIAGNOSTICS: OnceLock<Mutex<HashMap<String, Vec<lsp_types::Diagnostic>>>> = OnceLock::new();
 
 fn diagnostics_cache() -> &'static Mutex<HashMap<String, Vec<lsp_types::Diagnostic>>> {
@@ -76,7 +66,7 @@ fn diagnostics_cache() -> &'static Mutex<HashMap<String, Vec<lsp_types::Diagnost
 }
 
 /// Obtiene el cliente LSP activo para un lenguaje, auto-arrancando el servidor
-/// si es posible. `None` = no hay servidor para ese lenguaje o no está
+/// si es posible. `None` = no hay servidor para ese lenguaje o no estÃ¡
 /// instalado (la app sigue funcionando sin IntelliSense).
 async fn ensure_client(
     app: AppHandle,
@@ -148,7 +138,7 @@ fn spawn_server(
         }
     });
 
-    let mut client = LspClient::spawn(&desc, &root, handler)?;
+    let client = LspClient::spawn(&desc, &root, handler)?;
     client.initialize()?; // bloqueante: corre en spawn_blocking
     Ok(client)
 }
@@ -272,8 +262,8 @@ pub async fn lsp_hover(
     Ok(hover.map(hover_to_markdown))
 }
 
-/// Aplana el contenido de un Hover (MarkedString | MarkupContent | Vec<…>)
-/// a una única cadena Markdown para Monaco.
+/// Aplana el contenido de un Hover (MarkedString | MarkupContent | Vec<â€¦>)
+/// a una Ãºnica cadena Markdown para Monaco.
 fn hover_to_markdown(hover: lsp_types::Hover) -> String {
     match hover.contents {
         lsp_types::HoverContents::Scalar(marked) => marked_string_to_md(marked),
@@ -295,7 +285,7 @@ fn marked_string_to_md(marked: lsp_types::MarkedString) -> String {
     }
 }
 
-/// Diagnósticos cacheados (por si el frontend llega tarde al evento).
+/// DiagnÃ³sticos cacheados (por si el frontend llega tarde al evento).
 #[tauri::command]
 pub fn lsp_diagnostics(path: String) -> Vec<lsp_types::Diagnostic> {
     diagnostics_cache()

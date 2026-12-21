@@ -11,6 +11,7 @@ import { initQuickOpen } from "./quickopen";
 import { icons } from "./icons";
 import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
 import { initExtensionViews } from "./extensionviews";
+import { initGrammarBridge } from "./grammars";
 import { initMarkdownModes, syncMarkdownMode } from "./markdownmodes";
 
 // ---------------------------------------------------------------------------
@@ -364,6 +365,8 @@ async function init() {
     getActive: () => editor.active,
     openFile: (path) => void editor.openFile(path),
   });
+  // Gramáticas TextMate contribuidas por extensiones (resaltado extra)
+  void initGrammarBridge();
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
     applyExtTheme(ev.payload)
   );

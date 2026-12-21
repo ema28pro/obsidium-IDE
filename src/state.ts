@@ -67,16 +67,6 @@ export async function openByLink(
   // 2) Resolver como nombre de nota
   if (!path && !isMdLink) path = resolveWikiName(t);
 
-  // 3) Pedir resolución al backend (enlaces .md relativos, etc.)
-  if (!path) {
-    try {
-      const resolved = await api.resolveLink(t, from ?? undefined);
-      if (resolved) path = resolved;
-    } catch {
-      /* sin vault o error: seguimos con la creación */
-    }
-  }
-
   if (path) {
     openFile(path);
     return;

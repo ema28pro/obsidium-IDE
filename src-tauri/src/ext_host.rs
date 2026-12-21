@@ -64,11 +64,11 @@ impl ExtHostProcess {
             .spawn()
             .map_err(|e| format!("no se pudo iniciar {runtime} para el extension host: {e}"))?;
 
-        let mut stdout = child.stdout.take().ok_or("sin stdout del ext-host")?;
+        let stdout = child.stdout.take().ok_or("sin stdout del ext-host")?;
         let stderr = child.stderr.take();
         let stdin = child.stdin.take();
 
-        let mut pending_map: Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>> =
+        let pending_map: Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
         // Hilo lector: respuestas â†’ pending; notificaciones â†’ callback.
@@ -227,7 +227,7 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "theme" => {
                 let _ = app2.emit("ext-theme", params.clone());
             }
-            // GramÃ¡tica TextMate declarada (contributes.grammars):
+            // Gramatica TextMate declarada (contributes.grammars):
             // { language, scopeName, content } con el JSON como string.
             "ext-grammar" => {
                 let _ = app2.emit("ext-grammar", params.clone());
@@ -395,7 +395,7 @@ pub async fn ext_load(app: AppHandle, extension_path: String) -> Result<Value, S
 
 /// Notifica al extension host el contenido de un documento abierto.
 #[tauri::command]
-pub async fn ext_open(app: AppHandle, path: String, text: String) -> Result<(), String> {
+pub async fn ext_open(_app: AppHandle, path: String, text: String) -> Result<(), String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
         return Ok(());
     };
@@ -410,7 +410,7 @@ pub async fn ext_open(app: AppHandle, path: String, text: String) -> Result<(), 
 /// Notifica un cambio de documento (el extension host guarda el texto para
 /// los proveedores de la extensiÃ³n).
 #[tauri::command]
-pub async fn ext_change(app: AppHandle, path: String, text: String) -> Result<(), String> {
+pub async fn ext_change(_app: AppHandle, path: String, text: String) -> Result<(), String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
         return Ok(());
     };
@@ -425,7 +425,7 @@ pub async fn ext_change(app: AppHandle, path: String, text: String) -> Result<()
 /// Pide completado a los proveedores de las extensiones activas.
 #[tauri::command]
 pub async fn ext_provide(
-    app: AppHandle,
+    _app: AppHandle,
     path: String,
     language: String,
     line: u32,
@@ -462,7 +462,7 @@ fn ext_cwd() -> &'static Mutex<Option<String>> {
 }
 
 #[tauri::command]
-pub async fn ext_set_cwd(app: AppHandle, cwd: String) -> Result<(), String> {
+pub async fn ext_set_cwd(_app: AppHandle, cwd: String) -> Result<(), String> {
     *ext_cwd().lock().unwrap() = Some(cwd.clone());
     let host = host_slot().lock().unwrap().clone();
     if let Some(host) = host {
@@ -479,7 +479,7 @@ pub async fn ext_set_cwd(app: AppHandle, cwd: String) -> Result<(), String> {
 /// EXT-API-NOTES.md: provideFormatting, resolveQuickPick, resolveInputBox,
 /// resolveMessageâ€¦).
 #[tauri::command]
-pub async fn ext_request(app: AppHandle, method: String, params: Option<Value>) -> Result<Value, String> {
+pub async fn ext_request(_app: AppHandle, method: String, params: Option<Value>) -> Result<Value, String> {
     let Some(host) = host_slot().lock().unwrap().clone() else {
         return Err("extension host no estÃ¡ corriendo".into());
     };

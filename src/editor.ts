@@ -1,4 +1,4 @@
-import * as monaco from "monaco-editor";
+﻿import * as monaco from "monaco-editor";
 import editorWorker from "monaco-editor/editor/editor.worker?worker";
 import tsWorker from "monaco-editor/language/typescript/ts.worker?worker";
 import jsonWorker from "monaco-editor/language/json/json.worker?worker";
@@ -12,7 +12,7 @@ import { icons } from "./icons";
 import { togglePanel } from "./bottompanel";
 
 // Monaco = el componente editor real de VSCode (MIT). Cada lenguaje corre en
-// su propio Web Worker; los que no listamos caen al worker genérico.
+// su propio Web Worker; los que no listamos caen al worker genÃ©rico.
 type WorkerCtor = new () => Worker;
 
 const workerMap: Record<string, WorkerCtor> = {
@@ -44,56 +44,16 @@ export interface Tab {
   dirty: boolean;
 }
 
-/**
- * Autocompletado de wikilinks (patrón Obsidian): al escribir `[[` se ofrecen
- * las notas del vault; al elegir una se inserta `[[nota]]`.
- */
-function registerWikiCompletions() {
-  monaco.languages.registerCompletionItemProvider("markdown", {
-    triggerCharacters: ["["],
-    provideCompletionItems(model, position) {
-      const line = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
-      const match = /\[\[([^\]\[]*)$/.exec(line);
-      if (!match) return { suggestions: [] };
-      const query = match[1].trim().toLowerCase();
-      const files = (state.index?.files ?? []).filter((f) => f.isMd);
-      const range = new monaco.Range(
-        position.lineNumber,
-        position.column - match[1].length,
-        position.lineNumber,
-        position.column
-      );
-      const suggestions = files
-        .filter(
-          (f) =>
-            !query ||
-            f.stem.toLowerCase().includes(query) ||
-            f.path.toLowerCase().includes(query)
-        )
-        .slice(0, 40)
-        .map(
-          (f): monaco.languages.CompletionItem => ({
-            label: f.stem,
-            detail: f.path,
-            kind: monaco.languages.CompletionItemKind.File,
-            insertText: `${f.stem}]]`,
-            range,
-          })
-        );
-      return { suggestions };
-    },
-  });
-}
 
 // ---------------------------------------------------------------------------
-// Puente LSP (Rust) ↔ Monaco
+// Puente LSP (Rust) â†” Monaco
 // ---------------------------------------------------------------------------
 
 const LSP_LANGS = ["rust", "python", "markdown", "typescript", "javascript"];
 const lspChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let lspRegistered = false;
 
-/** Id de lenguaje LSP según la extensión. */
+/** Id de lenguaje LSP segÃºn la extensiÃ³n. */
 export function languageIdFor(path: string): string | null {
   const ext = path.toLowerCase().split(".").pop() ?? "";
   switch (ext) {
@@ -124,7 +84,7 @@ function relPathOf(model: monaco.editor.ITextModel): string {
   return decodeURIComponent(model.uri.path).replace(/^\//, "");
 }
 
-/** Convierte una ruta absoluta (fsPath de una extensión) a ruta relativa al vault. */
+/** Convierte una ruta absoluta (fsPath de una extensiÃ³n) a ruta relativa al vault. */
 export function toRelPath(absPath: string): string | null {
   const root = state.root;
   if (!root) return null;
@@ -137,7 +97,7 @@ export function toRelPath(absPath: string): string | null {
 }
 
 function lspKindToMonaco(kind: number | undefined): monaco.languages.CompletionItemKind {
-  // Mapeo aproximado LSP → Monaco.
+  // Mapeo aproximado LSP â†’ Monaco.
   const map: Record<number, monaco.languages.CompletionItemKind> = {
     1: monaco.languages.CompletionItemKind.Text,
     2: monaco.languages.CompletionItemKind.Method,
@@ -169,7 +129,7 @@ function docToMarkdown(doc: LspCompletionItem["documentation"]): string | undefi
   return typeof doc === "string" ? doc : doc.value;
 }
 
-/** Aplica diagnósticos LSP como marcadores de Monaco (rojo/amarillo…). */
+/** Aplica diagnÃ³sticos LSP como marcadores de Monaco (rojo/amarilloâ€¦). */
 function applyDiagnostics(payload: { path: string; diagnostics: LspDiagnostic[] }) {
   const model = monaco.editor.getModel(monaco.Uri.file("/" + payload.path));
   if (!model || model.isDisposed()) return;
@@ -251,7 +211,7 @@ function registerLspProviders() {
     });
 
     // Formateadores de extensiones (vscode.languages.registerDocumentFormattingEditProvider
-    // → provideFormatting en el extension host) — ediciones TextEdit reales.
+    // â†’ provideFormatting en el extension host) â€” ediciones TextEdit reales.
     monaco.languages.registerDocumentFormattingEditProvider(lang, {
       async provideDocumentFormattingEdits(model) {
         const result = (await api.extRequest("provideFormatting", {
@@ -275,7 +235,7 @@ function registerLspProviders() {
     });
   }
 
-  // Diagnósticos en vivo publicados por el servidor LSP (Rust → evento).
+  // DiagnÃ³sticos en vivo publicados por el servidor LSP (Rust â†’ evento).
   void listen<{ path: string; diagnostics: LspDiagnostic[] }>(
     "lsp-diagnostics",
     (ev) => applyDiagnostics(ev.payload)
@@ -300,9 +260,9 @@ function scheduleLspChange(path: string, model: monaco.editor.ITextModel) {
 /**
  * Editor basado en Monaco (el de VSCode) con tabs propias estilo VSCode.
  * Cada archivo es un ITextModel con su URI; los lenguajes se infieren por
- * extensión y los workers dan resaltado/IntelliSense (TS/JS incluido).
- * Además, si hay un servidor LSP instalado (rust-analyzer, marksman,
- * pyright, tsserver), se auto-arranca y sus diagnósticos/completado/hover
+ * extensiÃ³n y los workers dan resaltado/IntelliSense (TS/JS incluido).
+ * AdemÃ¡s, si hay un servidor LSP instalado (rust-analyzer, marksman,
+ * pyright, tsserver), se auto-arranca y sus diagnÃ³sticos/completado/hover
  * se inyectan en Monaco.
  */
 export class EditorManager {
@@ -317,9 +277,9 @@ export class EditorManager {
   secondEditor: monaco.editor.IStandaloneCodeEditor | null = null;
   /** Tab activo de la columna derecha. */
   private col2Active: string | null = null;
-  /** Columna de activación de cada tab (por defecto 1). */
+  /** Columna de activaciÃ³n de cada tab (por defecto 1). */
   private tabCol = new Map<string, 1 | 2>();
-  /** Última columna con el foco: los archivos nuevos se abren ahí. */
+  /** Ãšltima columna con el foco: los archivos nuevos se abren ahÃ­. */
   private focusCol: 1 | 2 = 1;
 
   constructor(host: HTMLElement, hooks: EditorHooks) {
@@ -327,7 +287,7 @@ export class EditorManager {
     this.host = host;
 
     // Cada columna del editor vive en su propio "pane" (contenedor relativo);
-    // el split añade pane-2 y #editor-host pasa a repartir el ancho.
+    // el split aÃ±ade pane-2 y #editor-host pasa a repartir el ancho.
     this.pane1 = document.createElement("div");
     this.pane1.className = "editor-pane";
     this.pane1.id = "pane-1";
@@ -341,7 +301,6 @@ export class EditorManager {
     this.editor = monaco.editor.create(this.pane1, EditorManager.editorOptions());
     this.editor.getDomNode()?.style.setProperty("display", "none");
 
-    registerWikiCompletions();
     registerLspProviders();
 
     this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -360,7 +319,7 @@ export class EditorManager {
   /** Opciones compartidas por las dos instancias de Monaco. */
   private static editorOptions(): monaco.editor.IStandaloneEditorConstructionOptions {
     return {
-      theme: "vs-dark", // Dark+ de VSCode (tokens idénticos, filtrados del repo)
+      theme: "vs-dark", // Dark+ de VSCode (tokens idÃ©nticos, filtrados del repo)
       automaticLayout: true,
       wordWrap: "on",
       fontSize: 14,
@@ -392,9 +351,9 @@ export class EditorManager {
         this.renderTabbar();
         this.hooks.onDirtyChanged();
       });
-      // LSP: cambios con debounce (para diagnósticos en vivo)
+      // LSP: cambios con debounce (para diagnÃ³sticos en vivo)
       model.onDidChangeContent(() => scheduleLspChange(path, model));
-      // LSP: notifica apertura y pide diagnósticos ya cacheados.
+      // LSP: notifica apertura y pide diagnÃ³sticos ya cacheados.
       const lang = languageIdFor(path);
       if (lang) {
         void api.lspDidOpen(path, lang, content);
@@ -411,12 +370,12 @@ export class EditorManager {
 
   /**
    * Activa un tab en la columna indicada (1 = izquierda, 2 = derecha del
-   * split). Si no hay split, la columna 2 cae a la única existente.
+   * split). Si no hay split, la columna 2 cae a la Ãºnica existente.
    */
   private activateIn(path: string, col: 1 | 2, line?: number) {
     const tab = this.tabs.find((t) => t.path === path);
     if (!tab) return;
-    // Sin split, cualquier activación cae a la columna 1.
+    // Sin split, cualquier activaciÃ³n cae a la columna 1.
     const effCol: 1 | 2 = col === 2 && this.secondEditor ? 2 : 1;
     this.tabCol.set(path, effCol);
 
@@ -485,7 +444,7 @@ export class EditorManager {
       this.renderTabbar();
     }
     if (removed) {
-      // El modelo puede estar mostrado también en la columna 2 del split.
+      // El modelo puede estar mostrado tambiÃ©n en la columna 2 del split.
       if (this.secondEditor?.getModel() === removed.model) this.secondEditor.setModel(null);
       if (!removed.model.isDisposed()) removed.model.dispose();
     }
@@ -524,7 +483,7 @@ export class EditorManager {
   }
 
   /**
-   * Aplica un WorkspaceEdit de una extensión: si el archivo está abierto
+   * Aplica un WorkspaceEdit de una extensiÃ³n: si el archivo estÃ¡ abierto
    * edita el modelo; si no, lee-modifica-guarda en disco.
    */
   async applyWorkspaceEdits(
@@ -563,10 +522,10 @@ export class EditorManager {
   }
 
   // ---------------------------------------------------------------------------
-  // Split view (estilo VSCode): dos columnas con pestañas activas por columna
+  // Split view (estilo VSCode): dos columnas con pestaÃ±as activas por columna
   // ---------------------------------------------------------------------------
 
-  /** ¿Hay dos columnas de editor? */
+  /** Â¿Hay dos columnas de editor? */
   isSplit(): boolean {
     return this.secondEditor != null;
   }
@@ -577,7 +536,7 @@ export class EditorManager {
     else this.splitEditor();
   }
 
-  /** Divide el área del editor: la nota activa se abre a la derecha. */
+  /** Divide el Ã¡rea del editor: la nota activa se abre a la derecha. */
   splitEditor() {
     if (this.secondEditor) return;
     this.host.classList.add("split");
@@ -629,14 +588,14 @@ export class EditorManager {
         "tab" +
         (isActive ? " active" : "") +
         (col === 2 && this.secondEditor ? " col2" : "");
-      el.title = col === 2 && this.secondEditor ? `${basename(tab.path)} — columna 2` : basename(tab.path);
+      el.title = col === 2 && this.secondEditor ? `${basename(tab.path)} â€” columna 2` : basename(tab.path);
       el.draggable = true;
       el.innerHTML = `${icons.file}<span>${basename(tab.path)}</span>${
-        tab.dirty ? '<span class="dirty">●</span>' : ""
-      }<button class="close" title="Cerrar">✕</button>`;
+        tab.dirty ? '<span class="dirty">â—</span>' : ""
+      }<button class="close" title="Cerrar">âœ•</button>`;
       el.addEventListener("click", (ev) => {
         if ((ev.target as HTMLElement).closest(".close")) return;
-        // Un tab se activa en SU columna actual (una pestaña activa por columna).
+        // Un tab se activa en SU columna actual (una pestaÃ±a activa por columna).
         void this.activateIn(tab.path, col);
       });
       el.addEventListener("mousedown", (ev) => {
@@ -648,7 +607,7 @@ export class EditorManager {
       el.querySelector(".close")?.addEventListener("click", () => this.closeTab(tab.path));
 
       // Drag & drop de tabs (comportamiento VSCode: suelta en la mitad
-      // izquierda/derecha del tab destino para insertar antes/después).
+      // izquierda/derecha del tab destino para insertar antes/despuÃ©s).
       el.addEventListener("dragstart", (ev) => {
         dragIndex = idx;
         ev.dataTransfer?.setData("text/plain", tab.path);

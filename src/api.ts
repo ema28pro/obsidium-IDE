@@ -105,8 +105,6 @@ export const api = {
   deleteFile: (path: string) => invoke<void>("delete_file", { path }),
   renameFile: (from: string, to: string) => invoke<void>("rename_file", { from, to }),
   renderMarkdown: (path: string) => invoke<string>("render_markdown", { path }),
-  resolveLink: (target: string, from?: string) =>
-    invoke<string | null>("resolve_link", { target, from: from ?? null }),
   search: (query: string, caseSensitive: boolean, max: number) =>
     invoke<SearchMatch[]>("search_vault", { query, caseSensitive, max }),
   lspDidOpen: (path: string, language: string, content: string) =>

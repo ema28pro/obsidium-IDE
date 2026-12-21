@@ -1,4 +1,4 @@
-use serde::Serialize;
+﻿use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
@@ -21,10 +21,10 @@ pub(crate) fn vault_root(state: &State<AppState>) -> Result<PathBuf, String> {
         .ok_or_else(|| "no hay vault abierto".to_string())
 }
 
-/// Une la ruta relativa (con seguridad anti-traversal) con la raíz del vault.
+/// Une la ruta relativa (con seguridad anti-traversal) con la raÃ­z del vault.
 pub(crate) fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
-        return Err("ruta vacía".into());
+        return Err("ruta vacÃ­a".into());
     }
     let rel_path = PathBuf::from(rel.replace('\\', "/"));
     if rel_path.is_absolute() {
@@ -32,12 +32,12 @@ pub(crate) fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, Stri
     }
     let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
     let full = canon_root.join(&rel_path);
-    let parent = full.parent().ok_or_else(|| "ruta inválida".to_string())?;
+    let parent = full.parent().ok_or_else(|| "ruta invÃ¡lida".to_string())?;
     if !parent.exists() {
         return Err(format!("el directorio padre no existe: {}", parent.display()));
     }
     let canon_parent = parent.canonicalize().map_err(|e| e.to_string())?;
-    let file_name = full.file_name().ok_or_else(|| "ruta inválida".to_string())?;
+    let file_name = full.file_name().ok_or_else(|| "ruta invÃ¡lida".to_string())?;
     let full = canon_parent.join(file_name);
     if !full.starts_with(&canon_root) {
         return Err("la ruta escapa del vault".into());
@@ -52,8 +52,8 @@ pub(crate) fn resolve_vault_path(root: &Path, rel: &str) -> Result<PathBuf, Stri
 #[tauri::command]
 pub async fn pick_file() -> Result<Option<String>, String> {
     let picked = rfd::AsyncFileDialog::new()
-        .set_title("Seleccionar extensión (.vsix)")
-        .add_filter("Extensión de VSCode", &["vsix"])
+        .set_title("Seleccionar extensiÃ³n (.vsix)")
+        .add_filter("ExtensiÃ³n de VSCode", &["vsix"])
         .add_filter("Todos los archivos", &["*"])
         .pick_file()
         .await;
@@ -77,7 +77,7 @@ pub async fn open_vault(
 ) -> Result<OpenVaultOut, String> {
     let root = PathBuf::from(&path);
     if !root.is_dir() {
-        return Err(format!("no es una carpeta válida: {path}"));
+        return Err(format!("no es una carpeta vÃ¡lida: {path}"));
     }
     *state.vault.lock().unwrap() = Some(root.clone());
 
@@ -115,7 +115,7 @@ pub fn save_file(state: State<AppState>, path: String, content: String) -> Resul
     if let Some(dir) = full.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Escritura atómica (patrón de Rustidian): se escribe a un archivo temporal
+    // Escritura atÃ³mica (patrÃ³n de Rustidian): se escribe a un archivo temporal
     // y se renombra sobre el destino, para no corromper la nota si el proceso
     // muere a mitad de la escritura.
     let file_name = full
@@ -169,7 +169,7 @@ pub fn rename_file(state: State<AppState>, from: String, to: String) -> Result<(
 }
 
 // ---------------------------------------------------------------------------
-// Vista previa Markdown y resolución de enlaces
+// Vista previa Markdown y resoluciÃ³n de enlaces
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
@@ -186,7 +186,6 @@ pub fn render_markdown(state: State<AppState>, path: String) -> Result<String, S
         &|target: &str| index.resolve_wiki(target),
         &|from: &str, target: &str| index.resolve_md(from, target),
     );
-
     let mut options = pulldown_cmark::Options::empty();
     options.insert(pulldown_cmark::Options::ENABLE_TABLES);
     options.insert(pulldown_cmark::Options::ENABLE_TASKLISTS);
@@ -199,21 +198,9 @@ pub fn render_markdown(state: State<AppState>, path: String) -> Result<String, S
     Ok(html)
 }
 
-#[tauri::command]
-pub fn resolve_link(
-    state: State<AppState>,
-    target: String,
-    from: Option<String>,
-) -> Result<Option<String>, String> {
-    let root = vault_root(&state)?;
-    let index = vault::build_index(&root).map_err(|e| e.to_string())?;
-    Ok(index
-        .resolve_wiki(&target)
-        .or_else(|| from.as_deref().and_then(|f| index.resolve_md(f, &target))))
-}
 
 // ---------------------------------------------------------------------------
-// Búsqueda
+// BÃºsqueda
 // ---------------------------------------------------------------------------
 
 #[tauri::command]

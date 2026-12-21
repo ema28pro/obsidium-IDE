@@ -20,7 +20,6 @@ pub fn run() {
             commands::delete_file,
             commands::rename_file,
             commands::render_markdown,
-            commands::resolve_link,
             commands::search_vault,
             lsp::lsp_did_open,
             lsp::lsp_did_change,
