@@ -21,6 +21,22 @@ La prioridad es el editor: abre cualquier carpeta de código y trabaja con tabs,
 - ✅ **Funciones Obsidian**: wikilinks con autocompletado, embeds de imágenes, backlinks, grafo interactivo, notas faltantes
 - ✅ Escritura atómica de notas, watcher de cambios en disco
 
+## Arquitectura (opción A en curso)
+
+Obsidium **no compite** con los clones de VSCode (RSCode ya portó VS Code 1:1 a
+Rust/GPUI — Apache-2.0, y su ingeniería es nuestra referencia). Nuestro nicho:
+**vault de notas + editor de código liviano**, Windows-first.
+
+- **Extension host real de VSCode**: el bundle `out-exthost/` (construido con
+  los parches de RSCode, Apache-2.0) corre el vscode.* auténtico sobre Bun/Node,
+  conectado por pipe + `PersistentProtocol` al núcleo Rust. Vendido de RSCode el
+  crate `exthost` (frame/pipe/rpc/session/main_thread) — atribución pendiente de
+  formalizar en NOTICE al distribuir.
+- El shim ligero (`src-tauri/ext-host/host.mjs`) queda como fallback mientras
+  el host real se integra.
+- El escáner de extensiones (`scripts/scan-extensions.mjs`, Open VSX) dirige qué
+  APIs se traducen por demanda real.
+
 ## Estructura
 
 ```
