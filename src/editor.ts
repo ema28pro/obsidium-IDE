@@ -283,7 +283,7 @@ export class EditorManager {
     host.appendChild(empty);
 
     this.editor = monaco.editor.create(host, {
-      theme: "vs-dark",
+      theme: "vs-dark", // Dark+ de VSCode (tokens idénticos, filtrados del repo)
       automaticLayout: true,
       wordWrap: "on",
       fontSize: 14,
@@ -413,9 +413,11 @@ export class EditorManager {
     const bar = document.getElementById("tabbar");
     if (!bar) return;
     bar.innerHTML = "";
-    for (const tab of this.tabs) {
+    let dragIndex = -1;
+    this.tabs.forEach((tab, idx) => {
       const el = document.createElement("div");
       el.className = "tab" + (tab.path === this.active ? " active" : "");
+      el.draggable = true;
       el.innerHTML = `${icons.file}<span>${basename(tab.path)}</span>${
         tab.dirty ? '<span class="dirty">●</span>' : ""
       }<button class="close" title="Cerrar">✕</button>`;
@@ -430,7 +432,27 @@ export class EditorManager {
         }
       });
       el.querySelector(".close")?.addEventListener("click", () => this.closeTab(tab.path));
+
+      // Drag & drop de tabs (comportamiento VSCode: suelta en la mitad
+      // izquierda/derecha del tab destino para insertar antes/después).
+      el.addEventListener("dragstart", (ev) => {
+        dragIndex = idx;
+        ev.dataTransfer?.setData("text/plain", tab.path);
+      });
+      el.addEventListener("dragover", (ev) => ev.preventDefault());
+      el.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        if (dragIndex < 0 || dragIndex === idx) return;
+        const rect = el.getBoundingClientRect();
+        const after = ev.clientX - rect.left > rect.width / 2;
+        const [moved] = this.tabs.splice(dragIndex, 1);
+        let target = idx > dragIndex ? idx - 1 : idx;
+        if (after) target += 1;
+        this.tabs.splice(target, 0, moved);
+        this.renderTabbar();
+      });
+
       bar.appendChild(el);
-    }
+    });
   }
 }

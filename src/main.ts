@@ -3,7 +3,7 @@ import { api } from "./api";
 import type { LspServerStatus, Settings } from "./api";
 import { basename, setIndex, state } from "./state";
 import { EditorManager } from "./editor";
-import { renderTree } from "./tree";
+import { renderTree, revealPath } from "./tree";
 import type { TreeHooks } from "./tree";
 import { initSearchPanel } from "./search";
 import { GraphView } from "./graph";
@@ -21,13 +21,22 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // ---------------------------------------------------------------------------
 
 const editor = new EditorManager($("editor-host"), {
-  onActiveChanged: () => renderStatus(),
+  onActiveChanged: () => {
+    renderBreadcrumbs(editor.active);
+    renderStatus();
+  },
   onDirtyChanged: () => renderStatus(),
 });
 
 const treeHooks: TreeHooks = {
   openFile: (path) => void editor.openFile(path),
   getActive: () => editor.active,
+  refreshIndex: async () => {
+    if (!state.root) return;
+    setIndex(await api.index());
+    renderTree(treeHooks);
+    renderStatus();
+  },
 };
 
 const searchPanel = initSearchPanel({
@@ -258,10 +267,38 @@ export async function openVaultPath(path: string) {
   $("vault-name").textContent = basename(res.root).toUpperCase();
 
   renderTree(treeHooks);
+  renderBreadcrumbs(editor.active);
   renderStatus();
   settings.lastVault = path;
   await api.saveSettings(settings);
   updateVaultButtons();
+}
+
+function renderBreadcrumbs(path: string | null) {
+  const el = $("breadcrumbs");
+  if (!el) return;
+  el.innerHTML = "";
+  if (!path || !state.root) return;
+  const parts = path.split("/");
+  parts.forEach((part, i) => {
+    const isLast = i === parts.length - 1;
+    const span = document.createElement("span");
+    span.className = "bc";
+    span.textContent = part;
+    if (!isLast) {
+      span.addEventListener("click", () => {
+        revealPath(parts.slice(0, i + 1).join("/"));
+        renderTree(treeHooks);
+      });
+    }
+    el.appendChild(span);
+    if (!isLast) {
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "›";
+      el.appendChild(sep);
+    }
+  });
 }
 
 function renderStatus() {

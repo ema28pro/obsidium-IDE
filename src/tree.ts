@@ -1,5 +1,7 @@
 import { state } from "./state";
+import { api } from "./api";
 import { icons } from "./icons";
+import { showContextMenu } from "./contextmenu";
 
 interface TreeNode {
   name: string;
@@ -12,6 +14,7 @@ interface TreeNode {
 export interface TreeHooks {
   openFile: (path: string) => void;
   getActive: () => string | null;
+  refreshIndex: () => Promise<void>;
 }
 
 const expanded = new Set<string>();
@@ -54,8 +57,15 @@ function buildTree(): TreeNode {
   return root;
 }
 
-export function renderTree(hooks: TreeHooks) {
-  const el = document.getElementById("filetree");
+/** Expande (y solo expande) todas las carpetas ancestro de una ruta. */
+export function revealPath(path: string) {
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    expanded.add(parts.slice(0, i).join("/"));
+  }
+}
+
+export function renderTree(hooks: TreeHooks) {  const el = document.getElementById("filetree");
   if (!el) return;
   el.innerHTML = "";
   if (!state.index) return;
@@ -77,6 +87,23 @@ export function renderTree(hooks: TreeHooks) {
         else expanded.add(node.path);
         renderTree(hooks);
       });
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        showContextMenu(ev.clientX, ev.clientY, [
+          {
+            label: "Nueva nota aquí…",
+            run: () => {
+              const name = prompt("Nombre de la nota (sin .md):");
+              if (!name?.trim()) return;
+              void (async () => {
+                await api.createFile(`${node.path}/${name.trim()}.md`, `# ${name.trim()}\n\n`);
+                await hooks.refreshIndex();
+                hooks.openFile(`${node.path}/${name.trim()}.md`);
+              })();
+            },
+          },
+        ]);
+      });
       container.appendChild(row);
       if (open) {
         const childBox = document.createElement("div");
@@ -87,6 +114,39 @@ export function renderTree(hooks: TreeHooks) {
       row.innerHTML = `<span style="width:10px;flex:none"></span>${icons.file}<span>${node.name}</span>`;
       row.title = node.path;
       row.addEventListener("click", () => hooks.openFile(node.path));
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        showContextMenu(ev.clientX, ev.clientY, [
+          { label: "Abrir", run: () => hooks.openFile(node.path) },
+          {
+            label: "Renombrar…",
+            run: () => {
+              const newName = prompt("Nuevo nombre:", node.name);
+              if (!newName?.trim()) return;
+              const dir = node.path.includes("/")
+                ? node.path.slice(0, node.path.lastIndexOf("/"))
+                : "";
+              const to = dir ? `${dir}/${newName.trim()}` : newName.trim();
+              void (async () => {
+                await api.renameFile(node.path, to);
+                await hooks.refreshIndex();
+                hooks.openFile(to);
+              })();
+            },
+          },
+          {
+            label: "Eliminar",
+            danger: true,
+            run: () => {
+              if (!confirm(`¿Eliminar "${node.name}"?`)) return;
+              void (async () => {
+                await api.deleteFile(node.path);
+                await hooks.refreshIndex();
+              })();
+            },
+          },
+        ]);
+      });
       container.appendChild(row);
     }
   };
