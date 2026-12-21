@@ -10,6 +10,7 @@ import { GraphView } from "./graph";
 import { initQuickOpen } from "./quickopen";
 import { icons } from "./icons";
 import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
+import { initExtensionViews } from "./extensionviews";
 
 // ---------------------------------------------------------------------------
 // Referencias del DOM
@@ -354,6 +355,8 @@ async function init() {
   void refreshLspStatus();
   // APIs de extensiones: mensajes/quickpick/inputbox y temas
   void listen<Record<string, unknown>>("ext-ui", (ev) => handleExtUi(ev.payload));
+  // Vistas de extensiones (trees + webviews) en el sidebar
+  initExtensionViews({ log: logOutput });
   void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
     applyExtTheme(ev.payload)
   );

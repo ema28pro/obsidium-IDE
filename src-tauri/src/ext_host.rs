@@ -227,6 +227,15 @@ async fn ensure_host(app: &AppHandle) -> Result<Arc<ExtHostProcess>, String> {
             "theme" => {
                 let _ = app2.emit("ext-theme", params.clone());
             }
+            // Vistas contribuidas (views/viewsContainers): tree + webview.
+            // view_registered / views_registered / tree_changed → "ext-views".
+            "view_registered" | "views_registered" | "tree_changed" => {
+                let _ = app2.emit("ext-views", params.clone());
+            }
+            // HTML y mensajes de las vistas webview → "ext-webview".
+            "webview_html" | "webview_message" => {
+                let _ = app2.emit("ext-webview", params.clone());
+            }
             _ => {}
         })
         .and_then(|host| {

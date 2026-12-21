@@ -173,6 +173,74 @@ input:focus { border-color: var(--accent); }
 #filetree .row .chevron { width: 10px; height: 10px; opacity: 0.8; transition: transform 0.1s; }
 #filetree .row.open .chevron { transform: rotate(90deg); }
 
+/* Vistas de extensiones (views/viewsContainers contribuidos) */
+#ext-views {
+  flex: none;
+  max-height: 45%;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.ext-container-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  color: #bbb;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.ext-container-header:hover { color: #fff; }
+.ext-container-header .chev {
+  font-size: 9px;
+  transition: transform 0.1s;
+  transform: rotate(90deg);
+}
+.ext-container.ext-collapsed .ext-container-header .chev { transform: rotate(0deg); }
+.ext-container.ext-collapsed .ext-container-body { display: none; }
+.ext-view { margin-bottom: 4px; }
+.ext-view-name {
+  padding: 3px 12px 2px;
+  font-size: 11px;
+  color: #8a8a8a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ext-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  color: #ccc;
+  white-space: nowrap;
+  font-size: 12px;
+  user-select: none;
+  overflow: hidden;
+}
+.ext-row:hover { background: #2a2d2e; }
+.ext-row .chev {
+  font-size: 9px;
+  width: 10px;
+  flex: none;
+  transition: transform 0.1s;
+  transform: rotate(90deg);
+}
+.ext-row.open .chev { transform: rotate(0deg); }
+.ext-row .desc { color: #888; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.ext-row .cmd-badge { color: #6cf; font-size: 10px; flex: none; }
+.ext-webview-frame {
+  display: block;
+  width: 100%;
+  height: 220px;
+  border: 0;
+  background: #fff;
+  margin: 4px 0;
+}
+
 /* BÃºsqueda */
 #search-results { padding: 4px 0; }
 .sr-group {

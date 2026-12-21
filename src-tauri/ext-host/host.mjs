@@ -17,6 +17,9 @@
 //   command { name, args? } · shutdown {}
 //   resolveQuickPick { id, picked? } · resolveInputBox { id, value? }
 //   resolveMessage { id, picked? }            (resuelven promesas pendientes de UI)
+//   provideTree { viewId, element? }          → TreeItem[] planos (vista árbol)
+//   provideWebview { viewId }                 → { viewId, html? } (vista webview)
+//   webviewPostMessageToExt { viewId, msg }   → nº de listeners llamados
 //
 // Notificaciones (sin id):
 //   log, diagnostics, provider_registered,
@@ -24,6 +27,11 @@
 //   window_message { id?, kind, message, items }              (UI pendiente)
 //   window_quickpick { id, items, placeHolder?, ... }         (UI pendiente)
 //   window_inputbox { id, placeholder?, value?, ... }         (UI pendiente)
+//   view_registered { viewId, name }                          (createTreeView)
+//   views_registered { containers, views }                    (manifest contributes)
+//   tree_changed { viewId }                    (onDidChangeTreeData.fire())
+//   webview_html { viewId, html }              (webview.html = "...")
+//   webview_message { viewId, msg }            (webview.postMessage(msg))
 //
 // Las UI "pendientes" (quickpick/inputbox/mensajes con items) van con un `id`
 // (`uiN`): el host guarda el resolver en `pendingUi` y el frontend responde
@@ -271,10 +279,39 @@ const realApi = {
       this.character = character;
     }
   },
+  // EventEmitter real (mínimo): los proveedores de vistas lo usan para
+  // onDidChangeTreeData / onDidReceiveMessage. `.event` es un Event (función
+  // que suscribe y devuelve un Disposable), como en la API real.
   EventEmitter: class {
-    on() {}
-    fire() {}
-    dispose() {}
+    constructor() {
+      this._listeners = [];
+    }
+    get event() {
+      return (cb) => {
+        this._listeners.push(cb);
+        return {
+          dispose: () => {
+            const i = this._listeners.indexOf(cb);
+            if (i >= 0) this._listeners.splice(i, 1);
+          },
+        };
+      };
+    }
+    on(cb) {
+      return this.event(cb);
+    }
+    fire(payload) {
+      for (const listener of [...this._listeners]) {
+        try {
+          listener(payload);
+        } catch (e) {
+          notify("log", `error en listener de EventEmitter: ${e?.message ?? e}`);
+        }
+      }
+    }
+    dispose() {
+      this._listeners = [];
+    }
   },
   Disposable: class {
     constructor(fn) {
@@ -305,6 +342,178 @@ realApi.l10n = {
     return String(message).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? `{${i}}`));
   },
 };
+
+// --- Vistas (views / viewsContainers) ----------------------------------------
+// vscode.window.createTreeView(id, { treeDataProvider }) y
+// vscode.window.registerWebviewViewProvider(viewId, provider). El frontend
+// pinta el sidebar y pide los datos con provideTree / provideWebview; el host
+// solo guarda proveedores y serializa a JSON plano (los elementos se pasan
+// como JSON entre peticiones, así que getChildren(element) recibe la versión
+// serializada del TreeItem, no la instancia original).
+
+realApi.TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 };
+
+realApi.TreeItem = class TreeItem {
+  constructor(labelOrItem, collapsibleState) {
+    if (labelOrItem && typeof labelOrItem === "object") {
+      this.label = labelOrItem.label ?? "";
+      this.id = labelOrItem.id;
+    } else {
+      this.label = String(labelOrItem ?? "");
+    }
+    this.collapsibleState = collapsibleState ?? realApi.TreeItemCollapsibleState.None;
+    this.description = undefined;
+    this.tooltip = undefined;
+    this.command = undefined;
+    this.contextValue = undefined;
+  }
+};
+
+// Estado de las vistas registradas por las extensiones activas.
+const treeViews = new Map(); // viewId → { provider, name }
+const webviewViews = new Map(); // viewId → provider (registerWebviewViewProvider)
+const webviewShims = new Map(); // viewId → shim webviewView ya resuelto
+const webviewHtml = new Map(); // viewId → último html puesto por la extensión
+const webviewMsgListeners = new Map(); // viewId → callbacks onDidReceiveMessage
+
+// Nombre de una vista según el manifiesto (contributes.views), o el propio id.
+function viewNameFromManifest(viewId) {
+  const groups = manifest?.contributes?.views ?? {};
+  for (const defs of Object.values(groups)) {
+    for (const d of Array.isArray(defs) ? defs : []) {
+      if (d?.id === viewId) return d.name ?? d.id;
+    }
+  }
+  return viewId;
+}
+
+// onDidChangeTreeData puede ser un Event (función) o el propio EventEmitter
+// (con .event). El .fire() del proveedor notifica tree_changed al frontend.
+function subscribeTreeChanges(viewId, provider) {
+  const ev = provider.onDidChangeTreeData;
+  const listener = () => notify("tree_changed", { viewId });
+  try {
+    if (typeof ev === "function") ev(listener);
+    else if (typeof ev?.event === "function") ev.event(listener);
+  } catch (e) {
+    notify("log", `no se pudo suscribir onDidChangeTreeData (${viewId}): ${e?.message ?? e}`);
+  }
+}
+
+// Al terminar de activar una extensión: notifica los viewsContainers y views
+// declarados en el manifiesto (acepta tanto la forma de arrays de VSCode
+// { activitybar: [ { id, title, icon } ] } como la forma de mapa
+// { id: { title, icon } }).
+function notifyManifestViews() {
+  const contribs = manifest?.contributes ?? {};
+  const containers = [];
+  for (const [location, defs] of Object.entries(contribs.viewsContainers ?? {})) {
+    const list = Array.isArray(defs)
+      ? defs
+      : Object.entries(defs ?? {}).map(([id, d]) => ({ id, ...d }));
+    for (const d of list) {
+      if (d?.id) {
+        containers.push({
+          id: d.id,
+          title: d.title ?? d.name ?? d.id,
+          icon: d.icon ?? null,
+          location,
+        });
+      }
+    }
+  }
+  const views = [];
+  for (const [containerId, defs] of Object.entries(contribs.views ?? {})) {
+    for (const d of Array.isArray(defs) ? defs : []) {
+      if (!d?.id) continue;
+      views.push({
+        id: d.id,
+        name: d.name ?? d.id,
+        container: containerId,
+        kind: d.type === "webview" || webviewViews.has(d.id) ? "webview" : "tree",
+      });
+    }
+  }
+  if (containers.length || views.length) {
+    notify("views_registered", { containers, views });
+    notify(
+      "log",
+      `vistas declaradas: ${views.map((v) => `${v.id} (${v.kind})`).join(", ") || "ninguna"}`
+    );
+  }
+}
+
+// Shim de webviewView: el html/postMessage/onDidReceiveMessage del webview.
+function makeWebviewViewShim(viewId) {
+  let shim = webviewShims.get(viewId);
+  if (shim) return shim;
+  if (!webviewMsgListeners.has(viewId)) webviewMsgListeners.set(viewId, []);
+  shim = {
+    webview: {
+      get html() {
+        return webviewHtml.get(viewId) ?? "";
+      },
+      set html(value) {
+        webviewHtml.set(viewId, String(value ?? ""));
+        notify("webview_html", { viewId, html: String(value ?? "") });
+      },
+      postMessage: (msg) => {
+        notify("webview_message", { viewId, msg });
+        return Promise.resolve(true);
+      },
+      onDidReceiveMessage: (cb) => {
+        const list = webviewMsgListeners.get(viewId) ?? [];
+        list.push(cb);
+        return {
+          dispose() {
+            const i = list.indexOf(cb);
+            if (i >= 0) list.splice(i, 1);
+          },
+        };
+      },
+      asWebviewUri: (uri) => uri,
+      cspSource: "https://*.vscode-cdn.net",
+    },
+    visible: true,
+    title: undefined,
+    show() {
+      this.visible = true;
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    onDidChangeVisibility: () => ({ dispose() {} }),
+  };
+  webviewShims.set(viewId, shim);
+  return shim;
+}
+
+Object.assign(realApi.window, {
+  createTreeView(viewId, options) {
+    const provider = options?.treeDataProvider;
+    if (!provider || typeof provider.getChildren !== "function") {
+      warnNotImplemented(
+        "window.createTreeView",
+        "options.treeDataProvider sin getChildren; se ignora"
+      );
+      return { dispose() {} };
+    }
+    const name = viewNameFromManifest(viewId);
+    treeViews.set(viewId, { provider, name });
+    subscribeTreeChanges(viewId, provider);
+    notify("view_registered", { viewId, name });
+    return { dispose() { treeViews.delete(viewId); } };
+  },
+  registerWebviewViewProvider(viewId, provider, _options) {
+    if (!provider || typeof provider.resolveWebviewView !== "function") {
+      warnNotImplemented(
+        "window.registerWebviewViewProvider",
+        "provider sin resolveWebviewView; se ignora"
+      );
+      return { dispose() {} };
+    }
+    webviewViews.set(viewId, provider);
+    return { dispose() { webviewViews.delete(viewId); } };
+  },
+});
 
 Object.assign(realApi.Position, {
   create: (line, character) => new realApi.Position(line, character ?? 0),
@@ -649,7 +858,10 @@ function makeDocument(p, language) {
 }
 
 // Reporte honesto de compatibilidad según lo que la extensión declara.
-const SUPPORTED_CONTRIBS = new Set(["commands", "languages", "keybindings", "configuration", "snippets", "themes"]);
+const SUPPORTED_CONTRIBS = new Set([
+  "commands", "languages", "keybindings", "configuration", "snippets", "themes",
+  "views", "viewsContainers",
+]);
 function compatibilityReport(m) {
   const supported = [];
   const unsupported = [];
@@ -687,6 +899,10 @@ async function loadExtension(p) {
   }
   // Si la extensión declara contribuciones de tema, notificamos sus colores.
   loadThemes(p);
+  // Vistas declaradas en el manifiesto (views / viewsContainers): el frontend
+  // crea las secciones del sidebar. Los proveedores ya están registrados si
+  // activate() llamó a createTreeView/registerWebviewViewProvider.
+  notifyManifestViews();
   return {
     name: manifest.displayName ?? manifest.name,
     id: manifest.publisher ? `${manifest.publisher}.${manifest.name}` : manifest.name,
@@ -778,6 +994,78 @@ async function provideFormatting({ path: docPath, language, options, range }) {
   return edits.map(serializeTextEdit).filter(Boolean);
 }
 
+// Vista de árbol: getChildren(element?) → getTreeItem(item) → JSON plano.
+// `element` es null (raíz) o el TreeItem serializado que devolvimos antes.
+async function provideTree({ viewId, element }) {
+  const entry = treeViews.get(viewId);
+  if (!entry) throw new Error(`tree view no registrado: ${viewId}`);
+  const provider = entry.provider;
+  let children;
+  try {
+    children = await provider.getChildren(element ?? undefined);
+  } catch (e) {
+    notify("log", `error en getChildren (${viewId}): ${e?.message ?? e}`);
+    children = [];
+  }
+  const list = Array.isArray(children) ? children : [];
+  return list.map((item, i) => {
+    let ti = item;
+    if (typeof provider.getTreeItem === "function") {
+      try {
+        const mapped = provider.getTreeItem(item);
+        if (mapped) ti = mapped;
+      } catch (e) {
+        notify("log", `error en getTreeItem (${viewId}): ${e?.message ?? e}`);
+      }
+    }
+    const rawLabel = typeof ti?.label === "string" ? ti.label : ti?.label?.label;
+    const label = rawLabel ?? String(item?.label ?? item ?? `item ${i}`);
+    const tooltip =
+      ti?.tooltip == null ? null : typeof ti.tooltip === "string" ? ti.tooltip : ti.tooltip?.value ?? null;
+    return {
+      id: ti?.id ?? null,
+      label,
+      description: ti?.description ?? null,
+      tooltip,
+      collapsibleState: typeof ti?.collapsibleState === "number" ? ti.collapsibleState : 0,
+      // El comando del TreeItem se expone tal cual: el frontend lo ejecuta con
+      // ext_command → runCommand.
+      command: ti?.command?.command ?? null,
+      contextValue: ti?.contextValue ?? null,
+    };
+  });
+}
+
+// Vista webview: resuelve el provider una vez por viewId con el shim y
+// devuelve el html actual (si la extensión ya lo puso).
+async function provideWebview({ viewId }) {
+  const provider = webviewViews.get(viewId);
+  if (!provider) throw new Error(`webview view no registrado: ${viewId}`);
+  if (!webviewShims.has(viewId)) {
+    const view = makeWebviewViewShim(viewId);
+    try {
+      await provider.resolveWebviewView(view, { hidden: false }, { isCancellationRequested: false });
+    } catch (e) {
+      notify("log", `error en resolveWebviewView (${viewId}): ${e?.message ?? e}`);
+    }
+  }
+  return { viewId, html: webviewHtml.get(viewId) ?? null };
+}
+
+// Mensaje del frontend (el iframe mandó { __obsidiumExt, viewId, msg }) →
+// callbacks onDidReceiveMessage registrados por la extensión.
+function webviewPostMessageToExt({ viewId, msg }) {
+  const list = webviewMsgListeners.get(viewId) ?? [];
+  for (const cb of [...list]) {
+    try {
+      cb(msg);
+    } catch (e) {
+      notify("log", `error en onDidReceiveMessage (${viewId}): ${e?.message ?? e}`);
+    }
+  }
+  return list.length;
+}
+
 // Temas declarados en contributes.themes: leemos el primer JSON de tema
 // (formato VSCode) y notificamos `theme` { name, colors } con los workbench
 // colors (editor.background, sideBar.background, statusBar.background, ...).
@@ -844,6 +1132,10 @@ rl.on("line", (line) => {
       }
       if (method === "provide") return provideCompletions(params);
       if (method === "provideFormatting") return provideFormatting(params);
+      // Vistas de extensiones: árboles y webviews (ver sección "Vistas").
+      if (method === "provideTree") return provideTree(params);
+      if (method === "provideWebview") return provideWebview(params);
+      if (method === "webviewPostMessageToExt") return webviewPostMessageToExt(params);
       // Resolución de UI pendiente (ver pendingUi / resolvePending arriba).
       if (method === "resolveQuickPick") return resolvePending(params.id, params.picked);
       if (method === "resolveMessage") return resolvePending(params.id, params.picked);
