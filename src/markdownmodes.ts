@@ -131,6 +131,14 @@ function updateButton(mode: MarkdownMode, isMd: boolean) {
     : "Vista previa (solo archivos .md)";
 }
 
+export function getMarkdownModes(): Record<string, MarkdownMode> {
+  return Object.fromEntries(modes.entries());
+}
+
+export function setMarkdownModeFor(path: string, mode: MarkdownMode) {
+  modes.set(path, mode);
+}
+
 /** Botón, Ctrl+E y listeners globales; llamar una vez desde main.ts. */
 export function initMarkdownModes(h: MarkdownModeHooks) {
   if (bound) return;

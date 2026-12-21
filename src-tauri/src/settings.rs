@@ -9,6 +9,10 @@ pub struct Settings {
     pub last_vault: Option<String>,
     /// Carpeta designada como "vault de notas": siempre se abre con un clic.
     pub notes_vault: Option<String>,
+    /// Estado de sesión: tabs abiertas, split, modos markdown, carpetas
+    /// expandidas — para restaurar la vista exacta al reabrir (estilo VSCode).
+    #[serde(default)]
+    pub session: Option<serde_json::Value>,
 }
 
 fn settings_path(app: &AppHandle) -> PathBuf {

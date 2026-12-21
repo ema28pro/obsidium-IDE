@@ -1,9 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type { LspServerStatus, Settings } from "./api";
-import { basename, setIndex, state } from "./state";
+import { basename, findFile, setIndex, state } from "./state";
 import { EditorManager, toRelPath } from "./editor";
-import { renderTree, revealPath } from "./tree";
+import { renderTree, revealPath, expandedDirsList, expandDirsAll } from "./tree";
 import type { TreeHooks } from "./tree";
 import { initSearchPanel } from "./search";
 import { GraphView } from "./graph";
@@ -12,7 +12,8 @@ import { icons } from "./icons";
 import { initBottomPanel, togglePanel, logOutput } from "./bottompanel";
 import { initExtensionViews } from "./extensionviews";
 import { initGrammarBridge } from "./grammars";
-import { initMarkdownModes, syncMarkdownMode } from "./markdownmodes";
+import { initMarkdownModes, syncMarkdownMode, getMarkdownModes, setMarkdownModeFor } from "./markdownmodes";
+import { saveSession, loadSession } from "./session";
 import { initExtensionsView, installExtension, refreshExtensionsView } from "./extensionsview";
 import { initSourceControl, refreshSourceControl } from "./sourcecontrol";
 
@@ -31,9 +32,25 @@ const editor = new EditorManager($("editor-host"), {
     renderBreadcrumbs(editor.active);
     syncMarkdownMode(editor.active);
     renderStatus();
+    saveEditorSession();
   },
   onDirtyChanged: () => renderStatus(),
 });
+
+/** Snapshot completo de sesión → debounce en settings.json. */
+function saveEditorSession(): void {
+  if (!state.root) return;
+  const md = getMarkdownModes();
+  saveSession({
+    tabs: editor.snapshotSession(),
+    active: editor.active,
+    split: editor.snapshotSession().some((t) => t.col === 2),
+    markdownModes: md,
+    expandedDirs: treeExpandedDirs(),
+    sidebarView: currentSidebarView,
+    bottomPanel: document.getElementById("bottom-panel")?.classList.contains("hidden") === false,
+  });
+}
 
 const treeHooks: TreeHooks = {
   openFile: (path) => void editor.openFile(path),
@@ -128,6 +145,7 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
     $("sidebar").style.display = "";
     $("sidebar").style.removeProperty("width");
     btn.classList.add("active");
+    currentSidebarView = view;
     if (view === "explorer") {
       $("view-explorer").classList.remove("hidden");
     } else if (view === "search") {
@@ -253,6 +271,7 @@ function updateSplitButton() {
 $("btn-split").addEventListener("click", () => {
   editor.toggleSplit();
   updateSplitButton();
+  saveEditorSession();
 });
 
 window.addEventListener("keydown", (e) => {
@@ -329,6 +348,13 @@ function renderBreadcrumbs(path: string | null) {
   });
 }
 
+function treeExpandedDirs(): string[] {
+  return expandedDirsList();
+}
+
+/** Vista activa del sidebar (explorador/búsqueda/extensiones/source control). */
+let currentSidebarView: string | null = "explorer";
+
 function renderStatus() {
   const left = $("status-left");
   const right = $("status-right");
@@ -382,15 +408,47 @@ async function init() {
     (ev) => void editor.applyWorkspaceEdits(ev.payload.edits ?? [])
   );
   try {
-    settings = await api.getSettings();
+    const sess = await loadSession();
     if (settings.lastVault) {
       await openVaultPath(settings.lastVault);
+
+      // Restauración de sesión estilo VSCode: tabs, split, modos, árbol…
+      const tabs = sess.tabs ?? [];
+      if (sess.split && tabs.some((t) => t.col === 2)) {
+        const btn = document.querySelector<HTMLElement>("#btn-split");
+        btn?.click(); // abre el split
+      }
+      for (const t of tabs) {
+        if (!findFile(t.path)) continue; // borrado desde la última sesión
+        if (sess.split && t.col === 2 && !editor.snapshotSession().some((x) => x.col === 2)) continue;
+        await editor.openFileIn(t.path, sess.split ? t.col : 1);
+      }
+      if (sess.active && findFile(sess.active)) await editor.openFile(sess.active);
+      for (const [p, m] of Object.entries(sess.markdownModes ?? {})) {
+        setMarkdownModeFor(p, m);
+      }
+      syncMarkdownMode(editor.active);
+      expandDirsAll(sess.expandedDirs ?? []);
+      renderTree(treeHooks);
+      if (sess.sidebarView && sess.sidebarView !== "explorer") {
+        document
+          .querySelector<HTMLElement>(`.ab-btn[data-view="${sess.sidebarView}"]:not([data-view="graph"])`)
+          ?.click();
+      }
+      if (sess.bottomPanel) togglePanel(true);
+      saveEditorSession();
       return;
     }
   } catch {
     // settings corruptas o carpeta que ya no existe: mostramos bienvenida
   }
 }
+
+// Guardado periódico liviano: cubre toggles (split, modos, panel) sin tocar
+// cada módulo.
+setInterval(() => {
+  if (state.root) saveEditorSession();
+}, 4000);
 
 void init();
 

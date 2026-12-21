@@ -65,6 +65,16 @@ export function revealPath(path: string) {
   }
 }
 
+/** Directorios actualmente expandidos (para persistir la sesión). */
+export function expandedDirsList(): string[] {
+  return [...expanded];
+}
+
+/** Restaura los directorios expandidos guardados. */
+export function expandDirsAll(paths: string[]) {
+  for (const p of paths) expanded.add(p);
+}
+
 export function renderTree(hooks: TreeHooks) {  const el = document.getElementById("filetree");
   if (!el) return;
   el.innerHTML = "";

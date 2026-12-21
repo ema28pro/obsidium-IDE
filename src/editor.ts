@@ -337,6 +337,21 @@ export class EditorManager {
     return monaco.Uri.file("/" + path.replace(/\\/g, "/"));
   }
 
+  /** Snapshot de sesión (tabs por columna, activa, split) para persistir. */
+  snapshotSession(): Array<{ path: string; col: 1 | 2 }> {
+    return this.tabs.map((t) => ({
+      path: t.path,
+      col: (this.tabCol.get(t.path) ?? 1) as 1 | 2,
+    }));
+  }
+
+  /** Abre un archivo directamente en una columna (restauración de sesión). */
+  async openFileIn(path: string, col: 1 | 2, line?: number) {
+    await this.openFile(path, line);
+    this.tabCol.set(path, col);
+    if (col === 2 && this.secondEditor) this.activateIn(path, 2);
+  }
+
   async openFile(path: string, line?: number) {
     let tab = this.tabs.find((t) => t.path === path);
     if (!tab) {
