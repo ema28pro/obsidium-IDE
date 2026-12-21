@@ -1,10 +1,20 @@
-[workspace]
+﻿[workspace]
 resolver = "2"
 members = [
     "crates/vault",
     "crates/search",
     "crates/editor-core",
     "crates/lsp-core",
+    "crates/rscode-config",
+    "crates/rscode-files",
+    "crates/rscode-search",
+    "crates/rscode-storage",
+    "crates/rscode-exthost",
+    "crates/rscode-config",
+    "crates/rscode-files",
+    "crates/rscode-search",
+    "crates/rscode-storage",
+    "crates/rscode-exthost",
     "src-tauri",
 ]
 

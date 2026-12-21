@@ -1,0 +1,11 @@
+﻿[package]
+name = "rscode-search"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+files = { path = "../rscode-files" }
+regex = "1"
+serde_json = "1"
+unicode-normalization = "0.1"
