@@ -124,6 +124,10 @@ export const api = {
   lspDiagnostics: (path: string) =>
     invoke<LspDiagnostic[]>("lsp_diagnostics", { path }).catch(() => []),
   lspStatus: () => invoke<LspServerStatus[]>("lsp_status"),
+  extRealStatus: () =>
+    invoke<{ running: boolean; extensions: string[]; entry: string }>("exthost_real_status").catch(
+      () => null
+    ),
   pickFile: () => invoke<string | null>("pick_file"),
   extStatus: () =>
     invoke<{ runtime: string; runtimeAvailable: boolean; running: boolean; extensions: string[] }>(

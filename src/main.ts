@@ -140,12 +140,18 @@ document.querySelectorAll<HTMLElement>(".ab-btn").forEach((btn) => {
 
 let settings: Settings = { lastVault: null, notesVault: null };
 let lspServers: LspServerStatus[] = [];
+let realHost: { running: boolean; extensions: string[] } | null = null;
 
 async function refreshLspStatus() {
   try {
     lspServers = await api.lspStatus();
   } catch {
     lspServers = [];
+  }
+  try {
+    realHost = await api.extRealStatus();
+  } catch {
+    realHost = null;
   }
   renderStatus();
 }
@@ -341,7 +347,8 @@ function renderStatus() {
     state.root ? basename(state.root) : "sin carpeta",
     `${noteCount} notas · ${linkCount} enlaces`,
     `LSP ${lspServers.filter((s) => s.running).length}/${lspServers.length}`,
-  ];
+    realHost?.running ? "ext host real ✓" : "",
+  ].filter(Boolean);
   left.textContent = parts.join("  ·  ");
   right.textContent = editor.active
     ? `${basename(editor.active)}${editor.tabs.find((t) => t.path === editor.active)?.dirty ? "  ● sin guardar" : ""}`
