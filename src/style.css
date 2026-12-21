@@ -21,7 +21,7 @@ html, body {
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: 13px;
-  overflow: hidden;
+  overflow: auto;
 }
 
 .hidden { display: none !important; }
@@ -79,12 +79,13 @@ input:focus { border-color: var(--accent); }
 /* Layout                                                              */
 /* ------------------------------------------------------------------ */
 
-#app { display: flex; flex-direction: column; height: 100vh; }
-#workbench { flex: 1; display: flex; min-height: 0; }
+#app { display: flex; flex-direction: column; height: 100vh; min-width: 680px; }
+#workbench { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 
 /* Barra de actividad */
 #activitybar {
   width: 48px;
+  flex: none;
   background: var(--bg-panel);
   display: flex;
   flex-direction: column;
@@ -110,12 +111,13 @@ input:focus { border-color: var(--accent); }
 /* Sidebar */
 #sidebar {
   width: 250px;
+  min-width: 200px;
+  flex: none;
   background: var(--bg-alt);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  min-width: 0;
 }
 #view-explorer, #view-search {
   display: flex;
@@ -200,7 +202,7 @@ input:focus { border-color: var(--accent); }
 .sr-empty { padding: 12px; color: var(--fg-dim); }
 
 /* Editor */
-#main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#main { flex: 1; display: flex; flex-direction: column; min-width: 260px; }
 #main-top {
   height: 36px;
   background: var(--bg-alt);
