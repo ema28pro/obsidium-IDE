@@ -8,6 +8,7 @@ pub mod extension_management;
 pub mod extensions_channel;
 pub mod fs_channel;
 pub mod http;
+pub mod mcp_discovery;
 pub mod protocol;
 pub mod secret_key;
 pub mod server;
@@ -56,6 +57,7 @@ pub fn bind_with_trust(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir:
             channels.insert("remoteExtensionsScanner".into(), Arc::new(scanner));
             let management = extension_management::ExtensionManagement::new(&data_dir.join("extensions"), &workbench_root.join("extensions"), authority);
             channels.insert("extensions".into(), Arc::new(management));
+            channels.insert("NativeMcpDiscoveryHelper".into(), Arc::new(mcp_discovery::NativeMcpDiscoveryHelper::new(authority)));
             let mut fixed = |name: &str, answers: &[(&'static str, Json)]| {
                 channels.insert(name.into(), Arc::new(Fixed(answers.iter().cloned().collect())));
             };
