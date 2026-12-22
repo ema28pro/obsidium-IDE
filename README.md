@@ -90,14 +90,28 @@ aparezca (p. ej. `editor-core` dormido: se usa o se elimina).
 4. **Stabilización de uso diario:** instalador NSIS (`npm run tauri build`),
    íconos, autoupdate, telemetría ninguna.
 
-## Créditos e inspiración
+## Agradecimientos
 
-Obsidium toma *patrones* (no código) de estos proyectos:
+Obsidium existe gracias al trabajo abierto de otros. **Gracias.**
 
-- **Zed** (GPL): núcleo del editor con ropes (`editor-core`).
-- **VSCode** (MIT): layout del workbench, keybindings, quick open.
-- **Obsidian** (cerrado): concepto de vault, wikilinks, backlinks, grafo.
-- **Opensidian** (GPLv3, Rust+Tauri v2): referencia de arquitectura Tauri.
-- **Silica** (MIT, Rust+GPUI): idea del autocompletado de wikilinks.
-- **Rustidian** (MIT): escritura atómica de notas.
+**Usamos su código** (licencias y detalle en [NOTICE.txt](NOTICE.txt)):
 
+- [Visual Studio Code](https://github.com/microsoft/vscode) (MIT): el workbench,
+  Monaco, el extension host y las extensiones integradas.
+- [RSCode](https://github.com/rokartur/rscode) (Apache-2.0): crates del extension
+  host, archivos, búsqueda y configuración, y los parches para Bun.
+
+**Aprendimos de ellos**, de sus ideas y de los problemas que documentaron en
+público ([docs/LECCIONES.md](docs/LECCIONES.md)):
+[SideX](https://github.com/Sidenai/sidex),
+[Zed](https://github.com/zed-industries/zed),
+[DSCode](https://github.com/dmware-net/dscode),
+[TauCode](https://github.com/christianvanin/taucode),
+[Veyra Studio](https://github.com/fcopensource/veyraeditor),
+[Codetta](https://github.com/getcodetta/codetta) y
+[Fluxel](https://github.com/ifbars/fluxel).
+
+Para las notas: **Obsidian**, **Opensidian**, **Silica** y **Rustidian**.
+
+Obsidium es un proyecto independiente, sin relación con Microsoft ni con los
+proyectos citados.
