@@ -5,6 +5,8 @@ use sha1::{Digest, Sha1};
 use std::io::{self, Read};
 
 const MAX_MESSAGE: u64 = 256 * 1024 * 1024;
+/// Tamano maximo de cada frame binario enviado al navegador (como `WebSocketNodeSocket`).
+pub const MAX_CHUNK: usize = 256 * 1024;
 
 pub fn accept_key(key: &str) -> String {
     let mut sha = Sha1::new();
@@ -30,6 +32,14 @@ pub fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(payload);
     out
+}
+
+/// Parte envios grandes en frames binarios de 256 KiB para no bloquear KeepAlive ni Ping.
+pub fn binary_frames(payload: &[u8]) -> Vec<Vec<u8>> {
+    if payload.len() <= MAX_CHUNK {
+        return vec![frame(2, payload)];
+    }
+    payload.chunks(MAX_CHUNK).map(|chunk| frame(2, chunk)).collect()
 }
 
 pub enum Message {

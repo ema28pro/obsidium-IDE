@@ -400,7 +400,17 @@ export function createScenarioContext(scenarioId) {
     await sleep(500);
   }
 
-  async function runCommand(label, matchRe = null, timeoutMs = 10000) {
+  // La paleta no se actualiza sola: un comando que se registra tarde pide volver a abrirla.
+  async function runCommand(label, matchRe = null, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await tryCommand(label, matchRe))) {
+      if (Date.now() > deadline) throw new Error(`Comando no encontrado en paleta: ${label}`);
+      await key('Escape', 'Escape', 27, 0);
+      await sleep(500);
+    }
+  }
+
+  async function tryCommand(label, matchRe) {
     await dismissSpuriousTrustModal();
     await key('F1', 'F1', 112, 0);
     let inp = await until(`!!document.querySelector('.quick-input-widget input')`, 3000);
@@ -416,13 +426,14 @@ export function createScenarioContext(scenarioId) {
     const rowOk = await until(`(() => {
       const rows = [...document.querySelectorAll('.quick-input-list .monaco-list-row')];
       return rows.some(r => new RegExp(${JSON.stringify(reStr)}, 'i').test(r.innerText));
-    })()`, timeoutMs);
-    if (!rowOk) throw new Error(`Comando no encontrado en paleta: ${label}`);
+    })()`, 2500);
+    if (!rowOk) return false;
     await sleep(250);
     // Hacer clic en la primera fila que coincida para evitar ambiguedades
     const clicked = await click(`[...document.querySelectorAll('.quick-input-list .monaco-list-row')].find(r => new RegExp(${JSON.stringify(reStr)}, 'i').test(r.innerText))`, 3000);
     if (!clicked) await key('Enter', 'Enter', 13, 0, '\r');
     await sleep(400);
+    return true;
   }
 
   async function evalInFrames(expression) {

@@ -132,16 +132,63 @@ impl Terminal {
         );
     }
 
-    fn start(self: &Arc<Self>) -> Result<Json, IpcError> {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.started {
-                return Ok(Json::Null);
+    fn emit_ready_and_properties(&self, pid: u32, title: &str) {
+        let windows_pty = if cfg!(windows) {
+            json!({ "backend": "conpty", "buildNumber": windows_build_number() })
+        } else {
+            Json::Null
+        };
+        let mut ready = json!({ "id": self.id, "event": { "pid": pid, "cwd": self.launch.cwd.to_string_lossy(), "windowsPty": windows_pty } });
+        if !cfg!(windows) {
+            if let Some(event) = ready.get_mut("event").and_then(Json::as_object_mut) {
+                event.remove("windowsPty");
             }
+        }
+        self.emit("$onProcessReadyEvent", ready);
+        self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "title", "value": title } }));
+        if let Some(shell_type) = shell_type_for(&self.launch.executable) {
+            self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "shellType", "value": shell_type } }));
+        }
+    }
+
+    fn trigger_replay(&self) {
+        let replay = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let event = json!({
+                "id": self.id,
+                "event": {
+                    "events": [{ "cols": state.cols, "rows": state.rows, "data": state.replay }],
+                    "commands": { "isWindowsPty": cfg!(windows), "hasRichCommandDetection": false, "commands": [], "promptInputModel": null }
+                }
+            });
+            state.unacknowledged = 0;
+            if state.paused {
+                state.paused = false;
+                self.flow.notify_all();
+            }
+            event
+        };
+        self.emit("$onProcessReplayEvent", replay);
+    }
+
+    fn start(self: &Arc<Self>) -> Result<Json, IpcError> {
+        let already_started = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.exited {
                 return Ok(json!({ "message": "Terminal process has already exited" }));
             }
-            state.started = true;
+            if state.started {
+                Some((state.pid, state.title.clone()))
+            } else {
+                state.started = true;
+                None
+            }
+        };
+        if let Some((pid, title)) = already_started {
+            // Proceso ya vivo tras recargar: re-emite listo, propiedades y replay (`ptyService.ts`).
+            self.emit_ready_and_properties(pid, &title);
+            self.trigger_replay();
+            return Ok(Json::Null);
         }
 
         let system = native_pty_system();
@@ -184,24 +231,8 @@ impl Terminal {
         }
         *self.writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
 
-        let windows_pty = if cfg!(windows) {
-            json!({ "backend": "conpty", "buildNumber": windows_build_number() })
-        } else {
-            Json::Null
-        };
-        let mut ready = json!({ "id": self.id, "event": { "pid": pid, "cwd": self.launch.cwd.to_string_lossy(), "windowsPty": windows_pty } });
-        if !cfg!(windows) {
-            if let Some(event) = ready.get_mut("event").and_then(Json::as_object_mut) {
-                event.remove("windowsPty");
-            }
-        }
-        self.emit("$onProcessReadyEvent", ready);
-
         let title = Path::new(&self.launch.executable).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "title", "value": title } }));
-        if let Some(shell_type) = shell_type_for(&self.launch.executable) {
-            self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "shellType", "value": shell_type } }));
-        }
+        self.emit_ready_and_properties(pid, &title);
 
         // ConPTY no cierra la lectura cuando muere el programa: hay que esperar al proceso y soltar el pty.
         let terminal = Arc::clone(self);
@@ -318,6 +349,8 @@ impl Terminal {
         Ok(())
     }
 
+    /// Solo lo usan las pruebas; el servidor emite el replay desde `$start`/`$attachToProcess`.
+    #[cfg(test)]
     fn replay(&self) -> Json {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         json!({
@@ -525,6 +558,14 @@ impl Drop for TerminalChannel {
 }
 
 impl Channel for TerminalChannel {
+    fn lane(&self, command: &str, arg: &Value) -> Option<i64> {
+        // Lo que se teclea o pega debe llegar al programa en el mismo orden.
+        match (command, arg) {
+            ("$input" | "$processBinary" | "$resize", Value::Array(args)) => args.first().and_then(Value::as_i64),
+            _ => None,
+        }
+    }
+
     fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
         let args = match arg {
             Value::Array(values) => values,
@@ -611,8 +652,17 @@ impl Channel for TerminalChannel {
             }
             "$attachToProcess" => {
                 let terminal = self.process(id_at(0)?)?;
-                terminal.state.lock().unwrap_or_else(|e| e.into_inner()).orphan = false;
-                terminal.emit("$onProcessReplayEvent", terminal.replay());
+                let mut state = terminal.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(expected_pid) = args.get(1).and_then(Value::as_i64) {
+                    if state.pid as i64 != expected_pid {
+                        return Err(IpcError::new(
+                            "Error",
+                            format!("Pty {} has pid {}, expected {expected_pid}", terminal.id, state.pid),
+                        ));
+                    }
+                }
+                // El replay llega en `$start`, cuando el cliente ya registro el pty.
+                state.orphan = false;
                 Ok(Value::Undefined)
             }
             "$orphanQuestionReply" => {
@@ -1133,15 +1183,18 @@ fn get_profiles(args: &[Value]) -> Vec<Json> {
 
 #[cfg(windows)]
 fn windows_build_number() -> u32 {
-    let mut command = Command::new("reg.exe");
-    command.args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", "CurrentBuildNumber"]);
-    exthost::hide_console(&mut command);
-    let output = command.output();
-    output.ok().and_then(|output| {
-        String::from_utf8_lossy(&output.stdout).lines().find_map(|line| {
-            line.split_whitespace().last().and_then(|value| value.parse::<u32>().ok())
-        })
-    }).unwrap_or(0)
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut command = Command::new("reg.exe");
+        command.args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", "CurrentBuildNumber"]);
+        exthost::hide_console(&mut command);
+        let output = command.output();
+        output.ok().and_then(|output| {
+            String::from_utf8_lossy(&output.stdout).lines().find_map(|line| {
+                line.split_whitespace().last().and_then(|value| value.parse::<u32>().ok())
+            })
+        }).unwrap_or(0)
+    })
 }
 
 #[cfg(not(windows))]

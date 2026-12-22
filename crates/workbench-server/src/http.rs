@@ -125,11 +125,26 @@ pub fn respond(out: &mut impl Write, status: &str, headers: &[(&str, &str)], bod
     out.write_all(body)
 }
 
-pub fn respond_file(out: &mut impl Write, path: &Path, headers: &[(&str, &str)]) -> io::Result<()> {
+/// Tamano y fecha: cambia al actualizar la aplicacion y evita releer los 27 MB del workbench.
+fn etag(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("\"{:x}-{:x}\"", meta.len(), modified.as_nanos()))
+}
+
+pub fn respond_file(out: &mut impl Write, request: &Request, path: &Path, headers: &[(&str, &str)]) -> io::Result<()> {
+    // Antes de leer: si el archivo cambia entre medias, la siguiente peticion lo detecta.
+    let etag = etag(path);
+    let mut all = Vec::from(headers);
+    if let Some(etag) = &etag {
+        all.push(("ETag", etag));
+        if request.header("if-none-match") == Some(etag) {
+            return respond(out, "304 Not Modified", &all, b"");
+        }
+    }
     match std::fs::read(path) {
         Ok(body) => {
-            let mut all = vec![("Content-Type", mime(path))];
-            all.extend_from_slice(headers);
+            all.push(("Content-Type", mime(path)));
             respond(out, "200 OK", &all, &body)
         }
         Err(_) => respond(out, "404 Not Found", &[], b"No encontrado"),
@@ -147,6 +162,27 @@ mod tests {
         for bad in ["/../x", "/a/../../x", "/c:/x", "/a\\..\\x", "/a\0"] {
             assert_eq!(safe_join(root, bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn archivo_sin_cambios_responde_304() {
+        let path = std::env::temp_dir().join(format!("obsidium-etag-{}.js", std::process::id()));
+        std::fs::write(&path, "uno").unwrap();
+        let get = |tag: &str| {
+            let raw = format!("GET /a.js HTTP/1.1\r\nIf-None-Match: {tag}\r\n\r\n");
+            let request = Request::read(&mut raw.as_bytes()).unwrap().unwrap();
+            let mut out = Vec::new();
+            respond_file(&mut out, &request, &path, &[]).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let first = get("\"otra\"");
+        assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("uno"), "{first}");
+        let tag = first.lines().find_map(|line| line.strip_prefix("ETag: ")).unwrap().to_owned();
+        let second = get(&tag);
+        assert!(second.starts_with("HTTP/1.1 304") && second.ends_with("\r\n\r\n"), "{second}");
+        std::fs::write(&path, "distinto").unwrap();
+        assert!(get(&tag).ends_with("distinto"));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! Conexion de tipo ExtensionHost: arranca el host real sobre Bun y reenvia bytes entre
-//! el WebSocket y su pipe. El workbench habla directamente con el, sin traduccion.
+//! Conexion de tipo ExtensionHost: arranca el host real sobre Bun y reenvia frames enteros
+//! entre el WebSocket y su pipe, manteniendo vivo el host si el socket cae temporalmente.
 
-use crate::server::Link;
+use crate::protocol::{FrameAssembler, FrameKind, PAUSE_FRAME, Protocol, REPLAY_REQUEST_FRAME, RESUME_FRAME};
+use crate::server::{WsWriter, short_token};
 use crate::ws;
 use exthost::pipe::{Listener, Stream, random_ipc_handle};
 use exthost::{BackgroundJob, Runtime};
@@ -10,76 +11,274 @@ use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Lo que VS Code da a las extensiones para `deactivate`, mas un margen.
 const GRACE: Duration = Duration::from_secs(6);
 
-/// Frame `Pause` de PersistentProtocol: el cliente no envia nada hasta el `Resume` del host.
-const PAUSE: [u8; 13] = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+struct RelayState {
+    generation: u64,
+    disconnected_until: Option<(Instant, bool)>,
+}
 
-pub(crate) fn run(entry: &Path, data_dir: &Path, reader: &mut BufReader<TcpStream>, link: &Arc<Link>) -> io::Result<()> {
-    let name = random_ipc_handle();
-    let mut listener = Listener::bind(Path::new(&name))?;
-    let (mut child, job) = spawn(entry, data_dir, &name).inspect_err(|error| {
-        link.control(&json!({ "type": "error", "reason": format!("No se pudo iniciar Bun: {error}") }));
-    })?;
-    link.raw(ws::frame(2, &PAUSE));
-    link.control(&json!({}));
-    let pipe = accept(&mut listener, &mut child)?;
-    drop(listener);
+struct ChildResources {
+    child: Child,
+    job: BackgroundJob,
+}
 
-    let closing = Arc::new(AtomicBool::new(false));
-    let to_client = {
-        let (pipe, link, closing) = (pipe.try_clone()?, link.clone(), closing.clone());
-        // El plazo permite notar que el cliente se fue aunque el host este callado.
-        pipe.set_read_timeout(Some(Duration::from_millis(500)))?;
-        std::thread::spawn(move || {
-            let mut buffer = vec![0u8; 64 * 1024];
-            while !closing.load(Ordering::Relaxed) {
-                match (&pipe).read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        if !link.raw(ws::frame(2, &buffer[..read])) {
-                            break;
+/// Sesion de extension host que sobrevive a cortes del WebSocket sobre su pipe con Bun.
+pub(crate) struct ExtHostSession {
+    token: String,
+    pipe_write: Mutex<Option<Stream>>,
+    writer: Mutex<Option<Arc<WsWriter>>>,
+    state: Mutex<RelayState>,
+    child: Mutex<Option<ChildResources>>,
+    disposed: AtomicBool,
+}
+
+impl ExtHostSession {
+    pub(crate) fn start(
+        entry: &Path,
+        data_dir: &Path,
+        token: String,
+        writer: Arc<WsWriter>,
+        on_exit: Box<dyn FnOnce() + Send>,
+    ) -> io::Result<Arc<Self>> {
+        let name = random_ipc_handle();
+        let mut listener = Listener::bind(Path::new(&name))?;
+        let (mut child, job) = spawn(entry, data_dir, &name).inspect_err(|error| {
+            let mut proto = Protocol::new();
+            let err = json!({ "type": "error", "reason": format!("No se pudo iniciar Bun: {error}") });
+            writer.send_binary(&proto.send_control(err.to_string().as_bytes()));
+        })?;
+        // El cliente pausa hasta que el host envie Resume por el pipe.
+        let mut proto = Protocol::new();
+        writer.send_binary(&PAUSE_FRAME);
+        writer.send_binary(&proto.send_control(b"{}"));
+        let pipe = accept(&mut listener, &mut child)?;
+        drop(listener);
+
+        let pipe_read = pipe.try_clone()?;
+        pipe_read.set_read_timeout(Some(Duration::from_millis(500)))?;
+
+        let session = Arc::new(Self {
+            token,
+            pipe_write: Mutex::new(Some(pipe)),
+            writer: Mutex::new(Some(writer)),
+            state: Mutex::new(RelayState { generation: 1, disconnected_until: None }),
+            child: Mutex::new(Some(ChildResources { child, job })),
+            disposed: AtomicBool::new(false),
+        });
+
+        let reader_session = Arc::clone(&session);
+        let thread_name = format!("exthost-pipe-{}", short_token(&session.token));
+        std::thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || {
+                reader_session.pump_from_host(pipe_read);
+                reader_session.dispose();
+                on_exit();
+                reader_session.reap_child();
+            })?;
+
+        Ok(session)
+    }
+
+    fn pump_from_host(&self, pipe_read: Stream) {
+        let short = short_token(&self.token);
+        let mut assembler = FrameAssembler::default();
+        let mut buffer = vec![0u8; 64 * 1024];
+        while !self.disposed.load(Ordering::Acquire) {
+            match (&pipe_read).read(&mut buffer) {
+                Ok(0) => {
+                    eprintln!("[workbench] exthost ({short}): el host cerro el pipe");
+                    break;
+                }
+                Ok(read) => match assembler.push(&buffer[..read]) {
+                    Ok(frames) => {
+                        for frame in frames {
+                            // Si no hay WebSocket activo, se descarta; el host reenviara al recibir ReplayRequest.
+                            let writer = self.writer.lock().unwrap().clone();
+                            if let Some(writer) = writer {
+                                let _ = writer.send_binary(&frame.bytes);
+                            }
                         }
                     }
-                    Err(error) if error.kind() == ErrorKind::TimedOut => {}
-                    Err(_) => break,
+                    Err(error) => {
+                        eprintln!("[workbench] exthost ({short}): frame invalido desde host: {error}");
+                        break;
+                    }
+                },
+                Err(error) if error.kind() == ErrorKind::TimedOut => {}
+                Err(error) => {
+                    eprintln!("[workbench] exthost ({short}): error leyendo pipe del host: {error}");
+                    break;
                 }
             }
-            // Si el host murio, el workbench debe enterarse para ofrecer reiniciarlo.
-            link.close();
-        })
-    };
-
-    let result = loop {
-        match ws::read(reader) {
-            Ok(ws::Message::Data(data)) => {
-                if let Err(error) = (&pipe).write_all(&data) {
-                    break Err(error);
-                }
-            }
-            Ok(ws::Message::Ping(data)) => {
-                link.raw(ws::frame(10, &data));
-            }
-            Ok(ws::Message::Close) => break Ok(()),
-            Err(error) => break Err(error),
         }
-    };
-    closing.store(true, Ordering::Relaxed);
-    drop(pipe);
-    let _ = to_client.join();
-    let deadline = Instant::now() + GRACE;
-    while child.try_wait()?.is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
     }
-    // Cierra el job: Windows termina lo que quede del host y sus hijos.
-    drop(job);
-    let _ = child.wait();
-    result
+
+    fn reap_child(&self) {
+        let Some(mut res) = self.child.lock().unwrap().take() else { return };
+        let deadline = Instant::now() + GRACE;
+        while matches!(res.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Cierra el job: Windows termina lo que quede del host y sus hijos.
+        drop(res.job);
+        let _ = res.child.wait();
+    }
+
+    /// Engancha un WebSocket nuevo al host vivo, envia Resume al cliente y pide replay a Bun.
+    pub(crate) fn accept_reconnection(&self, new_writer: Arc<WsWriter>) -> Option<u64> {
+        if self.disposed.load(Ordering::Acquire) {
+            return None;
+        }
+        let generation = {
+            let mut state = self.state.lock().unwrap();
+            if self.disposed.load(Ordering::Acquire) {
+                return None;
+            }
+            state.generation += 1;
+            state.disconnected_until = None;
+            state.generation
+        };
+        let old = self.writer.lock().unwrap().replace(new_writer.clone());
+        if let Some(old) = old {
+            old.abort();
+        }
+        // El handshake ya mando Pause y {}; ahora reanudamos al cliente y pedimos replay a Bun.
+        let _ = new_writer.send_binary(&RESUME_FRAME);
+        if let Some(pipe) = self.pipe_write.lock().unwrap().as_mut() {
+            if let Err(error) = pipe.write_all(&REPLAY_REQUEST_FRAME) {
+                eprintln!("[workbench] exthost ({}): fallo enviando ReplayRequest: {error}", short_token(&self.token));
+            }
+        }
+        eprintln!("[workbench] exthost ({}): cliente reconectado al host vivo", short_token(&self.token));
+        Some(generation)
+    }
+
+    /// Lee frames del cliente y los escribe enteros al pipe. Devuelve `true` si llego `Disconnect`.
+    pub(crate) fn serve_client(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        writer: &Arc<WsWriter>,
+        initial_chunk: &[u8],
+        generation: u64,
+        grace: Duration,
+    ) -> io::Result<bool> {
+        let short = short_token(&self.token);
+        let mut assembler = FrameAssembler::default();
+        if !initial_chunk.is_empty() && self.forward_to_host(&mut assembler, initial_chunk)? {
+            return Ok(true);
+        }
+        loop {
+            match ws::read(reader) {
+                Ok(ws::Message::Data(data)) => match self.forward_to_host(&mut assembler, &data) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(error) => {
+                        eprintln!("[workbench] exthost ({short}): error reenviando al host: {error}");
+                        break;
+                    }
+                },
+                Ok(ws::Message::Ping(data)) => {
+                    let _ = writer.send_raw(ws::frame(10, &data));
+                }
+                Ok(ws::Message::Close) => {
+                    eprintln!("[workbench] exthost ({short}): cliente cerro WebSocket");
+                    let _ = writer.send_raw(ws::frame(8, &[]));
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("[workbench] exthost ({short}): error leyendo WebSocket: {error}");
+                    break;
+                }
+            }
+        }
+        self.on_socket_dropped(writer, generation, grace);
+        Ok(false)
+    }
+
+    fn forward_to_host(&self, assembler: &mut FrameAssembler, chunk: &[u8]) -> io::Result<bool> {
+        let frames = assembler
+            .push(chunk)
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, e.to_string()))?;
+        for frame in frames {
+            if frame.kind == FrameKind::Disconnect {
+                eprintln!("[workbench] exthost ({}): Disconnect recibido", short_token(&self.token));
+                return Ok(true);
+            }
+            let mut guard = self.pipe_write.lock().unwrap();
+            let Some(pipe) = guard.as_mut() else {
+                return Err(io::Error::new(ErrorKind::BrokenPipe, "pipe cerrado"));
+            };
+            pipe.write_all(&frame.bytes)?;
+        }
+        Ok(false)
+    }
+
+    fn on_socket_dropped(&self, writer: &Arc<WsWriter>, generation: u64, grace: Duration) {
+        {
+            let mut guard = self.writer.lock().unwrap();
+            if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, writer)) {
+                if let Some(old) = guard.take() {
+                    old.close();
+                }
+            }
+        }
+        if self.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.generation == generation {
+            state.disconnected_until = Some((Instant::now() + grace, false));
+            eprintln!(
+                "[workbench] exthost ({}): socket caido, host sigue vivo ({}s de gracia)",
+                short_token(&self.token),
+                grace.as_secs()
+            );
+        }
+    }
+
+    pub(crate) fn shorten_grace(&self, now: Instant, short_grace: Duration) {
+        let mut state = self.state.lock().unwrap();
+        if let Some((deadline, shortened)) = state.disconnected_until.as_mut() {
+            if !*shortened {
+                *shortened = true;
+                let shorter = now + short_grace;
+                if shorter < *deadline {
+                    *deadline = shorter;
+                    eprintln!(
+                        "[workbench] exthost ({}): nueva conexion activa, gracia acortada a {}s",
+                        short_token(&self.token),
+                        short_grace.as_secs()
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_grace_expired(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .disconnected_until
+            .is_some_and(|(deadline, _)| now >= deadline)
+    }
+
+    pub(crate) fn dispose(&self) {
+        if self.disposed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.state.lock().unwrap().disconnected_until = None;
+        if let Some(writer) = self.writer.lock().unwrap().take() {
+            writer.close();
+        }
+        self.pipe_write.lock().unwrap().take();
+    }
 }
 
 /// `bootstrap-exthost.js` vive en `out-exthost/` junto a `node_modules/`, pero VS Code
@@ -99,17 +298,29 @@ pub(crate) fn needs_file_root_preload(entry: &Path) -> bool {
     entry.parent().is_some_and(|dir| dir.join("node_modules").is_dir())
 }
 
+/// Carpeta de trabajo del host: la de datos, que siempre existe y no es un repo ni un proyecto.
+/// Sin esto Bun hereda la de obsidium.exe (el repo de Obsidium) y git o las extensiones
+/// podrian descubrirla y pedir confianza para ella.
+pub(crate) fn host_cwd(data_dir: &Path) -> io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(data_dir)?;
+    std::path::absolute(data_dir)
+}
+
 fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, BackgroundJob)> {
+    let cwd = host_cwd(data_dir)?;
+    // Con otra carpeta de trabajo, las rutas relativas dejarian de apuntar al mismo sitio.
+    let entry = std::path::absolute(entry)?;
     let mut command = Command::new(Runtime::Bun.executable());
+    command.current_dir(&cwd);
     // Mismos argumentos que `Runtime::runtime_args`: sin .env del proyecto y con el export que pide git.
     command.args(["--conditions=module-sync", "--no-env-file"]);
-    if needs_file_root_preload(entry) {
-        let preload = data_dir.join("exthost-preload.mjs");
+    if needs_file_root_preload(&entry) {
+        let preload = cwd.join("exthost-preload.mjs");
         std::fs::write(&preload, FILE_ROOT_PRELOAD)?;
         command.arg("--preload").arg(preload);
     }
     command
-        .arg(entry)
+        .arg(&entry)
         .args(["--type=extensionHost", "--transformURIs", "--useHostProxy=false", "--skipWorkspaceStorageLock"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

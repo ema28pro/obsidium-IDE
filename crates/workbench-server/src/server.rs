@@ -3,18 +3,26 @@
 //! Solo escucha en 127.0.0.1. Todo lo que da acceso al equipo exige el token; los
 //! archivos estaticos del workbench son publicos y no lo necesitan.
 
-use crate::channel::{Channel, EventSink, IpcError, Subscription};
+use crate::channel::{Channel, EventSink, IpcError, Lanes, Subscription};
 use crate::http::{self, Request};
-use crate::protocol::{Incoming, Protocol};
-use crate::value::{Value, decode, encode};
+use crate::protocol::{
+    Incoming, KEEP_ALIVE_INTERVAL, PAUSE_FRAME, Protocol, RECONNECTION_GRACE_TIME,
+    RECONNECTION_SHORT_GRACE_TIME,
+};
+use crate::secret_key::{SECRET_KEY_PATH, SECRET_KEY_PATH_COOKIE, SecretKey};
+use crate::value::{DecodeError, Value, decode, encode};
 use crate::ws;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// Limite para escrituras en un socket TCP colgado a medias.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Options {
     /// Carpeta `out-workbench`.
@@ -28,14 +36,63 @@ pub struct Options {
     pub channels: Box<dyn FnOnce(&str) -> HashMap<String, Arc<dyn Channel>> + Send>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Timings {
+    pub(crate) keepalive: Duration,
+    pub(crate) grace_time: Duration,
+    pub(crate) short_grace_time: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Self {
+            keepalive: KEEP_ALIVE_INTERVAL,
+            grace_time: RECONNECTION_GRACE_TIME,
+            short_grace_time: RECONNECTION_SHORT_GRACE_TIME,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    management: HashMap<String, Arc<ManagementSession>>,
+    #[cfg(windows)]
+    exthosts: HashMap<String, Arc<crate::exthost_relay::ExtHostSession>>,
+    all_tokens: HashSet<String>,
+}
+
 struct Shared {
     workbench_dir: PathBuf,
     exthost_entry: PathBuf,
     data_dir: PathBuf,
     token: String,
+    secret_key: SecretKey,
     port: u16,
     enable_workspace_trust: bool,
     channels: HashMap<String, Arc<dyn Channel>>,
+    lanes: Lanes,
+    timings: Timings,
+    sessions: Mutex<Sessions>,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        *self.stop.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.stop.1.notify_all();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let management: Vec<_> = sessions.management.drain().map(|(_, s)| s).collect();
+        #[cfg(windows)]
+        let exthosts: Vec<_> = sessions.exthosts.drain().map(|(_, s)| s).collect();
+        drop(sessions);
+        for session in management {
+            session.dispose(false);
+        }
+        #[cfg(windows)]
+        for session in exthosts {
+            session.dispose();
+        }
+    }
 }
 
 pub struct Server {
@@ -45,19 +102,31 @@ pub struct Server {
 
 impl Server {
     pub fn bind(options: Options) -> io::Result<Self> {
+        Self::bind_with_timings(options, Timings::default())
+    }
+
+    pub(crate) fn bind_with_timings(options: Options, timings: Timings) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))?;
         let port = listener.local_addr()?.port();
+        let secret_key = SecretKey::load_or_create(&options.data_dir)?;
         let channels = (options.channels)(&format!("127.0.0.1:{port}"));
-        let shared = Shared {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let shared = Arc::new(Shared {
             workbench_dir: options.workbench_dir,
             exthost_entry: options.exthost_entry,
             data_dir: options.data_dir,
             token: options.token,
+            secret_key,
             port,
             enable_workspace_trust: options.enable_workspace_trust,
             channels,
-        };
-        Ok(Self { listener, shared: Arc::new(shared) })
+            lanes: Lanes::default(),
+            timings,
+            sessions: Mutex::new(Sessions::default()),
+            stop: Arc::clone(&stop),
+        });
+        spawn_timer_thread(Arc::downgrade(&shared), stop, timings);
+        Ok(Self { listener, shared })
     }
 
     /// Direccion inicial; `folder` es una ruta de URI (`/c:/proyecto`).
@@ -73,7 +142,13 @@ impl Server {
             let shared = self.shared.clone();
             std::thread::spawn(move || {
                 if let Err(error) = shared.serve(stream) {
-                    if !matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) {
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::BrokenPipe
+                    ) {
                         eprintln!("[workbench] conexion: {error}");
                     }
                 }
@@ -81,6 +156,39 @@ impl Server {
         }
         Ok(())
     }
+}
+
+fn spawn_timer_thread(
+    shared: Weak<Shared>,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    timings: Timings,
+) {
+    let min_step = timings
+        .keepalive
+        .min(timings.grace_time)
+        .min(timings.short_grace_time)
+        / 2;
+    let tick = min_step.clamp(Duration::from_millis(10), Duration::from_secs(1));
+    let _ = std::thread::Builder::new()
+        .name("workbench-timer".into())
+        .spawn(move || {
+            let (lock, cvar) = &*stop;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if *stopped {
+                    break;
+                }
+                let (guard, _) = cvar.wait_timeout(stopped, tick).unwrap_or_else(|e| e.into_inner());
+                stopped = guard;
+                if *stopped {
+                    break;
+                }
+                let Some(shared) = shared.upgrade() else { break };
+                drop(stopped);
+                shared.tick();
+                stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            }
+        });
 }
 
 fn encode_component(text: &str) -> String {
@@ -101,6 +209,21 @@ fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+pub(crate) fn short_token(token: &str) -> &str {
+    let end = token.len().min(8);
+    let mut boundary = end;
+    while boundary > 0 && !token.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    &token[..boundary]
+}
+
+fn random_reconnection_token() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Shared {
     fn authority(&self) -> String {
         format!("127.0.0.1:{}", self.port)
@@ -115,6 +238,88 @@ impl Shared {
             .param("tkn")
             .or_else(|| request.cookie(&self.cookie_name()))
             .is_some_and(|token| same_secret(token, &self.token))
+    }
+
+    fn tick(&self) {
+        let now = Instant::now();
+        let (management, expired_mgmt) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let all: Vec<_> = sessions.management.values().cloned().collect();
+            let expired: Vec<String> = sessions
+                .management
+                .iter()
+                .filter(|(_, s)| s.is_grace_expired(now))
+                .map(|(k, _)| k.clone())
+                .collect();
+            (all, expired)
+        };
+        for session in management {
+            session.ipc.link.send_keepalive_if_due(self.timings.keepalive);
+        }
+        for token in expired_mgmt {
+            eprintln!(
+                "[workbench] management ({}): plazo de reconexion vencido, liberando sesion",
+                short_token(&token)
+            );
+            self.dispose_management(&token, true);
+        }
+        #[cfg(windows)]
+        {
+            let expired_ext: Vec<String> = {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                sessions
+                    .exthosts
+                    .iter()
+                    .filter(|(_, s)| s.is_grace_expired(now))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            };
+            for token in expired_ext {
+                eprintln!(
+                    "[workbench] exthost ({}): plazo de reconexion vencido, terminando host",
+                    short_token(&token)
+                );
+                self.dispose_exthost(&token);
+            }
+        }
+    }
+
+    fn shorten_grace_times(&self) {
+        let now = Instant::now();
+        let short_grace = self.timings.short_grace_time;
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        for session in sessions.management.values() {
+            session.shorten_grace(now, short_grace);
+        }
+        #[cfg(windows)]
+        for session in sessions.exthosts.values() {
+            session.shorten_grace(now, short_grace);
+        }
+    }
+
+    fn dispose_management(&self, token: &str, send_disconnect: bool) {
+        let removed = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .management
+            .remove(token);
+        if let Some(session) = removed {
+            session.dispose(send_disconnect);
+        }
+    }
+
+    #[cfg(windows)]
+    fn dispose_exthost(&self, token: &str) {
+        let removed = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exthosts
+            .remove(token);
+        if let Some(session) = removed {
+            session.dispose();
+        }
     }
 
     fn serve(self: Arc<Self>, stream: TcpStream) -> io::Result<()> {
@@ -140,31 +345,54 @@ impl Shared {
                     ws::accept_key(key)
                 );
                 writer.write_all(answer.as_bytes())?;
-                return self.connection(reader, writer, request.param("reconnection") == Some("true"));
+                let reconnection = request.param("reconnection") == Some("true");
+                let reconnection_token = request
+                    .param("reconnectionToken")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(random_reconnection_token);
+                return self.handle_ws(reader, writer, reconnection, reconnection_token);
             }
-            self.page(&request, main_host, &mut writer)?;
+            if !self.page(&request, main_host, &mut writer)? {
+                break;
+            }
         }
         Ok(())
     }
 
-    fn page(&self, request: &Request, main_host: bool, out: &mut TcpStream) -> io::Result<()> {
+    /// Devuelve `false` cuando conviene cerrar la conexion TCP tras responder.
+    fn page(&self, request: &Request, main_host: bool, out: &mut TcpStream) -> io::Result<bool> {
+        if request.method == "POST" {
+            return self.post(request, main_host, out);
+        }
         if request.method != "GET" {
-            return http::respond(out, "405 Method Not Allowed", &[], b"");
+            http::respond(out, "405 Method Not Allowed", &[], b"")?;
+            return Ok(true);
         }
         if let Some(rest) = request.path.strip_prefix("/static/") {
-            return match http::safe_join(&self.workbench_dir, rest) {
-                Some(path) => http::respond_file(out, &path, &[("Cache-Control", "no-cache"), ("Access-Control-Allow-Origin", "*")]),
+            match http::safe_join(&self.workbench_dir, rest) {
+                Some(path) => http::respond_file(out, &request, &path, &[("Cache-Control", "no-cache"), ("Access-Control-Allow-Origin", "*")]),
                 None => http::respond(out, "400 Bad Request", &[], b""),
-            };
+            }?;
+            return Ok(true);
         }
         if !main_host || !self.authorized(request) {
-            return http::respond(out, "403 Forbidden", &[], b"Falta el token de Obsidium");
+            http::respond(out, "403 Forbidden", &[], b"Falta el token de Obsidium")?;
+            return Ok(true);
         }
         match request.path.as_str() {
             "/" => {
                 let cookie = format!("{}={}; HttpOnly; SameSite=Strict; Path=/", self.cookie_name(), self.token);
-                let headers = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"), ("Set-Cookie", &cookie), ("X-Frame-Options", "SAMEORIGIN")];
-                http::respond(out, "200 OK", &headers, self.html().as_bytes())
+                // `workbench.ts` lee esta cookie desde JS para saber donde pedir la clave.
+                let secret_path = format!("{SECRET_KEY_PATH_COOKIE}={SECRET_KEY_PATH}; SameSite=Strict; Path=/");
+                let headers = [
+                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Cache-Control", "no-store"),
+                    ("Set-Cookie", cookie.as_str()),
+                    ("Set-Cookie", secret_path.as_str()),
+                    ("X-Frame-Options", "SAMEORIGIN"),
+                ];
+                http::respond(out, "200 OK", &headers, self.html().as_bytes())?;
             }
             // Prefijo `calidad-commit` del producto, ver `getServerRootPath`.
             "/vscode-remote-resource" | "/oss-dev/vscode-remote-resource" => {
@@ -172,12 +400,47 @@ impl Shared {
                 let native = if cfg!(windows) { path.trim_start_matches('/') } else { path };
                 let path = PathBuf::from(native);
                 if !path.is_absolute() {
-                    return http::respond(out, "400 Bad Request", &[], b"");
+                    http::respond(out, "400 Bad Request", &[], b"")?;
+                    return Ok(true);
                 }
-                http::respond_file(out, &path, &[("Cache-Control", "no-cache")])
+                http::respond_file(out, &request, &path, &[("Cache-Control", "no-cache")])?;
             }
-            _ => http::respond(out, "404 Not Found", &[], b""),
+            SECRET_KEY_PATH => {
+                http::respond(out, "405 Method Not Allowed", &[], b"")?;
+            }
+            _ => {
+                http::respond(out, "404 Not Found", &[], b"")?;
+            }
         }
+        Ok(true)
+    }
+
+    fn post(&self, request: &Request, main_host: bool, out: &mut TcpStream) -> io::Result<bool> {
+        let has_body = request.header("transfer-encoding").is_some()
+            || request.header("content-length").is_some_and(|v| v.trim() != "0");
+        if has_body {
+            http::respond(out, "400 Bad Request", &[("Connection", "close")], b"")?;
+            return Ok(false);
+        }
+        if request.path != SECRET_KEY_PATH {
+            http::respond(out, "405 Method Not Allowed", &[], b"")?;
+            return Ok(true);
+        }
+        let expected_origin = format!("http://{}", self.authority());
+        let origin_ok = request.header("origin") == Some(expected_origin.as_str());
+        let fetch_site_bad = request
+            .header("sec-fetch-site")
+            .is_some_and(|s| s == "cross-site" || s == "same-site");
+        if !main_host || !origin_ok || fetch_site_bad || !self.authorized(request) {
+            http::respond(out, "403 Forbidden", &[("Connection", "close")], b"Origen o token no permitido")?;
+            return Ok(false);
+        }
+        let headers = [
+            ("Content-Type", "application/octet-stream"),
+            ("Cache-Control", "no-store"),
+        ];
+        http::respond(out, "200 OK", &headers, self.secret_key.as_bytes())?;
+        Ok(true)
     }
 
     fn html(&self) -> String {
@@ -218,75 +481,310 @@ impl Shared {
         )
     }
 
-    /// Saludo de `remoteAgentConnection.ts`: auth -> sign -> connectionType -> ok.
-    fn connection(self: Arc<Self>, mut reader: BufReader<TcpStream>, stream: TcpStream, reconnection: bool) -> io::Result<()> {
-        let link = Arc::new(Link::new(stream));
-        let result = self.management(&mut reader, &link, reconnection);
-        link.close();
-        result
+    /// Saludo de `remoteAgentConnection.ts`: auth -> sign -> connectionType -> ok / relay.
+    fn handle_ws(
+        self: Arc<Self>,
+        mut reader: BufReader<TcpStream>,
+        stream: TcpStream,
+        reconnection: bool,
+        reconnection_token: String,
+    ) -> io::Result<()> {
+        let writer = Arc::new(WsWriter::new(stream));
+        let mut handshake = Protocol::new();
+        let Some((desired_type, initial_chunk)) =
+            self.run_handshake(&mut reader, &writer, &mut handshake, &reconnection_token)?
+        else {
+            writer.close();
+            return Ok(());
+        };
+
+        // Llego una conexion valida: acorta el plazo de sesiones desconectadas antiguas.
+        self.shorten_grace_times();
+
+        match desired_type {
+            Some(1) => self.handle_management(&mut reader, writer, &mut handshake, reconnection, reconnection_token, initial_chunk),
+            #[cfg(windows)]
+            Some(2) => self.handle_exthost(&mut reader, writer, &mut handshake, reconnection, reconnection_token, initial_chunk),
+            _ => {
+                reject_ws(&writer, &mut handshake, &reconnection_token, "Tipo de conexion no disponible todavia");
+                Ok(())
+            }
+        }
     }
 
-    fn management(&self, reader: &mut BufReader<TcpStream>, link: &Arc<Link>, reconnection: bool) -> io::Result<()> {
-        enum State {
-            Auth,
-            Type,
-            Context,
-            Ready,
-        }
-        let reject = |reason: &str| {
-            link.control(&json!({ "type": "error", "reason": reason }));
-            Err(io::Error::other(reason.to_owned()))
-        };
-        let mut state = State::Auth;
-        let ipc = Arc::new(Ipc { link: link.clone(), active: Mutex::default() });
+    fn run_handshake(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        writer: &Arc<WsWriter>,
+        handshake: &mut Protocol,
+        token: &str,
+    ) -> io::Result<Option<(Option<i64>, Vec<u8>)>> {
+        let mut waiting_type = false;
+        let short = short_token(token);
         loop {
-            let data = match ws::read(reader)? {
-                ws::Message::Data(data) => data,
-                ws::Message::Ping(data) => {
-                    link.raw(ws::frame(10, &data));
+            let data = match ws::read(reader) {
+                Ok(ws::Message::Data(data)) => data,
+                Ok(ws::Message::Ping(data)) => {
+                    let _ = writer.send_raw(ws::frame(10, &data));
                     continue;
                 }
-                ws::Message::Close => return Ok(()),
+                Ok(ws::Message::Close) => {
+                    eprintln!("[workbench] handshake ({short}): cliente cerro WebSocket");
+                    let _ = writer.send_raw(ws::frame(8, &[]));
+                    return Ok(None);
+                }
+                Err(error) => {
+                    eprintln!("[workbench] handshake ({short}): error leyendo WebSocket: {error}");
+                    return Err(error);
+                }
             };
-            let messages = link.receive(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            let messages = match handshake.accept(&data) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    eprintln!("[workbench] handshake ({short}): error de protocolo: {error}");
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, error.to_string()));
+                }
+            };
             for message in messages {
-                match (&state, message) {
-                    (_, Incoming::Disconnect) => return Ok(()),
-                    (State::Auth, Incoming::Control(raw)) => {
-                        let message: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
-                        if message["type"] != "auth" || !message["auth"].as_str().is_some_and(|t| same_secret(t, &self.token)) {
-                            return reject("Unauthorized client refused");
-                        }
-                        link.control(&json!({ "type": "sign", "data": "obsidium", "signedData": "obsidium" }));
-                        state = State::Type;
+                match (waiting_type, message) {
+                    (_, Incoming::Disconnect) => {
+                        eprintln!("[workbench] handshake ({short}): Disconnect recibido");
+                        return Ok(None);
                     }
-                    (State::Type, Incoming::Control(raw)) => {
-                        let message: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
-                        if message["type"] != "connectionType" {
-                            return reject("Invalid second message");
+                    (false, Incoming::Control(raw)) => {
+                        let msg: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+                        if msg["type"] != "auth" || !msg["auth"].as_str().is_some_and(|t| same_secret(t, &self.token)) {
+                            reject_ws(writer, handshake, token, "Unauthorized client refused");
+                            return Ok(None);
                         }
-                        if reconnection {
-                            return reject("Unknown reconnection token (never seen)");
-                        }
-                        #[cfg(windows)]
-                        if message["desiredConnectionType"] == 2 {
-                            return crate::exthost_relay::run(&self.exthost_entry, &self.data_dir, reader, link);
-                        }
-                        if message["desiredConnectionType"] != 1 {
-                            return reject("Tipo de conexion no disponible todavia");
-                        }
-                        link.control(&json!({ "type": "ok" }));
-                        state = State::Context;
+                        let sign = json!({ "type": "sign", "data": "obsidium", "signedData": "obsidium" });
+                        let _ = writer.send_binary(&handshake.send_control(sign.to_string().as_bytes()));
+                        waiting_type = true;
                     }
-                    (State::Context, Incoming::Regular(_)) => {
-                        link.message(&Value::Array(vec![Value::Int(200)]), &Value::Undefined);
-                        state = State::Ready;
+                    (true, Incoming::Control(raw)) => {
+                        let msg: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+                        if msg["type"] != "connectionType" {
+                            reject_ws(writer, handshake, token, "Invalid second message");
+                            return Ok(None);
+                        }
+                        let desired = msg["desiredConnectionType"].as_i64();
+                        return Ok(Some((desired, handshake.take_buffer())));
                     }
-                    (State::Ready, Incoming::Regular(raw)) => self.request(&ipc, &raw),
                     _ => {}
                 }
             }
         }
+    }
+
+    fn handle_management(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        writer: Arc<WsWriter>,
+        handshake: &mut Protocol,
+        reconnection: bool,
+        reconnection_token: String,
+        initial_chunk: Vec<u8>,
+    ) -> io::Result<()> {
+        let short = short_token(&reconnection_token);
+        let (session, generation, mut awaiting_context, initial_messages) = if reconnection {
+            let (existing, seen_before) = {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    sessions.management.get(&reconnection_token).cloned(),
+                    sessions.all_tokens.contains(&reconnection_token),
+                )
+            };
+            let Some(session) = existing else {
+                let reason = if seen_before {
+                    "Unknown reconnection token (seen before)"
+                } else {
+                    "Unknown reconnection token (never seen)"
+                };
+                reject_ws(&writer, handshake, &reconnection_token, reason);
+                return Ok(());
+            };
+            let _ = writer.send_binary(&handshake.send_control(br#"{"type":"ok"}"#));
+            let Some((generation, initial_messages)) = session.accept_reconnection(writer.clone(), &initial_chunk) else {
+                reject_ws(&writer, handshake, &reconnection_token, "Unknown reconnection token (seen before)");
+                return Ok(());
+            };
+            eprintln!("[workbench] management ({short}): cliente reconectado");
+            (session, generation, false, initial_messages)
+        } else {
+            let session = {
+                let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.management.contains_key(&reconnection_token) {
+                    drop(sessions);
+                    reject_ws(&writer, handshake, &reconnection_token, "Duplicate reconnection token");
+                    return Ok(());
+                }
+                let _ = writer.send_binary(&handshake.send_control(br#"{"type":"ok"}"#));
+                let session = Arc::new(ManagementSession::new(reconnection_token.clone(), writer.clone()));
+                sessions.management.insert(reconnection_token.clone(), session.clone());
+                sessions.all_tokens.insert(reconnection_token.clone());
+                session
+            };
+            let initial_messages = if initial_chunk.is_empty() {
+                Vec::new()
+            } else {
+                match session.ipc.link.receive(&initial_chunk) {
+                    Ok(msgs) => msgs,
+                    Err(error) => {
+                        eprintln!("[workbench] management ({short}): error en datos iniciales: {error}");
+                        session.on_socket_dropped(&writer, 1, self.timings.grace_time);
+                        return Ok(());
+                    }
+                }
+            };
+            (session, 1, true, initial_messages)
+        };
+
+        if self.dispatch_management(&session, &mut awaiting_context, initial_messages) {
+            return Ok(());
+        }
+
+        loop {
+            let data = match ws::read(reader) {
+                Ok(ws::Message::Data(data)) => data,
+                Ok(ws::Message::Ping(data)) => {
+                    let _ = writer.send_raw(ws::frame(10, &data));
+                    continue;
+                }
+                Ok(ws::Message::Close) => {
+                    eprintln!("[workbench] management ({short}): cliente cerro WebSocket");
+                    let _ = writer.send_raw(ws::frame(8, &[]));
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("[workbench] management ({short}): error leyendo WebSocket: {error}");
+                    break;
+                }
+            };
+            let messages = match session.ipc.link.receive(&data) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    eprintln!("[workbench] management ({short}): error de protocolo: {error}");
+                    break;
+                }
+            };
+            if self.dispatch_management(&session, &mut awaiting_context, messages) {
+                return Ok(());
+            }
+        }
+
+        session.on_socket_dropped(&writer, generation, self.timings.grace_time);
+        Ok(())
+    }
+
+    /// Procesa mensajes de management; devuelve `true` si llego `Disconnect`.
+    fn dispatch_management(
+        &self,
+        session: &Arc<ManagementSession>,
+        awaiting_context: &mut bool,
+        messages: Vec<Incoming>,
+    ) -> bool {
+        for message in messages {
+            match message {
+                Incoming::Disconnect => {
+                    eprintln!("[workbench] management ({}): Disconnect recibido", short_token(&session.token));
+                    self.dispose_management(&session.token, false);
+                    return true;
+                }
+                Incoming::Regular(raw) => {
+                    if *awaiting_context {
+                        *awaiting_context = false;
+                        session.ipc.link.message(&Value::Array(vec![Value::Int(200)]), &Value::Undefined);
+                    } else {
+                        self.request(&session.ipc, &raw);
+                    }
+                }
+                Incoming::Control(_) => {}
+            }
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    fn handle_exthost(
+        self: Arc<Self>,
+        reader: &mut BufReader<TcpStream>,
+        writer: Arc<WsWriter>,
+        handshake: &mut Protocol,
+        reconnection: bool,
+        reconnection_token: String,
+        initial_chunk: Vec<u8>,
+    ) -> io::Result<()> {
+        let (session, generation) = if reconnection {
+            let (existing, seen_before) = {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    sessions.exthosts.get(&reconnection_token).cloned(),
+                    sessions.all_tokens.contains(&reconnection_token),
+                )
+            };
+            let Some(session) = existing else {
+                let reason = if seen_before {
+                    "Unknown reconnection token (seen before)"
+                } else {
+                    "Unknown reconnection token (never seen)"
+                };
+                reject_ws(&writer, handshake, &reconnection_token, reason);
+                return Ok(());
+            };
+            // Igual que VS Code: pausa al cliente, confirma handshake y reanuda contra el host vivo.
+            let _ = writer.send_binary(&PAUSE_FRAME);
+            let _ = writer.send_binary(&handshake.send_control(b"{}"));
+            let Some(generation) = session.accept_reconnection(writer.clone()) else {
+                reject_ws(&writer, handshake, &reconnection_token, "Unknown reconnection token (seen before)");
+                return Ok(());
+            };
+            (session, generation)
+        } else {
+            {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.exthosts.contains_key(&reconnection_token) {
+                    drop(sessions);
+                    reject_ws(&writer, handshake, &reconnection_token, "Duplicate reconnection token");
+                    return Ok(());
+                }
+            }
+            let weak_shared = Arc::downgrade(&self);
+            let exit_token = reconnection_token.clone();
+            let on_exit = Box::new(move || {
+                if let Some(shared) = weak_shared.upgrade() {
+                    shared
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .exthosts
+                        .remove(&exit_token);
+                }
+            });
+            let session = match crate::exthost_relay::ExtHostSession::start(
+                &self.exthost_entry,
+                &self.data_dir,
+                reconnection_token.clone(),
+                writer.clone(),
+                on_exit,
+            ) {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("[workbench] exthost ({}): fallo al iniciar: {error}", short_token(&reconnection_token));
+                    writer.close();
+                    return Err(error);
+                }
+            };
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions.exthosts.insert(reconnection_token.clone(), session.clone());
+            sessions.all_tokens.insert(reconnection_token.clone());
+            (session, 1)
+        };
+
+        let disconnected = session.serve_client(reader, &writer, &initial_chunk, generation, self.timings.grace_time)?;
+        if disconnected {
+            self.dispose_exthost(&reconnection_token);
+        }
+        Ok(())
     }
 
     fn request(&self, ipc: &Arc<Ipc>, raw: &[u8]) {
@@ -304,7 +802,8 @@ impl Shared {
                     return ipc.fail(id, &IpcError::new("Unknown channel", format!("Canal desconocido: {channel}")));
                 };
                 let ipc = ipc.clone();
-                std::thread::spawn(move || match target.call(&command, arg) {
+                let lane = target.lane(&command, &arg).map(|key| (channel.clone(), key));
+                let job = move || match target.call(&command, arg) {
                     Ok(value) => {
                         ipc.reply(201, id, &value);
                     }
@@ -315,7 +814,13 @@ impl Shared {
                         }
                         ipc.fail(id, &error)
                     }
-                });
+                };
+                match lane {
+                    Some(key) => self.lanes.run(key, Box::new(job)),
+                    None => {
+                        std::thread::spawn(job);
+                    }
+                }
             }
             102 => {
                 let Ok(arg) = decode(&mut input) else { return };
@@ -342,6 +847,113 @@ impl Shared {
     }
 }
 
+fn reject_ws(writer: &WsWriter, handshake: &mut Protocol, token: &str, reason: &str) {
+    eprintln!("[workbench] conexion rechazada ({}): {reason}", short_token(token));
+    let err = json!({ "type": "error", "reason": reason });
+    let _ = writer.send_binary(&handshake.send_control(err.to_string().as_bytes()));
+    writer.close();
+}
+
+struct ManagementState {
+    generation: u64,
+    disconnected_until: Option<(Instant, bool)>,
+    disposed: bool,
+}
+
+struct ManagementSession {
+    token: String,
+    ipc: Arc<Ipc>,
+    state: Mutex<ManagementState>,
+}
+
+impl ManagementSession {
+    fn new(token: String, writer: Arc<WsWriter>) -> Self {
+        let link = Arc::new(Link::new(writer));
+        let ipc = Arc::new(Ipc { link, active: Mutex::default() });
+        Self {
+            token,
+            ipc,
+            state: Mutex::new(ManagementState { generation: 1, disconnected_until: None, disposed: false }),
+        }
+    }
+
+    fn accept_reconnection(&self, new_writer: Arc<WsWriter>, initial_chunk: &[u8]) -> Option<(u64, Vec<Incoming>)> {
+        let generation = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.disposed {
+                return None;
+            }
+            state.generation += 1;
+            state.disconnected_until = None;
+            state.generation
+        };
+        let messages = self.ipc.link.reconnect(new_writer, initial_chunk).ok()?;
+        Some((generation, messages))
+    }
+
+    fn on_socket_dropped(&self, writer: &Arc<WsWriter>, generation: u64, grace: Duration) {
+        self.ipc.link.detach_writer(writer);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.disposed || state.generation != generation {
+            return;
+        }
+        state.disconnected_until = Some((Instant::now() + grace, false));
+        eprintln!(
+            "[workbench] management ({}): socket caido, esperando reconexion {}s",
+            short_token(&self.token),
+            grace.as_secs()
+        );
+    }
+
+    fn shorten_grace(&self, now: Instant, short_grace: Duration) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((deadline, shortened)) = state.disconnected_until.as_mut() {
+            if !*shortened {
+                *shortened = true;
+                let shorter = now + short_grace;
+                if shorter < *deadline {
+                    *deadline = shorter;
+                    eprintln!(
+                        "[workbench] management ({}): nueva conexion activa, gracia acortada a {}s",
+                        short_token(&self.token),
+                        short_grace.as_secs()
+                    );
+                }
+            }
+        }
+    }
+
+    fn is_grace_expired(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .disconnected_until
+            .is_some_and(|(deadline, _)| now >= deadline)
+    }
+
+    fn dispose(&self, send_disconnect: bool) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.disposed {
+                return;
+            }
+            state.disposed = true;
+            state.disconnected_until = None;
+        }
+        self.ipc.link.dispose(send_disconnect);
+        // Fuera del candado: liberar watchers y listeners del canal.
+        let subscriptions: Vec<Subscription> = self
+            .ipc
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, sub)| sub)
+            .collect();
+        drop(subscriptions);
+    }
+}
+
 struct Ipc {
     link: Arc<Link>,
     active: Mutex<HashMap<i64, Subscription>>,
@@ -357,47 +969,107 @@ impl Ipc {
     }
 }
 
-/// Escribe en orden desde un unico hilo, asi leer nunca espera a que el cliente lea.
-pub(crate) struct Link {
-    protocol: Mutex<Protocol>,
-    out: Mutex<Option<Sender<Vec<u8>>>>,
+/// Escribe en orden en un socket TCP desde un hilo propio, con plazo para no colgarse.
+pub(crate) struct WsWriter {
+    tx: Mutex<Option<Sender<Vec<u8>>>>,
+    stream: Mutex<Option<TcpStream>>,
 }
 
-impl Link {
-    fn new(mut stream: TcpStream) -> Self {
-        let (out, queue) = channel::<Vec<u8>>();
+impl WsWriter {
+    pub(crate) fn new(mut stream: TcpStream) -> Self {
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let handle = stream.try_clone().ok();
+        let (tx, queue) = channel::<Vec<u8>>();
         std::thread::spawn(move || {
             for bytes in queue {
-                if stream.write_all(&bytes).is_err() {
+                if let Err(error) = stream.write_all(&bytes) {
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::BrokenPipe
+                    ) {
+                        eprintln!("[workbench] cierre por error de escritura: {error}");
+                    }
                     break;
                 }
             }
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            let _ = stream.shutdown(Shutdown::Both);
         });
-        Self { protocol: Mutex::new(Protocol::new()), out: Mutex::new(Some(out)) }
+        Self { tx: Mutex::new(Some(tx)), stream: Mutex::new(handle) }
     }
 
-    pub(crate) fn raw(&self, bytes: Vec<u8>) -> bool {
-        self.out.lock().unwrap().as_ref().is_some_and(|out| out.send(bytes).is_ok())
+    pub(crate) fn send_raw(&self, bytes: Vec<u8>) -> bool {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|out| out.send(bytes).is_ok())
     }
 
+    pub(crate) fn send_binary(&self, payload: &[u8]) -> bool {
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(out) = guard.as_ref() else { return false };
+        for frame in ws::binary_frames(payload) {
+            if out.send(frame).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Cierre ordenado: deja salir lo ya encolado antes de cerrar el socket.
     pub(crate) fn close(&self) {
-        self.out.lock().unwrap().take();
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn receive(&self, data: &[u8]) -> Result<Vec<Incoming>, crate::value::DecodeError> {
-        let mut protocol = self.protocol.lock().unwrap();
-        let messages = protocol.push(data)?;
-        if let Some(ack) = protocol.take_ack() {
-            self.raw(ws::frame(2, &ack));
+    /// Cierre inmediato: despierta al lector/escritor del socket viejo al reconectar.
+    pub(crate) fn abort(&self) {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(stream) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct LinkInner {
+    protocol: Protocol,
+    writer: Option<Arc<WsWriter>>,
+    disposed: bool,
+    last_keepalive: Instant,
+}
+
+/// Protege `Protocol` y el `WsWriter` activo con un unico candado para preservar el orden de ids.
+pub(crate) struct Link {
+    inner: Mutex<LinkInner>,
+}
+
+impl Link {
+    fn new(writer: Arc<WsWriter>) -> Self {
+        Self {
+            inner: Mutex::new(LinkInner {
+                protocol: Protocol::new(),
+                writer: Some(writer),
+                disposed: false,
+                last_keepalive: Instant::now(),
+            }),
+        }
+    }
+
+    fn receive(&self, data: &[u8]) -> Result<Vec<Incoming>, DecodeError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let messages = inner.protocol.accept(data)?;
+        let replay_req = inner.protocol.take_replay_request();
+        let replay = inner.protocol.take_replay();
+        let ack = inner.protocol.take_ack();
+        if let Some(writer) = &inner.writer {
+            if let Some(frame) = replay_req {
+                let _ = writer.send_binary(&frame);
+            }
+            if let Some(frame) = replay {
+                let _ = writer.send_binary(&frame);
+            }
+            if let Some(frame) = ack {
+                let _ = writer.send_binary(&frame);
+            }
         }
         Ok(messages)
-    }
-
-    pub(crate) fn control(&self, message: &serde_json::Value) {
-        let mut protocol = self.protocol.lock().unwrap();
-        let bytes = protocol.send_control(message.to_string().as_bytes());
-        self.raw(ws::frame(2, &bytes));
     }
 
     fn message(&self, header: &Value, body: &Value) -> bool {
@@ -405,11 +1077,77 @@ impl Link {
         encode(header, &mut bytes);
         encode(body, &mut bytes);
         // Con el candado tomado: el orden de los ids debe ser el de envio.
-        let mut protocol = self.protocol.lock().unwrap();
-        let frame = protocol.send_regular(&bytes);
-        self.raw(ws::frame(2, &frame))
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.disposed {
+            return false;
+        }
+        let frame = inner.protocol.send_regular(&bytes);
+        if !inner.protocol.is_reconnecting() && !inner.protocol.is_paused() {
+            if let Some(writer) = &inner.writer {
+                let _ = writer.send_binary(&frame);
+            }
+        }
+        // Mientras la sesion siga viva, el mensaje queda guardado para reenviarse al reconectar.
+        true
+    }
+
+    fn send_keepalive_if_due(&self, interval: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.disposed || inner.protocol.is_reconnecting() || inner.last_keepalive.elapsed() < interval {
+            return;
+        }
+        let Some(writer) = inner.writer.clone() else { return };
+        inner.last_keepalive = Instant::now();
+        let frame = inner.protocol.keep_alive();
+        let _ = writer.send_binary(&frame);
+    }
+
+    fn detach_writer(&self, expected: &Arc<WsWriter>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.writer.as_ref().is_some_and(|w| Arc::ptr_eq(w, expected)) {
+            if let Some(old) = inner.writer.take() {
+                old.close();
+            }
+        }
+    }
+
+    fn reconnect(&self, new_writer: Arc<WsWriter>, initial_chunk: &[u8]) -> Result<Vec<Incoming>, DecodeError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.disposed {
+            return Err(DecodeError("session disposed"));
+        }
+        if let Some(old) = inner.writer.replace(new_writer.clone()) {
+            old.abort();
+        }
+        let messages = inner.protocol.begin_accept_reconnection(initial_chunk)?;
+        let flush = inner.protocol.end_accept_reconnection();
+        let replay_req = inner.protocol.take_replay_request();
+        inner.last_keepalive = Instant::now();
+        let _ = new_writer.send_binary(&flush);
+        if let Some(frame) = replay_req {
+            let _ = new_writer.send_binary(&frame);
+        }
+        Ok(messages)
+    }
+
+    fn dispose(&self, send_disconnect: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.disposed {
+            return;
+        }
+        inner.disposed = true;
+        if let Some(writer) = inner.writer.take() {
+            if send_disconnect {
+                let _ = writer.send_binary(&inner.protocol.send_disconnect());
+            }
+            writer.close();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod net_tests;
 
 #[cfg(test)]
 mod tests {

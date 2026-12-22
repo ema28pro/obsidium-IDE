@@ -9,6 +9,7 @@ pub mod extensions_channel;
 pub mod fs_channel;
 pub mod http;
 pub mod protocol;
+pub mod secret_key;
 pub mod server;
 pub mod terminal_channel;
 pub mod value;
@@ -163,6 +164,18 @@ mod tests {
         assert!(exthost_relay::needs_file_root_preload(&entry));
         #[cfg(windows)]
         assert!(!exthost_relay::needs_file_root_preload(&exthost_dir.join("out/bootstrap-exthost.js")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn el_host_arranca_en_la_carpeta_de_datos_y_no_en_la_del_proceso() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("nueva").join("datos");
+        let cwd = exthost_relay::host_cwd(&data).unwrap();
+        assert!(cwd.is_absolute());
+        assert!(cwd.is_dir());
+        assert_eq!(cwd.canonicalize().unwrap(), data.canonicalize().unwrap());
+        assert_ne!(cwd.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
     }
 
     #[test]

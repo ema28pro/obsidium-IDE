@@ -3,11 +3,24 @@
 
 use crate::value::DecodeError;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Tamano fijo de cabecera: type(1) + id(4) + ack(4) + length(4).
 pub const HEADER_LEN: usize = 13;
 /// Tamano maximo del cuerpo de un frame: 256 MiB.
 pub const MAX_FRAME_LEN: usize = 256 * 1024 * 1024;
+/// Intervalo de KeepAlive de `ProtocolConstants.KeepAliveSendTime`.
+pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(5);
+/// Gracia de reconexion por defecto (`ProtocolConstants.ReconnectionGraceTime`: 3 h).
+pub const RECONNECTION_GRACE_TIME: Duration = Duration::from_secs(3 * 60 * 60);
+/// Gracia acortada cuando llega otra conexion (`ProtocolConstants.ReconnectionShortGraceTime`: 5 min).
+pub const RECONNECTION_SHORT_GRACE_TIME: Duration = Duration::from_secs(5 * 60);
+/// Espera minima entre dos ReplayRequest seguidos (`ipc.net.ts`).
+const REPLAY_REQUEST_COOLDOWN: Duration = Duration::from_secs(10);
+
+pub const PAUSE_FRAME: [u8; HEADER_LEN] = [FrameKind::Pause as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const RESUME_FRAME: [u8; HEADER_LEN] = [FrameKind::Resume as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const REPLAY_REQUEST_FRAME: [u8; HEADER_LEN] = [FrameKind::ReplayRequest as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// `ProtocolMessageType` de `ipc.net.ts`, con los mismos valores numericos.
 #[repr(u8)]
@@ -65,6 +78,11 @@ pub struct Protocol {
     incoming_msg_id: u32,
     incoming_ack_id: u32,
     pending: VecDeque<Pending>,
+    reconnecting: bool,
+    paused: bool,
+    replay_requested: bool,
+    need_replay_request: bool,
+    last_replay_request: Option<Instant>,
 }
 
 impl Default for Protocol {
@@ -97,17 +115,31 @@ impl Protocol {
             incoming_msg_id: 0,
             incoming_ack_id: 0,
             pending: VecDeque::new(),
+            reconnecting: false,
+            paused: false,
+            replay_requested: false,
+            need_replay_request: false,
+            last_replay_request: None,
         }
     }
 
-    /// Procesa un trozo arbitrario del socket y devuelve los mensajes completos.
+    /// Procesa un trozo del socket; devuelve error ante saltos de id (uso estricto).
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Incoming>, DecodeError> {
+        self.push_inner(chunk, true)
+    }
+
+    /// Procesa un trozo segun `PersistentProtocol`: ante un salto pide replay en vez de cerrar.
+    pub fn accept(&mut self, chunk: &[u8]) -> Result<Vec<Incoming>, DecodeError> {
+        self.push_inner(chunk, false)
+    }
+
+    fn push_inner(&mut self, chunk: &[u8], strict_gaps: bool) -> Result<Vec<Incoming>, DecodeError> {
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.extend_from_slice(chunk);
 
         let mut out = Vec::new();
         let mut pos = 0usize;
-        let result = self.drain_frames(&buffer, &mut pos, &mut out);
+        let result = self.drain_frames(&buffer, &mut pos, &mut out, strict_gaps);
 
         if pos > 0 {
             buffer.drain(..pos);
@@ -121,6 +153,7 @@ impl Protocol {
         buffer: &[u8],
         pos: &mut usize,
         out: &mut Vec<Incoming>,
+        strict_gaps: bool,
     ) -> Result<(), DecodeError> {
         while buffer.len() - *pos >= HEADER_LEN {
             let start = *pos;
@@ -158,24 +191,104 @@ impl Protocol {
                 FrameKind::Regular => {
                     if id > self.incoming_msg_id {
                         if self.incoming_msg_id.checked_add(1) != Some(id) {
-                            return Err(DecodeError("gap in regular message ids"));
+                            if strict_gaps {
+                                return Err(DecodeError("gap in regular message ids"));
+                            }
+                            let now = Instant::now();
+                            let ready = self
+                                .last_replay_request
+                                .is_none_or(|prev| now.duration_since(prev) > REPLAY_REQUEST_COOLDOWN);
+                            if ready {
+                                self.last_replay_request = Some(now);
+                                self.need_replay_request = true;
+                            }
+                        } else {
+                            self.incoming_msg_id = id;
+                            out.push(Incoming::Regular(body.to_vec()));
                         }
-                        self.incoming_msg_id = id;
-                        out.push(Incoming::Regular(body.to_vec()));
                     }
                     // id duplicado o antiguo: se ignora.
                 }
                 FrameKind::Control => out.push(Incoming::Control(body.to_vec())),
                 FrameKind::Disconnect => out.push(Incoming::Disconnect),
-                FrameKind::Ack
-                | FrameKind::None
-                | FrameKind::ReplayRequest
-                | FrameKind::Pause
-                | FrameKind::Resume
-                | FrameKind::KeepAlive => {}
+                FrameKind::ReplayRequest => {
+                    self.replay_requested = true;
+                }
+                FrameKind::Pause => {
+                    self.paused = true;
+                }
+                FrameKind::Resume => {
+                    self.paused = false;
+                }
+                FrameKind::Ack | FrameKind::None | FrameKind::KeepAlive => {}
             }
         }
         Ok(())
+    }
+
+    /// Devuelve los bytes aun sin consumir (`readEntireBuffer` de `ipc.net.ts`).
+    pub fn take_buffer(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.buffer)
+    }
+
+    /// Inicia una reconexion limpiando el buffer del socket anterior y consumiendo `initial_chunk`.
+    pub fn begin_accept_reconnection(&mut self, initial_chunk: &[u8]) -> Result<Vec<Incoming>, DecodeError> {
+        self.reconnecting = true;
+        self.buffer.clear();
+        self.last_replay_request = None;
+        self.replay_requested = false;
+        self.need_replay_request = false;
+        self.paused = false;
+        if initial_chunk.is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.accept(initial_chunk)
+        }
+    }
+
+    /// Termina la reconexion: envia Ack con lo recibido y reenvia todos los pendientes sin confirmar.
+    pub fn end_accept_reconnection(&mut self) -> Vec<u8> {
+        self.reconnecting = false;
+        self.incoming_ack_id = self.incoming_msg_id;
+        let mut out = encode_frame(FrameKind::Ack, 0, self.incoming_ack_id, &[]);
+        out.extend_from_slice(&self.replay());
+        out
+    }
+
+    pub fn is_reconnecting(&self) -> bool {
+        self.reconnecting
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Devuelve un frame `ReplayRequest` si se detecto un salto de ids.
+    pub fn take_replay_request(&mut self) -> Option<Vec<u8>> {
+        if !self.need_replay_request {
+            return None;
+        }
+        self.need_replay_request = false;
+        Some(REPLAY_REQUEST_FRAME.to_vec())
+    }
+
+    /// Devuelve los pendientes si el par envio `ReplayRequest`.
+    pub fn take_replay(&mut self) -> Option<Vec<u8>> {
+        if !self.replay_requested {
+            return None;
+        }
+        self.replay_requested = false;
+        let bytes = self.replay();
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
+    /// Frame `Disconnect` para cierre ordenado.
+    pub fn send_disconnect(&self) -> Vec<u8> {
+        encode_frame(FrameKind::Disconnect, 0, 0, &[])
     }
 
     /// Envia un mensaje regular; el frame lleva el ack de lo recibido hasta ahora.
@@ -219,6 +332,52 @@ impl Protocol {
             out.extend_from_slice(&pending.frame);
         }
         out
+    }
+}
+
+/// Frame completo de `PersistentProtocol` sin interpretar su contenido, para el relay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawFrame {
+    pub kind: FrameKind,
+    pub bytes: Vec<u8>,
+}
+
+/// Ensambla frames enteros del flujo de bytes para no partirlos al cambiar de socket.
+#[derive(Debug, Default)]
+pub struct FrameAssembler {
+    buffer: Vec<u8>,
+}
+
+impl FrameAssembler {
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<RawFrame>, DecodeError> {
+        self.buffer.extend_from_slice(chunk);
+        let mut frames = Vec::new();
+        let mut pos = 0usize;
+        while self.buffer.len() - pos >= HEADER_LEN {
+            let kind = FrameKind::from_u8(self.buffer[pos])
+                .ok_or(DecodeError("unknown protocol message type"))?;
+            let len = be_u32(&self.buffer[pos + 9..pos + 13]) as usize;
+            if len > MAX_FRAME_LEN {
+                return Err(DecodeError("frame length exceeds 256 MiB"));
+            }
+            let total = HEADER_LEN + len;
+            if self.buffer.len() - pos < total {
+                break;
+            }
+            frames.push(RawFrame {
+                kind,
+                bytes: self.buffer[pos..pos + total].to_vec(),
+            });
+            pos += total;
+        }
+        if pos > 0 {
+            self.buffer.drain(..pos);
+        }
+        Ok(frames)
+    }
+
+    pub fn clear(&mut self) {
+        self.buffer.clear();
     }
 }
 
