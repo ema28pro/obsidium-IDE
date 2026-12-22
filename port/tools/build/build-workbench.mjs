@@ -71,6 +71,8 @@ const product = {
 		resourceUrlTemplate: 'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
 	},
 };
+// La lista de product.json manda sobre lo que pide la extension: Copilot va integrado, asi que se usa la de su propia version.
+product.extensionEnabledApiProposals['GitHub.copilot-chat'] = json(join(src, 'extensions/copilot/package.json')).enabledApiProposals.map(name => name.split('@')[0]);
 for (const key of ['commit', 'quality', 'updateUrl', 'downloadUrl', 'releaseNotesUrl', 'webEndpointUrlTemplate', 'webviewContentExternalBaseUrlTemplate']) {
 	delete product[key];
 }
@@ -130,6 +132,24 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 			}
 			const to = `formatter?.workspaceSuffix || (scheme === 'vscode-remote' && authority ? 'Local' : authority) || ''`;
 			return { contents: text.replace(from, () => to), loader: 'ts' };
+		});
+		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
+		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
+			const from = 'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions';
+			const text = readFileSync(args.path, 'utf8');
+			if (!text.includes(from)) {
+				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+		});
+		// Nuestro servidor aun no tiene el canal `agentHostProxy`: si se da por disponible, el chat espera esa conexion y no envia nada.
+		build.onLoad({ filter: /[\\/]webAgentHostEnablementService\.ts$/ }, args => {
+			const from = 'super(!!environmentService.remoteAuthority,';
+			const text = readFileSync(args.path, 'utf8');
+			if (!text.includes(from)) {
+				throw new Error('webAgentHostEnablementService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, 'super(false,'), loader: 'ts' };
 		});
 		// Las extensiones viven todas en el servidor local: sin el apartado `Browser` de la version web.
 		build.onLoad({ filter: /[\\/]extensionManagement[\\/]common[\\/]extensionManagementServerService\.ts$/ }, args => {

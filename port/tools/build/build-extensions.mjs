@@ -102,7 +102,9 @@ async function build(name) {
 const requested = process.argv.slice(2);
 const names = readdirSync(source).filter(name => {
 	const manifest = join(source, name, 'package.json');
-	return !EXCLUDED.test(name) && existsSync(manifest) && (requested.length ? requested.includes(name) : readJson(manifest).main);
+	return !EXCLUDED.test(name) && existsSync(manifest) && (requested.length ? requested.includes(name)
+		// Las de notebooks y vistas previas no tienen `main`, pero tambien se compilan.
+		: readJson(manifest).main || SCRIPTS.some(script => existsSync(join(source, name, script))));
 });
 const results = [], errors = [], queue = [...names];
 await Promise.all(Array.from({ length: PARALLEL }, async () => {

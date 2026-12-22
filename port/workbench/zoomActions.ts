@@ -7,6 +7,8 @@ import { KeyCode, KeyMod } from 'vs/base/common/keyCodes.js';
 import { Categories } from 'vs/platform/action/common/actionCommonCategories.js';
 import { Action2, MenuId, registerAction2 } from 'vs/platform/actions/common/actions.js';
 import { KeybindingWeight } from 'vs/platform/keybinding/common/keybindingsRegistry.js';
+import { ServicesAccessor } from 'vs/platform/instantiation/common/instantiation.js';
+import { IExtensionService } from 'vs/workbench/services/extensions/common/extensions.js';
 import { zoomLevelToZoomFactor } from 'vs/platform/window/common/window.js';
 
 const MIN_ZOOM_LEVEL = -8;
@@ -166,3 +168,22 @@ if ((window as unknown as { __OBSIDIUM_DEVTOOLS__?: boolean }).__OBSIDIUM_DEVTOO
 		}
 	});
 }
+
+// En VS Code esta accion solo existe en la version de escritorio (nativeExtensionService.ts).
+registerAction2(class ObsidiumRestartExtensionHostAction extends Action2 {
+	constructor() {
+		super({
+			id: 'workbench.action.restartExtensionHost',
+			title: localize2('restartExtensionHost', 'Restart Extension Host'),
+			category: Categories.Developer,
+			f1: true,
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const extensionService = accessor.get(IExtensionService);
+		if (await extensionService.stopExtensionHosts(localize('restartExtensionHost.reason', 'An explicit request'))) {
+			await extensionService.startExtensionHosts();
+		}
+	}
+});
