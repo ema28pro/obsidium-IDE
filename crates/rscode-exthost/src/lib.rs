@@ -160,6 +160,19 @@ fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
 }
 
 impl Runtime {
+    /// Node si junto al ejecutable hay `node.exe` y no `bun.exe`; si no, Bun.
+    pub fn bundled() -> Self {
+        std::env::current_exe().ok().map_or(Runtime::Bun, |exe| Self::bundled_for(&exe))
+    }
+
+    pub fn bundled_for(exe: &Path) -> Self {
+        let has = |name: &str| {
+            let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            bundled_runtime_paths(exe, &file).into_iter().any(|path| path.is_file())
+        };
+        if has("node") && !has("bun") { Runtime::Node } else { Runtime::Bun }
+    }
+
     /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
     /// Contents/MacOS is registered by LaunchServices as a second GUI app of the bundle, which paints a second,
     /// bouncing Dock icon for the extension host. Older bundles keep it beside rscode and are still accepted.
@@ -173,7 +186,7 @@ impl Runtime {
         bundled.unwrap_or_else(|| PathBuf::from(name))
     }
 
-    fn runtime_args(self) -> &'static [&'static str] {
+    pub fn runtime_args(self) -> &'static [&'static str] {
         match self {
             // Git needs the "module-sync" export of file-type. Bun 1.4.5 needs the flag to resolve it.
             // Bun loads `.env` from its working directory, which is wherever the app was started: a project's
@@ -1106,6 +1119,27 @@ mod tests {
     #[test]
     fn proxy_name_tolerates_rpc_id_zero() {
         assert_eq!(proxy_name(0), "<unknown proxy>");
+    }
+
+    #[test]
+    fn bundled_selects_node_only_when_node_exists_without_bun() {
+        let dir = std::env::temp_dir().join(format!("rscode-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(format!("obsidium{}", std::env::consts::EXE_SUFFIX));
+        let bun = dir.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
+        let node = dir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
+
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
+        std::fs::write(&node, b"").unwrap();
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Node);
+        std::fs::write(&bun, b"").unwrap();
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
+        std::fs::remove_file(&node).unwrap();
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
+        assert_eq!(Runtime::Node.runtime_args(), &[] as &[&str]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

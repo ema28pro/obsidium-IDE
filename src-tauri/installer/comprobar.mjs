@@ -1,10 +1,11 @@
 // Se conecta al Obsidium recien instalado y comprueba que la interfaz termina de cargar; guarda una captura.
 // Las maquinas de GitHub no tienen tarjeta grafica: tambien sirve de prueba del dibujo por procesador.
-// Uso: bun comprobar.mjs <puerto> <captura.png>
+// Uso: bun|node comprobar.mjs <puerto> <captura.png>
 import { writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 const [port, shot] = process.argv.slice(2);
 const until = async (what, seconds, get) => {
-	for (const end = Date.now() + seconds * 1000; Date.now() < end; await Bun.sleep(250)) {
+	for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(250)) {
 		const value = await get().catch(() => undefined);
 		if (value) { return value; }
 	}
@@ -28,7 +29,7 @@ try {
 	throw error;
 }
 const ready = Date.now() - start;
-await Bun.sleep(8000);
+await sleep(8000);
 const drawing = await run(`(async () => {
 	const gl = document.createElement('canvas').getContext('webgl2'), info = gl?.getExtension('WEBGL_debug_renderer_info');
 	const times = []; let last = performance.now();

@@ -73,7 +73,10 @@ const product = {
 	},
 };
 // La lista de product.json manda sobre lo que pide la extension: Copilot va integrado, asi que se usa la de su propia version.
-product.extensionEnabledApiProposals['GitHub.copilot-chat'] = json(join(src, 'extensions/copilot/package.json')).enabledApiProposals.map(name => name.split('@')[0]);
+const copilotManifest = join(src, 'extensions/copilot/package.json');
+if (existsSync(copilotManifest)) {
+	product.extensionEnabledApiProposals['GitHub.copilot-chat'] = json(copilotManifest).enabledApiProposals.map(name => name.split('@')[0]);
+}
 for (const key of ['commit', 'quality', 'updateUrl', 'downloadUrl', 'releaseNotesUrl', 'webEndpointUrlTemplate', 'webviewContentExternalBaseUrlTemplate']) {
 	delete product[key];
 }
@@ -251,6 +254,31 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			}
 			return { contents: text.replace(from, 'super(false,'), loader: 'ts' };
 		});
+		// Si el usuario no instalo Copilot, el servidor anula `defaultChatAgent`: ocultamos toda la UI de Copilot y no bloqueamos la cuenta por defecto.
+		build.onLoad({ filter: /[\\/]services[\\/]chat[\\/]common[\\/]chatEntitlementService\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t\tif (!productService.defaultChatAgent) {\n\t\t\treturn; // we need a default chat agent configured going forward from here\n\t\t}',
+				'\t\tif (!productService.defaultChatAgent) {\n\t\t\tChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true);\n\t\t\treturn;\n\t\t}',
+			]], 'chatEntitlementService.ts'),
+			loader: 'ts',
+		}));
+		build.onLoad({ filter: /[\\/]services[\\/]accounts[\\/]browser[\\/]defaultAccount\.ts$/ }, args => ({
+			contents: rewrite(args.path, [
+				[
+					'function toDefaultAccountConfig(defaultChatAgent: IDefaultChatAgent): IDefaultAccountConfig {\n\treturn {',
+					'function toDefaultAccountConfig(defaultChatAgent?: IDefaultChatAgent | null): IDefaultAccountConfig {\n\tif (!defaultChatAgent) {\n\t\treturn { preferredExtensions: [], authenticationProvider: { default: { id: \'\', name: \'\' }, enterprise: { id: \'\', name: \'\' }, enterpriseProviderConfig: \'\', scopes: [[]] }, entitlementUrl: \'\', tokenEntitlementUrl: \'\', mcpRegistryDataUrl: \'\', managedSettingsUrl: \'\' };\n\t}\n\treturn {',
+				],
+				[
+					'\t\tthis.defaultAccountConfig = toDefaultAccountConfig(productService.defaultChatAgent);\n\t}',
+					'\t\tthis.defaultAccountConfig = toDefaultAccountConfig(productService.defaultChatAgent);\n\t\tif (!productService.defaultChatAgent) {\n\t\t\tthis.initBarrier.open();\n\t\t}\n\t}',
+				],
+				[
+					'\t\tsuper();\n\t\tconst defaultAccountProvider = this._register(instantiationService.createInstance(DefaultAccountProvider, toDefaultAccountConfig(productService.defaultChatAgent)));',
+					'\t\tsuper();\n\t\tif (!productService.defaultChatAgent) {\n\t\t\treturn;\n\t\t}\n\t\tconst defaultAccountProvider = this._register(instantiationService.createInstance(DefaultAccountProvider, toDefaultAccountConfig(productService.defaultChatAgent)));',
+				],
+			], 'defaultAccount.ts'),
+			loader: 'ts',
+		}));
 		// Las extensiones viven todas en el servidor local: sin el apartado `Browser` de la version web.
 		build.onLoad({ filter: /[\\/]extensionManagement[\\/]common[\\/]extensionManagementServerService\.ts$/ }, args => {
 			let text = readFileSync(args.path, 'utf8');

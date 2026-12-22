@@ -1,4 +1,4 @@
-//! Conexion de tipo ExtensionHost: arranca el host real sobre Bun y reenvia frames enteros
+//! Conexion de tipo ExtensionHost: arranca el host real sobre Bun o Node y reenvia frames enteros
 //! entre el WebSocket y su pipe, manteniendo vivo el host si el socket cae temporalmente.
 
 use crate::protocol::{FrameAssembler, FrameKind, PAUSE_FRAME, Protocol, REPLAY_REQUEST_FRAME, RESUME_FRAME};
@@ -50,7 +50,7 @@ impl ExtHostSession {
         let mut listener = Listener::bind(Path::new(&name))?;
         let (mut child, job) = spawn(entry, data_dir, &name).inspect_err(|error| {
             let mut proto = Protocol::new();
-            let err = json!({ "type": "error", "reason": format!("No se pudo iniciar Bun: {error}") });
+            let err = json!({ "type": "error", "reason": format!("No se pudo iniciar el extension host: {error}") });
             writer.send_binary(&proto.send_control(err.to_string().as_bytes()));
         })?;
         // El cliente pausa hasta que el host envie Resume por el pipe.
@@ -306,22 +306,68 @@ pub(crate) fn host_cwd(data_dir: &Path) -> io::Result<std::path::PathBuf> {
     std::path::absolute(data_dir)
 }
 
+fn file_url(path: &Path) -> String {
+    let encoded: String = crate::environment::uri_path(path)
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("file://{encoded}")
+}
+
+pub(crate) fn spawn_args(
+    runtime: Runtime,
+    entry: &Path,
+    preload: Option<&Path>,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> =
+        runtime.runtime_args().iter().map(Into::into).collect();
+    if let Some(preload) = preload {
+        match runtime {
+            Runtime::Bun => {
+                args.push("--preload".into());
+                args.push(preload.as_os_str().to_owned());
+            }
+            Runtime::Node => {
+                args.push("--import".into());
+                args.push(file_url(preload).into());
+            }
+        }
+    }
+    args.push(entry.as_os_str().to_owned());
+    args.extend(
+        [
+            "--type=extensionHost",
+            "--transformURIs",
+            "--useHostProxy=false",
+            "--skipWorkspaceStorageLock",
+        ]
+        .into_iter()
+        .map(Into::into),
+    );
+    args
+}
+
 fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, BackgroundJob)> {
     let cwd = host_cwd(data_dir)?;
     // Con otra carpeta de trabajo, las rutas relativas dejarian de apuntar al mismo sitio.
     let entry = std::path::absolute(entry)?;
-    let mut command = Command::new(Runtime::Bun.executable());
+    let runtime = Runtime::bundled();
+    let preload = if needs_file_root_preload(&entry) {
+        let path = cwd.join("exthost-preload.mjs");
+        std::fs::write(&path, FILE_ROOT_PRELOAD)?;
+        Some(path)
+    } else {
+        None
+    };
+    let mut command = Command::new(runtime.executable());
     command.current_dir(&cwd);
-    // Mismos argumentos que `Runtime::runtime_args`: sin .env del proyecto y con el export que pide git.
-    command.args(["--conditions=module-sync", "--no-env-file"]);
-    if needs_file_root_preload(&entry) {
-        let preload = cwd.join("exthost-preload.mjs");
-        std::fs::write(&preload, FILE_ROOT_PRELOAD)?;
-        command.arg("--preload").arg(preload);
-    }
+    command.args(spawn_args(runtime, &entry, preload.as_deref()));
     command
-        .arg(&entry)
-        .args(["--type=extensionHost", "--transformURIs", "--useHostProxy=false", "--skipWorkspaceStorageLock"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
@@ -353,5 +399,83 @@ fn accept(listener: &mut Listener, child: &mut Child) -> io::Result<Stream> {
             }
             other => return other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seleccion_y_argumentos_por_motor() {
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let exe = dir.path().join(format!("obsidium{suffix}"));
+        let bun = dir.path().join(format!("bun{suffix}"));
+        let node = dir.path().join(format!("node{suffix}"));
+
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
+        std::fs::write(&node, b"").unwrap();
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Node);
+        std::fs::write(&bun, b"").unwrap();
+        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
+
+        #[cfg(windows)]
+        let (entry, preload, expected_url) = (
+            Path::new(r"C:\app\out-exthost\bootstrap-exthost.js"),
+            Path::new(r"C:\datos\Mi Carpeta\exthost-preload.mjs"),
+            "file:///c:/datos/Mi%20Carpeta/exthost-preload.mjs",
+        );
+        #[cfg(not(windows))]
+        let (entry, preload, expected_url) = (
+            Path::new("/app/out-exthost/bootstrap-exthost.js"),
+            Path::new("/datos/Mi Carpeta/exthost-preload.mjs"),
+            "file:///datos/Mi%20Carpeta/exthost-preload.mjs",
+        );
+
+        let entry_s = entry.to_str().unwrap();
+        let preload_s = preload.to_str().unwrap();
+
+        let bun_args: Vec<String> = spawn_args(Runtime::Bun, entry, Some(preload))
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            bun_args,
+            [
+                "--conditions=module-sync",
+                "--no-env-file",
+                "--preload",
+                preload_s,
+                entry_s,
+                "--type=extensionHost",
+                "--transformURIs",
+                "--useHostProxy=false",
+                "--skipWorkspaceStorageLock",
+            ]
+        );
+
+        let node_args: Vec<String> = spawn_args(Runtime::Node, entry, Some(preload))
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            node_args,
+            [
+                "--import",
+                expected_url,
+                entry_s,
+                "--type=extensionHost",
+                "--transformURIs",
+                "--useHostProxy=false",
+                "--skipWorkspaceStorageLock",
+            ]
+        );
+
+        let node_sin_preload: Vec<String> = spawn_args(Runtime::Node, entry, None)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(node_sin_preload[0], entry_s);
     }
 }

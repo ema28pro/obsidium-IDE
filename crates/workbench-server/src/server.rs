@@ -475,7 +475,8 @@ impl Shared {
 
     fn html_with(&self, nls: &str) -> String {
         let authority = self.authority();
-        let config = json!({
+        let has_copilot = self.workbench_dir.join("extensions/copilot/package.json").is_file();
+        let mut config = json!({
             "remoteAuthority": authority,
             "connectionToken": self.token,
             "serverBasePath": "/",
@@ -491,6 +492,12 @@ impl Shared {
                 "window.menuBarVisibility": "classic"
             },
         });
+        if !has_copilot {
+            config["productConfiguration"] = json!({
+                "defaultChatAgent": null,
+                "builtInExtensionsEnabledWithAutoUpdates": []
+            });
+        }
         format!(
             r#"<!DOCTYPE html>
 <html>
@@ -1225,5 +1232,17 @@ mod tests {
         assert!(on.shared.html().contains("&quot;enableWorkspaceTrust&quot;:true"));
         let off = crate::bind_with_trust(dir.path().to_path_buf(), dir.path().join("b.js"), dir.path().join("d2"), 0, false).unwrap();
         assert!(off.shared.html().contains("&quot;enableWorkspaceTrust&quot;:false"));
+    }
+
+    #[test]
+    fn sin_copilot_desactiva_chat_en_product_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::bind(dir.path().to_path_buf(), dir.path().join("b.js"), dir.path().join("datos"), 0).unwrap();
+        assert!(server.shared.html().contains("&quot;defaultChatAgent&quot;:null"));
+
+        let copilot_dir = dir.path().join("extensions/copilot");
+        std::fs::create_dir_all(&copilot_dir).unwrap();
+        std::fs::write(copilot_dir.join("package.json"), "{}").unwrap();
+        assert!(!server.shared.html().contains("defaultChatAgent"));
     }
 }

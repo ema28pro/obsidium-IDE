@@ -45,5 +45,7 @@ sus licencias:
 9. **Bun** (https://github.com/oven-sh/bun) — MIT, con JavaScriptCore/WebKit bajo LGPL-2
    - El instalador incluye `bun.exe` sin modificar, para ejecutar las extensiones.
      Su licencia completa va en `licencias/bun-LICENSE.md`.
+10. **Tauri** (https://github.com/tauri-apps/tauri) — MIT o Apache 2.0
+   - `src-tauri/installer/installer.nsi` es su plantilla de NSIS con tres ganchos añadidos.
 
 Obsidium mismo se distribuye bajo MIT (ver LICENSE).
