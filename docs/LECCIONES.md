@@ -7,22 +7,22 @@ los que podían afectarnos y se leyeron a fondo los más graves. De RSCode son l
 
 ✅ comprobado · 🟡 a medias · ⬜ falta probar · ➖ no nos afecta por diseño
 
-**64 riesgos, 152 casos:** ✅ 2 · 🟡 4 · ⬜ 55 · ➖ 3
+**64 riesgos, 152 casos:** ✅ 13 · 🟡 12 · ⬜ 36 · ➖ 3
 
 ## Extensiones
 
 | | Fallo | Dónde | En Obsidium |
 |---|---|---|---|
-| ⬜ | Claude Code u otras extensiones no se instalan | SideX [#121](https://github.com/Sidenai/sidex/issues/121), SideX [#136](https://github.com/Sidenai/sidex/issues/136), SideX [#55](https://github.com/Sidenai/sidex/issues/55) | Rainbow CSV se instaló desde el panel; faltan las de IA |
-| ⬜ | Desinstalar da error o no hace nada | SideX [#58](https://github.com/Sidenai/sidex/issues/58), SideX [#16](https://github.com/Sidenai/sidex/issues/16), SideX [#98](https://github.com/Sidenai/sidex/issues/98), Zed [#18153](https://github.com/zed-industries/zed/issues/18153) | Probar desde el panel |
+| 🟡 | Claude Code u otras extensiones no se instalan | SideX [#121](https://github.com/Sidenai/sidex/issues/121), SideX [#136](https://github.com/Sidenai/sidex/issues/136), SideX [#55](https://github.com/Sidenai/sidex/issues/55) | Rainbow CSV se instala en la prueba headless (`extension-uninstall`); el de Claude Code se abre a mano; faltan las demás de IA |
+| ✅ | Desinstalar da error o no hace nada | SideX [#58](https://github.com/Sidenai/sidex/issues/58), SideX [#16](https://github.com/Sidenai/sidex/issues/16), SideX [#98](https://github.com/Sidenai/sidex/issues/98), Zed [#18153](https://github.com/zed-industries/zed/issues/18153) | Headless (`extension-uninstall`): sale de la lista tras recargar; la carpeta en disco solo se informa, no se comprueba |
 | 🟡 | Al desinstalar, la carpeta nunca se borra y ocupa disco | RSCode [#734](https://github.com/rokartur/rscode/issues/734) | Usamos el nombre real de la carpeta, con prueba; falta verlo tras reiniciar |
 | 🟡 | Se instala la versión de otro sistema | SideX [#122](https://github.com/Sidenai/sidex/issues/122), SideX [#105](https://github.com/Sidenai/sidex/issues/105) | Elegimos la plataforma, con prueba; falta una extensión nativa real |
 | ⬜ | Extensiones que usan el `node-pty` del editor no arrancan (Gemini) | RSCode [#1335](https://github.com/rokartur/rscode/issues/1335), RSCode [#1256](https://github.com/rokartur/rscode/issues/1256) | Probar `google.geminicodeassist` |
-| ⬜ | El panel de Antigravity o Codex queda en blanco | RSCode [#1432](https://github.com/rokartur/rscode/issues/1432), RSCode [#626](https://github.com/rokartur/rscode/issues/626), RSCode [#572](https://github.com/rokartur/rscode/issues/572) | El de Claude Code se dibuja; faltan los otros dos |
+| 🟡 | El panel de Antigravity o Codex queda en blanco | RSCode [#1432](https://github.com/rokartur/rscode/issues/1432), RSCode [#626](https://github.com/rokartur/rscode/issues/626), RSCode [#572](https://github.com/rokartur/rscode/issues/572) | El de Claude Code se dibuja, comprobado a mano; faltan Antigravity y Codex |
 | ⬜ | Chats que cargan código por partes se quedan esperando por CORS | RSCode [#1468](https://github.com/rokartur/rscode/issues/1468) | Probar una extensión con módulos cargados en diferido |
 | ⬜ | Con unas 60 extensiones, el proceso Bun usa 1 GB y todo se congela | RSCode [#971](https://github.com/rokartur/rscode/issues/971) | Prueba de carga con muchas extensiones |
 | ⬜ | Bun no arranca en procesadores antiguos | RSCode [#1086](https://github.com/rokartur/rscode/issues/1086) | Hay código para pasar a Node, pero nuestro servidor todavía no lo usa |
-| ⬜ | Iconos de extensiones y temas de iconos vacíos | SideX [#119](https://github.com/Sidenai/sidex/issues/119), RSCode [#859](https://github.com/rokartur/rscode/issues/859), RSCode [#620](https://github.com/rokartur/rscode/issues/620), RSCode [#1237](https://github.com/rokartur/rscode/issues/1237), RSCode [#1503](https://github.com/rokartur/rscode/issues/1503) | Probar Material Icon Theme |
+| 🟡 | Iconos de extensiones y temas de iconos vacíos | SideX [#119](https://github.com/Sidenai/sidex/issues/119), RSCode [#859](https://github.com/rokartur/rscode/issues/859), RSCode [#620](https://github.com/rokartur/rscode/issues/620), RSCode [#1237](https://github.com/rokartur/rscode/issues/1237), RSCode [#1503](https://github.com/rokartur/rscode/issues/1503) | Tema de iconos correcto a mano; faltan los iconos de extensiones (probar Material Icon Theme) |
 | ⬜ | Botones de extensiones que no se ven o cuyo comando no existe | SideX [#95](https://github.com/Sidenai/sidex/issues/95), SideX [#96](https://github.com/Sidenai/sidex/issues/96), SideX [#83](https://github.com/Sidenai/sidex/issues/83) | El extension host es el original; probar GitLens |
 | ⬜ | Python: Pylance no arranca o el intérprete no cambia | RSCode [#1178](https://github.com/rokartur/rscode/issues/1178), RSCode [#1198](https://github.com/rokartur/rscode/issues/1198) | Pylance no está en Open VSX; probar Python con otra opción |
 | ⬜ | Depurar C++ falla | RSCode [#1280](https://github.com/rokartur/rscode/issues/1280) | Probar el depurador |
@@ -34,22 +34,22 @@ los que podían afectarnos y se leyeron a fondo los más graves. De RSCode son l
 
 | | Fallo | Dónde | En Obsidium |
 |---|---|---|---|
-| ⬜ | Pegar con Ctrl+V no hace nada | RSCode [#760](https://github.com/rokartur/rscode/issues/760), RSCode [#1296](https://github.com/rokartur/rscode/issues/1296), RSCode [#895](https://github.com/rokartur/rscode/issues/895) | Probar en el chat de Claude Code |
+| 🟡 | Pegar con Ctrl+V no hace nada | RSCode [#760](https://github.com/rokartur/rscode/issues/760), RSCode [#1296](https://github.com/rokartur/rscode/issues/1296), RSCode [#895](https://github.com/rokartur/rscode/issues/895) | Portapapeles comprobado a mano; falta pegar en el chat de Claude Code |
 | ⬜ | Pegar capturas de pantalla | RSCode [#1019](https://github.com/rokartur/rscode/issues/1019), Zed [#58363](https://github.com/zed-industries/zed/issues/58363), Terax [#192](https://github.com/crynta/terax-ai/issues/192) | Probar en chat y terminal |
 | ⬜ | Lo que escribes va al panel que tenía el foco antes | RSCode [#864](https://github.com/rokartur/rscode/issues/864) | Probar cambiando entre editor y chat |
 | ➖ | El panel tapa notificaciones y menús | RSCode [#1447](https://github.com/rokartur/rscode/issues/1447), RSCode [#1489](https://github.com/rokartur/rscode/issues/1489), RSCode [#1339](https://github.com/rokartur/rscode/issues/1339) | Los nuestros van dentro de la página, no en ventanas aparte |
-| ⬜ | La vista previa de Markdown no abre o se cuelga | RSCode [#1188](https://github.com/rokartur/rscode/issues/1188), SideX [#83](https://github.com/Sidenai/sidex/issues/83) | Probar |
+| ✅ | La vista previa de Markdown no abre o se cuelga | RSCode [#1188](https://github.com/rokartur/rscode/issues/1188), SideX [#83](https://github.com/Sidenai/sidex/issues/83) | Headless (`markdown-preview`): abre la vista previa y el webview muestra el `h1`; no se prueba que se cuelgue con archivos grandes |
 
 ## Terminal
 
 | | Fallo | Dónde | En Obsidium |
 |---|---|---|---|
-| ⬜ | AltGr no escribe `@`, `#`, `{` (teclado en español) | RSCode [#1464](https://github.com/rokartur/rscode/issues/1464), RSCode [#1460](https://github.com/rokartur/rscode/issues/1460) | Probar en editor y terminal |
-| ⬜ | Ctrl+C no copia la selección | RSCode [#1425](https://github.com/rokartur/rscode/issues/1425), RSCode [#1053](https://github.com/rokartur/rscode/issues/1053), Terax [#347](https://github.com/crynta/terax-ai/issues/347) | Probar |
+| 🟡 | AltGr no escribe `@`, `#`, `{` (teclado en español) | RSCode [#1464](https://github.com/rokartur/rscode/issues/1464), RSCode [#1460](https://github.com/rokartur/rscode/issues/1460) | Headless (`altgr-and-spanish`): eventos sintéticos AltGr y español en editor y terminal; falta el teclado real en español |
+| 🟡 | Ctrl+C no copia la selección | RSCode [#1425](https://github.com/rokartur/rscode/issues/1425), RSCode [#1053](https://github.com/rokartur/rscode/issues/1053), Terax [#347](https://github.com/crynta/terax-ai/issues/347) | Portapapeles comprobado a mano; falta confirmar Ctrl+C en el terminal |
 | ⬜ | Claude Code en el terminal se dibuja duplicado al cambiar el tamaño | Zed [#52184](https://github.com/zed-industries/zed/issues/52184), Zed [#40018](https://github.com/zed-industries/zed/issues/40018) | Probar |
 | ⬜ | Se congela con mucha salida o al mantener una tecla | RSCode [#762](https://github.com/rokartur/rscode/issues/762), Zed [#50883](https://github.com/zed-industries/zed/issues/50883), Terax [#443](https://github.com/crynta/terax-ai/issues/443) | Probar con salida masiva |
-| ⬜ | El terminal abre pero no muestra nada | SideX [#117](https://github.com/Sidenai/sidex/issues/117), Terax [#515](https://github.com/crynta/terax-ai/issues/515) | PowerShell funciona; faltan cmd y Git Bash |
-| ⬜ | Los terminales se pierden al recargar o al ocultar el panel | RSCode [#897](https://github.com/rokartur/rscode/issues/897), Codetta [#4](https://github.com/getcodetta/codetta/issues/4), Terax [#134](https://github.com/crynta/terax-ai/issues/134) | Al ocultar el panel deben seguir; probar |
+| ✅ | El terminal abre pero no muestra nada | SideX [#117](https://github.com/Sidenai/sidex/issues/117), Terax [#515](https://github.com/crynta/terax-ai/issues/515) | Headless (`terminal-profiles`): PowerShell, cmd y Git Bash abren y ejecutan un comando |
+| ✅ | Los terminales se pierden al recargar o al ocultar el panel | RSCode [#897](https://github.com/rokartur/rscode/issues/897), Codetta [#4](https://github.com/getcodetta/codetta/issues/4), Terax [#134](https://github.com/crynta/terax-ai/issues/134) | Headless (`terminal-survives`, `terminal-reload`): el terminal sigue (mismo PID) al ocultar el panel y tras recargar, con el mismo historial |
 | ⬜ | El prompt personalizado (Starship) no aparece | SideX [#112](https://github.com/Sidenai/sidex/issues/112) | Probar |
 | ⬜ | Instalado con MSI, el terminal no sigue enlaces (Scoop, pnpm) | Terax [#1049](https://github.com/crynta/terax-ai/issues/1049), Tauri [#16642](https://github.com/tauri-apps/tauri/issues/16642) | Usar NSIS; probar la app recién instalada |
 | ✅ | Parpadean ventanas negras de consola | RSCode [#827](https://github.com/rokartur/rscode/issues/827), RSCode [#652](https://github.com/rokartur/rscode/issues/652), RSCode [#633](https://github.com/rokartur/rscode/issues/633), RSCode [#548](https://github.com/rokartur/rscode/issues/548), Zed [#18371](https://github.com/zed-industries/zed/issues/18371), Zed [#41388](https://github.com/zed-industries/zed/issues/41388) | Revisado en el código: todas las consolas auxiliares se lanzan ocultas |
@@ -58,18 +58,18 @@ los que podían afectarnos y se leyeron a fondo los más graves. De RSCode son l
 
 | | Fallo | Dónde | En Obsidium |
 |---|---|---|---|
-| ⬜ | La comparación de Git guarda una copia vieja y **pisa cambios hechos fuera** | RSCode [#1492](https://github.com/rokartur/rscode/issues/1492) | Prioridad alta: pierde trabajo |
-| ⬜ | «Guardar área de trabajo como» borra el archivo | RSCode [#1373](https://github.com/rokartur/rscode/issues/1373) | Prioridad alta: pierde trabajo |
-| ⬜ | Preparar un segundo fragmento quita el primero | RSCode [#719](https://github.com/rokartur/rscode/issues/719) | Prioridad alta: probar commits parciales |
-| ⬜ | Rutas con otra mayúscula de unidad o `\\?\` rompen Git y búsqueda | RSCode [#1459](https://github.com/rokartur/rscode/issues/1459), RSCode [#1457](https://github.com/rokartur/rscode/issues/1457), Zed [#18416](https://github.com/zed-industries/zed/issues/18416), Zed [#20559](https://github.com/zed-industries/zed/issues/20559) | Probar `c:` y `C:` |
-| ⬜ | Archivos UTF-8 con BOM o en otra codificación no abren | SideX [#90](https://github.com/Sidenai/sidex/issues/90), Codetta [#3](https://github.com/getcodetta/codetta/issues/3) | Probar BOM, UTF-16 y Windows-1252 |
+| ✅ | La comparación de Git guarda una copia vieja y **pisa cambios hechos fuera** | RSCode [#1492](https://github.com/rokartur/rscode/issues/1492) | Headless (`diff-external-change`): el cambio externo sigue en disco tras guardar desde el diff, o aparece aviso. Prioridad alta: pierde trabajo |
+| ✅ | «Guardar área de trabajo como» borra el archivo | RSCode [#1373](https://github.com/rokartur/rscode/issues/1373) | Headless (`save-workspace-as`): crea el `.code-workspace` y los archivos de la carpeta quedan intactos. Prioridad alta: pierde trabajo |
+| 🟡 | Preparar un segundo fragmento quita el primero | RSCode [#719](https://github.com/rokartur/rscode/issues/719) | Headless (`stage-two-hunks`): pasa con el foco puesto y una pausa de 8 s; con prisa falla, como en VS Code real. Prioridad baja |
+| 🟡 | Rutas con otra mayúscula de unidad o `\\?\` rompen Git y búsqueda | RSCode [#1459](https://github.com/rokartur/rscode/issues/1459), RSCode [#1457](https://github.com/rokartur/rscode/issues/1457), Zed [#18416](https://github.com/zed-industries/zed/issues/18416), Zed [#20559](https://github.com/zed-industries/zed/issues/20559) | Headless (`find-in-files`): con `C:` en la URL y `c:` al abrir, Git detecta el repo y buscar y reemplazar funciona. Falta la ruta `\\?\` |
+| ✅ | Archivos UTF-8 con BOM o en otra codificación no abren | SideX [#90](https://github.com/Sidenai/sidex/issues/90), Codetta [#3](https://github.com/getcodetta/codetta/issues/3) | Headless (`encodings`): abre UTF-8 con BOM, UTF-16 LE y Windows-1252; al guardar UTF-8 conserva BOM y CRLF. Falta guardar en UTF-16 y Windows-1252 |
 | ⬜ | Abrir una carpeta cierra el programa | RSCode [#555](https://github.com/rokartur/rscode/issues/555), RSCode [#636](https://github.com/rokartur/rscode/issues/636), RSCode [#637](https://github.com/rokartur/rscode/issues/637), RSCode [#756](https://github.com/rokartur/rscode/issues/756) | Abrimos por argumento; falta «Abrir carpeta» del menú |
 | ⬜ | Se reabre una carpeta que ya no existe | RSCode [#1476](https://github.com/rokartur/rscode/issues/1476), RSCode [#1244](https://github.com/rokartur/rscode/issues/1244) | Probar |
-| ⬜ | No se pueden borrar o renombrar carpetas con contenido | Zed [#36241](https://github.com/zed-industries/zed/issues/36241) | Probar |
-| ⬜ | Arrastrar archivos no funciona | SideX [#31](https://github.com/Sidenai/sidex/issues/31), RSCode [#1290](https://github.com/rokartur/rscode/issues/1290), RSCode [#1264](https://github.com/rokartur/rscode/issues/1264), Tauri [#14643](https://github.com/tauri-apps/tauri/issues/14643), wry [#1639](https://github.com/tauri-apps/wry/issues/1639) | Probar desde el Explorador de Windows |
+| ✅ | No se pueden borrar o renombrar carpetas con contenido | Zed [#36241](https://github.com/zed-industries/zed/issues/36241) | Headless (`file-ops`): crear, renombrar y borrar archivos y carpetas con contenido en el Explorador |
+| ✅ | Arrastrar archivos no funciona | SideX [#31](https://github.com/Sidenai/sidex/issues/31), RSCode [#1290](https://github.com/rokartur/rscode/issues/1290), RSCode [#1264](https://github.com/rokartur/rscode/issues/1264), Tauri [#14643](https://github.com/tauri-apps/tauri/issues/14643), wry [#1639](https://github.com/tauri-apps/wry/issues/1639) | Comprobado a mano en la ventana real |
 | ⬜ | Git no detecta el repositorio o se queda buscando | RSCode [#551](https://github.com/rokartur/rscode/issues/551), RSCode [#571](https://github.com/rokartur/rscode/issues/571), RSCode [#1259](https://github.com/rokartur/rscode/issues/1259), SideX [#109](https://github.com/Sidenai/sidex/issues/109) | Detecta la rama; faltan repos múltiples y ver diferencias |
-| ⬜ | Los cambios de archivos hechos fuera no se ven | Terax [#407](https://github.com/crynta/terax-ai/issues/407), Terax [#209](https://github.com/crynta/terax-ai/issues/209) | Archivos: comprobado; faltan carpetas creadas por un agente |
-| ⬜ | Un archivo JSON de una sola línea enorme congela el editor | RSCode [#1421](https://github.com/rokartur/rscode/issues/1421), RSCode [#1013](https://github.com/rokartur/rscode/issues/1013) | Probar con 5 MB |
+| ✅ | Los cambios de archivos hechos fuera no se ven | Terax [#407](https://github.com/crynta/terax-ai/issues/407), Terax [#209](https://github.com/crynta/terax-ai/issues/209) | Headless (`file-ops`): una carpeta con archivos anidados creada desde fuera aparece sola en el Explorador |
+| ✅ | Un archivo JSON de una sola línea enorme congela el editor | RSCode [#1421](https://github.com/rokartur/rscode/issues/1421), RSCode [#1013](https://github.com/rokartur/rscode/issues/1013) | Headless (`long-line-json`): abre un JSON de una línea de 5 MB y responde en menos de 1 s |
 
 ## Ventana y Windows
 
