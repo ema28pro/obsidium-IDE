@@ -131,10 +131,6 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: fat
         run: npx tauri build --bundles nsis --config src-tauri/tauri.instalador.conf.json -- --locked
 
-      - name: Instalar y comprobar que abre
-        shell: pwsh
-        run: ./src-tauri/installer/comprobar.ps1
-
       - name: Preparar las descargas
         run: |
           mkdir -p entrega/Obsidium
@@ -145,6 +141,11 @@ jobs:
           (cd entrega && 7z a -mx=9 -bso0 "Obsidium-$VERSION-sin-instalar.7z" Obsidium && rm -rf Obsidium)
           (cd entrega && sha256sum * > SHA256SUMS.txt)
           ls -la entrega | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Tamano::$(cd entrega && stat -c '%n %s' Obsidium-* | awk '{printf "%s: %.1f MB. ", $1, $2/1048576}')"
+      - name: Instalar y comprobar que abre
+        shell: pwsh
+        run: ./src-tauri/installer/comprobar.ps1
+
       - uses: actions/upload-artifact@v5
         if: always()
         with:

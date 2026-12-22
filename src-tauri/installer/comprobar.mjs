@@ -27,14 +27,16 @@ try {
 	await capture();
 	throw error;
 }
-console.log(`Interfaz lista en ${Date.now() - start} ms`);
+const ready = Date.now() - start;
 await Bun.sleep(8000);
-console.log(await run(`(async () => {
+const drawing = await run(`(async () => {
 	const gl = document.createElement('canvas').getContext('webgl2'), info = gl?.getExtension('WEBGL_debug_renderer_info');
 	const times = []; let last = performance.now();
 	for (let i = 0; i < 90; i++) { await new Promise(requestAnimationFrame); const now = performance.now(); times.push(now - last); last = now; }
 	times.sort((a, b) => a - b);
 	return 'Dibuja con: ' + (gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : 'sin WebGL') + '; ' + times[45].toFixed(1) + ' ms por fotograma';
-})()`));
+})()`);
+// Como aviso de GitHub, para verlo sin abrir el registro.
+console.log(`::notice title=Obsidium instalado::Interfaz lista ${ready} ms despues de arrancar las extensiones. ${drawing}`);
 await capture();
 process.exit(0);

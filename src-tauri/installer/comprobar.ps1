@@ -14,7 +14,10 @@ if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd")) { t
 $hidden = 'out-workbench', 'out-exthost', 'vscode'
 $hidden | ForEach-Object { Rename-Item $_ "$_.oculto" }
 New-Item -ItemType Directory -Force entrega | Out-Null
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+# Con un proceso elevado, como en GitHub, WebView2 no atiende la variable de entorno; la directiva de la maquina, si.
+$policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item -Force $policy | Out-Null
+Set-ItemProperty $policy 'obsidium.exe' '--remote-debugging-port=9333'
 try {
     $app = Start-Process "$dir\obsidium.exe" -PassThru
     $bun = $null
@@ -28,7 +31,23 @@ try {
     if ($LASTEXITCODE) { throw 'La interfaz no termino de cargar' }
     if (-not (Get-Process -Id $bun[0].ProcessId -ErrorAction SilentlyContinue)) { throw 'El motor de extensiones se cerro solo' }
     "Obsidium instalado abre y arranca su motor de extensiones ($i s)"
+} catch {
+    # Lo que se ve en pantalla y los procesos, para saber que paso.
+    $lines = Get-CimInstance Win32_Process -Filter "Name='obsidium.exe' or Name='bun.exe' or Name='msedgewebview2.exe'" |
+        ForEach-Object { "$($_.Name) $($_.ProcessId) $($_.CommandLine)" }
+    $lines | Set-Content entrega/diagnostico.txt
+    $browser = $lines | Where-Object { $_ -like 'msedgewebview2*' -and $_ -notlike '*--type=*' } | Select-Object -First 1
+    "::error title=Diagnostico::procesos=$(@($lines).Count) puerto=$($browser -like '*remote-debugging-port*') ventana='$((Get-Process -Id $app.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $area = [Windows.Forms.SystemInformation]::VirtualScreen
+        $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
+        [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        $image.Save("$PWD\entrega\pantalla.png")
+    } catch { "Sin captura de pantalla: $_" }
+    throw
 } finally {
+    Remove-Item $policy -Recurse -ErrorAction SilentlyContinue
     if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force }
     Start-Sleep 2
     $hidden | ForEach-Object { if (Test-Path "$_.oculto") { Rename-Item "$_.oculto" $_ } }
