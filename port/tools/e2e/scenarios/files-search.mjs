@@ -59,6 +59,8 @@ export const fileOps = {
     assert(createdOk, 'creado.txt no se creo en disco desde el Explorador');
 
     // 2. Renombrar creado.txt -> renombrado.txt
+    // Al crear un archivo el editor lo abre y toma el foco: esperar a que acabe antes de volver al arbol.
+    assert(await ctx.until(`!!document.querySelector('.editor-instance .monaco-editor.focused')`, 6000), 'creado.txt no se abrio en el editor');
     await ctx.click(rowExpr('creado.txt'), 5000);
     await ctx.sleep(200);
     await ctx.key('F2', 'F2', 113, 0);

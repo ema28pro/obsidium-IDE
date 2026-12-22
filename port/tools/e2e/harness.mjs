@@ -58,6 +58,8 @@ function cleanEnv() {
   for (const k of Object.keys(env)) {
     if (k.startsWith('VSCODE_') || k === 'ELECTRON_RUN_AS_NODE' || k === 'NODE_OPTIONS') delete env[k];
   }
+  // Los espacios de prueba viven dentro del repo: sin esto Git encuentra el de arriba y pide confianza.
+  env.GIT_CEILING_DIRECTORIES = E2E_DIR.replaceAll('\\', '/');
   return env;
 }
 
