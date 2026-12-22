@@ -1043,13 +1043,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "editor-core"
-version = "0.1.0"
-dependencies = [
- "ropey",
-]
-
-[[package]]
 name = "embed-resource"
 version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2988,7 +2981,6 @@ name = "obsidium"
 version = "0.1.0"
 dependencies = [
  "config",
- "editor-core",
  "exthost",
  "files",
  "lsp-core",
@@ -2998,7 +2990,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "rfd",
- "search",
+ "rscode-search",
  "serde",
  "serde_json",
  "tauri",
@@ -3551,21 +3543,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ropey"
-version = "1.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
-dependencies = [
- "smallvec",
- "str_indices",
-]
-
-[[package]]
 name = "rscode-search"
 version = "0.1.0"
 dependencies = [
  "files",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
  "regex",
+ "serde",
  "serde_json",
  "unicode-normalization",
 ]
@@ -3708,17 +3694,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "search"
-version = "0.1.0"
-dependencies = [
- "grep-regex",
- "grep-searcher",
- "ignore",
- "regex",
- "serde",
-]
 
 [[package]]
 name = "security-framework"
@@ -4079,12 +4054,6 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
-
-[[package]]
-name = "str_indices"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
 name = "string_cache"
