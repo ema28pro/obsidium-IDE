@@ -34,8 +34,8 @@ for (const [marker, value] of [['BUILD_INSERT_PRODUCT_CONFIGURATION', product], 
 writeFileSync(meta, source);
 
 // The bundle keeps its packages external; Node and Bun resolve them from out-exthost/node_modules.
-// A junction on Windows: a directory symlink there needs Developer Mode or an administrator; elsewhere the type is ignored.
-symlinkSync(join(vscodeSrc, 'node_modules'), 'out-exthost/node_modules', 'junction');
+// Obsidium copies the few it loads, so an installed app does not need the VS Code tree.
+await import('./copy-exthost-modules.mjs');
 // The host loads AMD modules (iconv-lite-umd, jschardet) from node_modules beside out-exthost (network.ts
 // `nodeModulesPath`), where package-app puts them in the app. A real folder there (a Studio mirror's install from
 // before the split, milestone 22) stays.
