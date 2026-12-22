@@ -49,7 +49,9 @@ export const saveWorkspaceAs = {
     // Esperar a que se cree el archivo o aparezca un aviso/error
     const targetDisk = path.join(ctx.wsDir, 'mi-proyecto.code-workspace');
     await ctx.until(() => fs.existsSync(targetDisk), 8000, 200);
-    await ctx.sleep(1500);
+    // Tras guardar, la ventana recarga dentro del area nueva: durante la recarga CDP no responde.
+    const reopened = await ctx.until(() => ctx.ev(`location.search.includes('mi-proyecto.code-workspace') && !!document.querySelector('.part.statusbar') && /importante\\.txt/.test(document.querySelector('.explorer-viewlet')?.innerText ?? '')`, 3000).catch(() => false), 20000, 300);
+    assert(reopened, 'El area de trabajo guardada no quedo abierta con sus archivos');
     await ctx.snap('shot.png');
 
     const notices = await ctx.ev(`(() => {
