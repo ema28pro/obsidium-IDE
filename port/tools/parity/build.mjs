@@ -86,6 +86,18 @@ exports.run = function run() {
 };
 `;
 
+// Microsoft salta en modo web las pruebas de funciones de escritorio. Obsidium es de escritorio
+// aunque su interfaz sea la web, asi que tambien debe pasarlas.
+const runDesktopTests = {
+  name: 'pruebas-de-escritorio',
+  setup(build) {
+    build.onLoad({ filter: /singlefolder-tests[\\/].*\.test\.ts$/ }, ({ path: file }) => ({
+      loader: 'ts',
+      contents: fs.readFileSync(file, 'utf8').replace(/\b(vscode\.)?env\.uiKind === (vscode\.)?UIKind\.Web \?/g, 'false ?'),
+    }));
+  },
+};
+
 export function listTestFiles(onlyPrefixes) {
   const all = fs.readdirSync(SRC_TESTS).filter((f) => f.endsWith('.test.ts')).sort();
   if (!onlyPrefixes || onlyPrefixes.length === 0) return all;
@@ -137,6 +149,7 @@ export async function buildSuite(extDir, onlyPrefixes) {
     platform: 'node',
     format: 'cjs',
     external: ['vscode'],
+    plugins: [runDesktopTests],
     nodePaths,
     logLevel: 'warning',
   });
