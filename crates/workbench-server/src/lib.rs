@@ -9,6 +9,7 @@ pub mod extensions_channel;
 pub mod fs_channel;
 pub mod http;
 pub mod mcp_discovery;
+pub mod nls;
 pub mod protocol;
 pub mod secret_key;
 pub mod server;

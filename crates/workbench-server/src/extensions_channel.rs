@@ -38,6 +38,8 @@ impl Channel for ExtensionsScanner {
 impl ExtensionsScanner {
     fn scan(&self, language: &str, workspace: &[PathBuf], development: &[PathBuf]) -> Json {
         let obsolete = read_object(&self.user_dir.join(".obsolete"));
+        // Paquete del idioma pedido: traduce los textos de las extensiones (`translations/extensions/*`).
+        let pack = crate::nls::locale(language).and_then(|locale| crate::nls::find_pack(&self.user_dir, &locale));
         let mut found: BTreeMap<String, Json> = BTreeMap::new();
         // Las del usuario van despues: a igual version sustituyen a la integrada.
         for (dir, builtin) in [(&self.builtin_dir, true), (&self.user_dir, false)] {
@@ -46,7 +48,7 @@ impl ExtensionsScanner {
                 if folder.starts_with('.') || folder == "node_modules" || !path.is_dir() || (!builtin && obsolete.get(&folder) == Some(&Json::Bool(true))) {
                     continue;
                 }
-                let Some((id, extension)) = self.read(&path, builtin, language) else {
+                let Some((id, extension)) = self.read(&path, builtin, language, pack.as_ref()) else {
                     eprintln!("[workbench] extension ignorada, package.json no valido: {}", path.display());
                     continue;
                 };
@@ -58,7 +60,7 @@ impl ExtensionsScanner {
         }
         for (dirs, developed) in [(workspace, false), (development, true)] {
             for dir in dirs.iter().flat_map(|dir| one_or_multiple(dir)) {
-                let Some((id, mut extension)) = self.read(&dir, false, language) else { continue };
+                let Some((id, mut extension)) = self.read(&dir, false, language, pack.as_ref()) else { continue };
                 if developed {
                     extension["isUnderDevelopment"] = true.into();
                     // Una integrada en desarrollo sigue siendo integrada.
@@ -70,7 +72,7 @@ impl ExtensionsScanner {
         found.into_values().collect()
     }
 
-    fn read(&self, dir: &Path, builtin: bool, language: &str) -> Option<(String, Json)> {
+    fn read(&self, dir: &Path, builtin: bool, language: &str, pack: Option<&crate::nls::Pack>) -> Option<(String, Json)> {
         let mut manifest = read_object(&dir.join("package.json"));
         let text = |key: &str| manifest.get(key)?.as_str().filter(|text| !text.is_empty());
         let id = format!("{}.{}", text("publisher")?, text("name")?);
@@ -79,6 +81,9 @@ impl ExtensionsScanner {
 
         let mut messages = read_object(&dir.join("package.nls.json"));
         messages.extend(read_object(&dir.join(format!("package.nls.{}.json", language.to_lowercase()))));
+        if let Some(pack) = pack {
+            messages.extend(pack.package_messages(&id));
+        }
         let metadata = manifest.remove("__metadata").unwrap_or_default();
         manifest.values_mut().for_each(|value| localize(value, &messages));
         for (section, nested) in [("menus", true), ("views", true), ("keybindings", false)] {
@@ -128,7 +133,7 @@ fn one_or_multiple(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Objeto JSON del archivo, o vacio si falta o no es valido. Algunos llevan BOM.
-fn read_object(path: &Path) -> Map<String, Json> {
+pub(crate) fn read_object(path: &Path) -> Map<String, Json> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
 }
@@ -180,7 +185,7 @@ fn remote_scheme(when: &str) -> String {
 }
 
 /// Orden de semver: numeros por valor, y una version previa va antes que la final.
-fn compare_versions(a: &Json, b: &Json) -> Ordering {
+pub(crate) fn compare_versions(a: &Json, b: &Json) -> Ordering {
     let parse = |version: &Json| {
         let text = version.as_str().unwrap_or_default().split('+').next().unwrap_or_default().to_owned();
         let (numbers, previous) = text.split_once('-').map_or((text.as_str(), None), |(n, p)| (n, Some(p)));

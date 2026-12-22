@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
+import { createNls } from './nls-plugin.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
@@ -96,8 +97,23 @@ const workerEntries = [
 const productMarker = '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/';
 let injected = false;
 const deferPlugin = createDeferPlugin({ repo, src, deferGroups });
+const nls = createNls({ repo, src });
 
-const createObsidiumPlugin = ({ handleWebMain }) => ({
+// Cambia un archivo de VS Code por texto propio: falla si el original ya no contiene lo esperado.
+const rewrite = (path, edits, label) => {
+	let text = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+	for (const [from, to] of edits) {
+		if (!text.includes(from)) {
+			throw new Error(`${label} ya no contiene: ${from}`);
+		}
+		text = text.replace(from, () => to);
+	}
+	return text;
+};
+
+// Todos los parches pasan por `nls.wrap`: con esbuild solo corre el primer `onLoad` que devuelve codigo.
+const createObsidiumPlugin = options => nls.wrap(createObsidiumPluginRaw(options));
+const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 	name: 'obsidium',
 	setup(build) {
 		const portWorkbench = resolve(repo, 'port/workbench');
@@ -153,6 +169,57 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 			}
 			return { contents: text.replace(from, () => from + `\tif (message.includes('V')) { message = message.replace(${VSCODE_NAME}, 'Obsidium'); }\n`), loader: 'ts' };
 		});
+		// Al elegir un idioma que no esta instalado, el servidor local lo instala desde la tienda antes de recargar (la version web solo guarda la cookie).
+		build.onLoad({ filter: /[\\/]localization[\\/]browser[\\/]localeService\.ts$/ }, args => ({
+			contents: rewrite(args.path, [
+				["import { ILogService } from '../../../../platform/log/common/log.js';\n", `import { ILogService } from '../../../../platform/log/common/log.js';
+import { IExtensionManagementService } from '../../../../platform/extensionManagement/common/extensionManagement.js';
+import { ILanguagePackService } from '../../../../platform/languagePacks/common/languagePacks.js';
+import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+`],
+				['\t\t@IProductService private readonly productService: IProductService\n\t) { }\n', `\t\t@IProductService private readonly productService: IProductService,
+		@IExtensionManagementService private readonly extensionManagementService: IExtensionManagementService,
+		@ILanguagePackService private readonly languagePackService: ILanguagePackService,
+		@IProgressService private readonly progressService: IProgressService
+	) { }
+`],
+				['\t\tif (locale) {\n\t\t\tlocaleStorage.setLocale(locale);', `\t\tif (locale && languagePackItem.galleryExtension && !(await this.languagePackService.getInstalledLanguages()).some(installed => installed.id === locale)) {
+			if (languagePackItem.galleryExtension.publisher.toLowerCase() !== 'ms-ceintl') {
+				await this.dialogService.info(localize('installDisplayLanguagePack', "Install the language pack extension {0} first.", languagePackItem.extensionId ?? locale));
+				return;
+			}
+			await this.progressService.withProgress(
+				{ location: ProgressLocation.Notification, title: localize('installingDisplayLanguage', "Installing {0} language support...", languagePackItem.label) },
+				() => this.extensionManagementService.installFromGallery(languagePackItem.galleryExtension!, { isMachineScoped: false })
+			);
+		}
+		if (locale) {
+			localeStorage.setLocale(locale);`],
+			], 'localeService.ts'),
+			loader: 'ts',
+		}));
+		// La version web da por vacia la lista de idiomas instalados: se leen de las extensiones instaladas, que son las del servidor local.
+		build.onLoad({ filter: /[\\/]languagePacks[\\/]browser[\\/]languagePacks\.ts$/ }, args => ({
+			contents: rewrite(args.path, [
+				["import { ILogService } from '../../log/common/log.js';\n", `import { ILogService } from '../../log/common/log.js';
+import { IExtensionManagementService } from '../../extensionManagement/common/extensionManagement.js';
+import { ExtensionType } from '../../extensions/common/extensions.js';
+`],
+				['\t\t@ILogService private readonly logService: ILogService\n\t) {', `\t\t@ILogService private readonly logService: ILogService,
+		@IExtensionManagementService private readonly extensionManagementService: IExtensionManagementService
+	) {`],
+				['\tgetInstalledLanguages(): Promise<ILanguagePackItem[]> {\n\t\treturn Promise.resolve([]);\n\t}', `\tasync getInstalledLanguages(): Promise<ILanguagePackItem[]> {
+		const items: ILanguagePackItem[] = [];
+		for (const extension of await this.extensionManagementService.getInstalled(ExtensionType.User)) {
+			for (const localization of extension.manifest.contributes?.localizations ?? []) {
+				items.push({ ...this.createQuickPickItem(localization.languageId, localization.localizedLanguageName ?? localization.languageName), extensionId: extension.identifier.id });
+			}
+		}
+		return items;
+	}`],
+			], 'languagePacks.ts'),
+			loader: 'ts',
+		}));
 		// En la version web todas las ventanas sin carpeta comparten identidad y heredan los paneles de la anterior.
 		// En el escritorio empiezan limpias: aqui, solo con el Explorador. Al recargar se conserva lo que hubiera.
 		build.onLoad({ filter: /[\\/]workbench[\\/]browser[\\/]layout\.ts$/ }, args => {
@@ -228,12 +295,12 @@ if (deferPlugin.chunkGroups.length > 0) {
 		splitting: true,
 		chunkNames: 'chunks/[name]-[hash]',
 		entryPoints: [{ in: join(src, 'src', `${workbenchEntry}.ts`), out: workbenchEntry }],
-		plugins: [deferPlugin.plugin, createObsidiumPlugin({ handleWebMain: false })],
+		plugins: [nls.wrap(deferPlugin.plugin), createObsidiumPlugin({ handleWebMain: false }), nls.plugin],
 	});
 	workerResult = await esbuild.build({
 		...commonBuildOptions,
 		entryPoints: workerEntries.map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
-		plugins: [createObsidiumPlugin({ handleWebMain: true })],
+		plugins: [createObsidiumPlugin({ handleWebMain: true }), nls.plugin],
 	});
 	await injectDeferredCssLoaders({
 		esbuild,
@@ -247,8 +314,9 @@ if (deferPlugin.chunkGroups.length > 0) {
 		...commonBuildOptions,
 		entryPoints: [workbenchEntry, ...workerEntries].map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
 		plugins: [
-			...(deferPlugin.hasAnyDefer ? [deferPlugin.plugin] : []),
+			...(deferPlugin.hasAnyDefer ? [nls.wrap(deferPlugin.plugin)] : []),
 			createObsidiumPlugin({ handleWebMain: !deferPlugin.hasAnyDefer }),
+			nls.plugin,
 		],
 	});
 }
@@ -256,6 +324,9 @@ if (deferPlugin.chunkGroups.length > 0) {
 if (!injected) {
 	throw new Error('product.ts ya no contiene el marcador de configuracion');
 }
+
+// Textos traducibles: indices definitivos en todos los JS (workers incluidos) y tablas para el servidor.
+nls.finalize(out, [wbResult, workerResult].filter(Boolean).flatMap(result => Object.keys(result.metafile.outputs)).filter(file => file.endsWith('.js')).map(file => resolve(src, file)));
 
 // Combinar metafiles para los informes.
 const meta = workerResult

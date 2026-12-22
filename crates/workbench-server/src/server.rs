@@ -5,6 +5,7 @@
 
 use crate::channel::{Channel, EventSink, IpcError, Lanes, Subscription};
 use crate::http::{self, Request};
+use crate::nls::{self, Nls};
 use crate::protocol::{
     Incoming, KEEP_ALIVE_INTERVAL, PAUSE_FRAME, Protocol, RECONNECTION_GRACE_TIME,
     RECONNECTION_SHORT_GRACE_TIME,
@@ -67,6 +68,7 @@ struct Shared {
     data_dir: PathBuf,
     token: String,
     secret_key: SecretKey,
+    nls: Nls,
     port: u16,
     enable_workspace_trust: bool,
     channels: HashMap<String, Arc<dyn Channel>>,
@@ -111,12 +113,14 @@ impl Server {
         let secret_key = SecretKey::load_or_create(&options.data_dir)?;
         let channels = (options.channels)(&format!("127.0.0.1:{port}"));
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let nls = Nls::new(options.workbench_dir.join("out"), options.data_dir.join("extensions"));
         let shared = Arc::new(Shared {
             workbench_dir: options.workbench_dir,
             exthost_entry: options.exthost_entry,
             data_dir: options.data_dir,
             token: options.token,
             secret_key,
+            nls,
             port,
             enable_workspace_trust: options.enable_workspace_trust,
             channels,
@@ -392,7 +396,22 @@ impl Shared {
                     ("Set-Cookie", secret_path.as_str()),
                     ("X-Frame-Options", "SAMEORIGIN"),
                 ];
-                http::respond(out, "200 OK", &headers, self.html().as_bytes())?;
+                http::respond(out, "200 OK", &headers, self.html_with(&self.nls_tag(request)).as_bytes())?;
+            }
+            // Textos del idioma elegido: el script que apunta `html_with`, validado por el ETag.
+            "/nls.js" => {
+                let Some(script) = request.param("l").and_then(|language| self.nls.script(language)) else {
+                    http::respond(out, "404 Not Found", &[], b"")?;
+                    return Ok(true);
+                };
+                let etag = format!("\"{}\"", script.tag);
+                let mut headers = vec![("Cache-Control", "no-cache"), ("ETag", etag.as_str())];
+                if request.header("if-none-match") == Some(etag.as_str()) {
+                    http::respond(out, "304 Not Modified", &headers, b"")?;
+                } else {
+                    headers.push(("Content-Type", "text/javascript"));
+                    http::respond(out, "200 OK", &headers, script.body.as_bytes())?;
+                }
             }
             // Prefijo `calidad-commit` del producto, ver `getServerRootPath`.
             "/vscode-remote-resource" | "/oss-dev/vscode-remote-resource" => {
@@ -443,7 +462,18 @@ impl Shared {
         Ok(true)
     }
 
+    /// Etiqueta `<script>` del idioma de la cookie si hay un paquete instalado; vacia (ingles) en cualquier otro caso.
+    fn nls_tag(&self, request: &Request) -> String {
+        let Some((language, tag)) = request.cookie(nls::COOKIE).and_then(|raw| self.nls.version(raw)) else { return String::new() };
+        format!("<script src=\"/nls.js?l={language}&v={tag}\"></script>\n")
+    }
+
+    #[cfg(test)]
     fn html(&self) -> String {
+        self.html_with("")
+    }
+
+    fn html_with(&self, nls: &str) -> String {
         let authority = self.authority();
         let config = json!({
             "remoteAuthority": authority,
@@ -473,7 +503,7 @@ impl Shared {
 </head>
 <body aria-label="">
 <script>performance.mark('code/didStartRenderer'); globalThis._VSCODE_FILE_ROOT = location.origin + '/static/out/';</script>
-<script type="module" src="/static/out/vs/code/browser/workbench/workbench.js"></script>
+{nls}<script type="module" src="/static/out/vs/code/browser/workbench/workbench.js"></script>
 </body>
 </html>
 "#,
@@ -1160,6 +1190,32 @@ mod tests {
         assert!(!same_secret("abc", "ab"));
         assert_eq!(encode_component("/c:/mi carpeta"), "/c%3A/mi%20carpeta");
         assert_eq!(html_attribute("\"<&"), "&quot;&lt;&amp;");
+    }
+
+    #[test]
+    fn nls_solo_con_paquete_instalado() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::bind(dir.path().to_path_buf(), dir.path().join("b.js"), dir.path().join("datos"), 0).unwrap();
+        let get = |cookie: &str| {
+            let raw = format!("GET / HTTP/1.1\r\nCookie: {cookie}\r\n\r\n");
+            Request::read(&mut raw.as_bytes()).unwrap().unwrap()
+        };
+        let english = server.shared.html();
+        assert_eq!(server.shared.nls_tag(&get("vscode.nls.locale=es")), "");
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/nls.keys.json"), r#"[["vs/a",["uno"]]]"#).unwrap();
+        std::fs::write(dir.path().join("out/nls.messages.json"), r#"["One"]"#).unwrap();
+        let pack = dir.path().join("datos/extensions/pack-es");
+        std::fs::create_dir_all(pack.join("t")).unwrap();
+        std::fs::write(pack.join("t/main.json"), r#"{"contents":{"vs/a":{"uno":"Uno"}}}"#).unwrap();
+        let manifest = r#"{"version":"1.0.0","contributes":{"localizations":[{"languageId":"es","translations":[{"id":"vscode","path":"./t/main.json"}]}]}}"#;
+        std::fs::write(pack.join("package.json"), manifest).unwrap();
+        let tag = server.shared.nls_tag(&get("a=b; vscode.nls.locale=es"));
+        assert!(tag.starts_with("<script src=\"/nls.js?l=es&v="), "{tag}");
+        let html = server.shared.html_with(&tag);
+        assert!(html.find("/nls.js").unwrap() < html.find("workbench.js").unwrap());
+        assert_eq!(server.shared.html_with(&server.shared.nls_tag(&get("vscode.nls.locale=en"))), english);
+        assert_eq!(server.shared.html_with(&server.shared.nls_tag(&get("vscode.nls.locale=../es"))), english);
     }
 
     #[test]
