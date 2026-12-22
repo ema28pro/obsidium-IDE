@@ -23,9 +23,23 @@ sus licencias:
      Copyright (c) Microsoft Corporation — Creative Commons Attribution 4.0
      (https://creativecommons.org/licenses/by/4.0/). Sin modificar.
 
-3. **CodeMirror** (MIT) — editor de la fase CodeMirror (rama legacy-codemirror).
-4. **Monaco Editor** (MIT) — el componente editor (código de VS Code).
-5. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
+3. **SideX** (https://github.com/Sidenai/sidex) — MIT
+   - Patrones de arrastre de barra de titulo, ventanas secundarias y estado de ventana
+     adaptados en `src-tauri/src/titlebar.js` y `src-tauri/src/workbench.rs`.
+   - Copyright (c) 2025 - present Siden Technologies Inc.
+
+4. **Veyra Studio** (https://github.com/fcopensource/veyraeditor) — MIT
+   - Patron de pantalla de arranque (splash) y dialogos nativos adaptado en `src-tauri/src/titlebar.js`
+     y `src-tauri/src/workbench/dialogs.rs`.
+   - Copyright (c) 2026 Vikram Singh.
+
+5. **DSCode** (https://github.com/dmware-net/dscode) — MIT
+   - Maquina de estados de arranque (`Booting`/`Ready`/`Error`) inspirada en `dscode/src/stores/startup.ts`.
+   - Copyright (c) 2024-2026 DSCode Contributors.
+
+6. **CodeMirror** (MIT) — editor de la fase CodeMirror (rama legacy-codemirror).
+7. **Monaco Editor** (MIT) — el componente editor (código de VS Code).
+8. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
    Rust/npm según sus licencias (MIT/Apache-2.0), listadas en
    Cargo.lock y package-lock.json.
 

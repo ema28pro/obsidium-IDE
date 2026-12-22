@@ -1,13 +1,55 @@
 // Empaqueta el workbench web real de VS Code en out-workbench/ (con marca Obsidium).
-// Uso: bun port/tools/build/build-workbench.mjs   (lee VSCODE_SRC; por defecto el de .cargo/config.toml)
-import * as esbuild from 'esbuild';
+// Uso: bun port/tools/build/build-workbench.mjs   (lee VSCODE_SRC y OBSIDIUM_DEFER)
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, globSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
 	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]);
+
+// Valor por defecto de OBSIDIUM_DEFER (vacio = bundle original sin diferir nada).
+const DEFER_DEFAULT = '';
+const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
+
+const findEsbuildBinary = () => {
+	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
+		return process.env.ESBUILD_BINARY_PATH;
+	}
+	const candidates = [
+		join(repo, 'node_modules/@esbuild/win32-x64/esbuild.exe'),
+		join(src, 'node_modules/.pnpm/@esbuild+win32-x64@0.28.1/node_modules/@esbuild/win32-x64/esbuild.exe'),
+		join(src, 'extensions/node_modules/@esbuild/win32-x64/esbuild.exe'),
+	];
+	for (const candidate of candidates) {
+		try {
+			if (existsSync(candidate)) {
+				return candidate;
+			}
+		} catch {}
+	}
+	return undefined;
+};
+const loadEsbuild = () => {
+	const bin = findEsbuildBinary();
+	if (bin) {
+		process.env.ESBUILD_BINARY_PATH = bin;
+	}
+	for (const base of [join(repo, 'package.json'), join(src, 'extensions/package.json'), join(src, 'package.json')]) {
+		if (!existsSync(base)) {
+			continue;
+		}
+		try {
+			return createRequire(base)('esbuild');
+		} catch (error) {
+			console.warn(`esbuild no cargo desde ${base}: ${error?.message ?? error}`);
+		}
+	}
+	throw new Error('No se encontro esbuild en node_modules ni en VSCODE_SRC/extensions');
+};
+const esbuild = loadEsbuild();
 const root = join(repo, 'out-workbench');
 const out = join(root, 'out');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -32,8 +74,8 @@ for (const key of ['commit', 'quality', 'updateUrl', 'downloadUrl', 'releaseNote
 }
 
 // --- Fuentes
-const entries = [
-	'vs/code/browser/workbench/workbench',
+const workbenchEntry = 'vs/code/browser/workbench/workbench';
+const workerEntries = [
 	'vs/editor/common/services/editorWebWorkerMain',
 	'vs/workbench/api/worker/extensionHostWorkerMain',
 	'vs/workbench/contrib/notebook/common/services/notebookWebWorkerMain',
@@ -47,8 +89,47 @@ const entries = [
 ];
 const productMarker = '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/';
 let injected = false;
-await esbuild.build({
-	entryPoints: entries.map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
+const deferPlugin = createDeferPlugin({ repo, src, deferGroups });
+
+const createObsidiumPlugin = ({ handleWebMain }) => ({
+	name: 'obsidium',
+	setup(build) {
+		const portWorkbench = resolve(repo, 'port/workbench');
+		const codicon = realpathSync(join(src, 'node_modules/@vscode/codicons/dist/codicon.ttf'));
+		build.onResolve({ filter: /codicon\.ttf$/ }, () => ({ path: codicon }));
+		build.onResolve({ filter: /^vs\// }, args => {
+			if (resolve(args.resolveDir).startsWith(portWorkbench) || resolve(args.importer).startsWith(portWorkbench)) {
+				return { path: join(src, 'src', args.path.replace(/\.js$/, '.ts')) };
+			}
+		});
+		build.onLoad({ filter: /[\\/]platform[\\/]product[\\/]common[\\/]product\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			injected = text.includes(productMarker);
+			return { contents: text.replace(productMarker, () => JSON.stringify(product).slice(1, -1)), loader: 'ts' };
+		});
+		if (handleWebMain) {
+			build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
+				const text = readFileSync(args.path, 'utf8');
+				const zoomPath = join(portWorkbench, 'zoomActions.ts').replaceAll('\\', '/');
+				return { contents: `${text}\nimport ${JSON.stringify(zoomPath)};\n`, loader: 'ts' };
+			});
+		}
+		build.onLoad({ filter: /[\\/]workbench[\\/]services[\\/]dialogs[\\/]browser[\\/]fileDialogService\.ts$/ }, () => ({
+			contents: readFileSync(join(portWorkbench, 'fileDialogService.ts'), 'utf8'),
+			loader: 'ts',
+			resolveDir: portWorkbench,
+		}));
+		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
+		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
+		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
+			contents: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><image width="64" height="64" href="data:image/png;base64,${icon}"/></svg>`,
+			loader: 'file',
+		}));
+	},
+});
+
+const commonBuildOptions = {
+	metafile: true,
 	outdir: out, absWorkingDir: src,
 	bundle: true, minify: true, treeShaking: true,
 	format: 'esm', platform: 'neutral', target: ['es2024'], packages: 'external',
@@ -56,31 +137,231 @@ await esbuild.build({
 	loader: { '.ttf': 'file', '.svg': 'file', '.png': 'file', '.sh': 'file' },
 	assetNames: 'media/[name]',
 	tsconfigRaw: { compilerOptions: { experimentalDecorators: true, useDefineForClassFields: false } },
-	plugins: [{
-		name: 'obsidium',
-		setup(build) {
-			const codicon = realpathSync(join(src, 'node_modules/@vscode/codicons/dist/codicon.ttf'));
-			build.onResolve({ filter: /codicon\.ttf$/ }, () => ({ path: codicon }));
-			build.onLoad({ filter: /[\\/]platform[\\/]product[\\/]common[\\/]product\.ts$/ }, args => {
-				const text = readFileSync(args.path, 'utf8');
-				injected = text.includes(productMarker);
-				return { contents: text.replace(productMarker, () => JSON.stringify(product).slice(1, -1)), loader: 'ts' };
-			});
-			// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
-			const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
-			build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
-				contents: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><image width="64" height="64" href="data:image/png;base64,${icon}"/></svg>`,
-				loader: 'file',
-			}));
-		},
-	}],
-});
+};
+
+let wbResult;
+let workerResult;
+if (deferPlugin.chunkGroups.length > 0) {
+	// Cuando hay chunks diferidos, empaquetar el workbench con splitting separado de los workers
+	// para que los workers sigan siendo archivos autocontenidos.
+	wbResult = await esbuild.build({
+		...commonBuildOptions,
+		splitting: true,
+		chunkNames: 'chunks/[name]-[hash]',
+		entryPoints: [{ in: join(src, 'src', `${workbenchEntry}.ts`), out: workbenchEntry }],
+		plugins: [deferPlugin.plugin, createObsidiumPlugin({ handleWebMain: false })],
+	});
+	workerResult = await esbuild.build({
+		...commonBuildOptions,
+		entryPoints: workerEntries.map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
+		plugins: [createObsidiumPlugin({ handleWebMain: true })],
+	});
+	await injectDeferredCssLoaders({
+		esbuild,
+		src,
+		out,
+		metafile: wbResult.metafile,
+		obsidiumPlugin: createObsidiumPlugin({ handleWebMain: false }),
+	});
+} else {
+	wbResult = await esbuild.build({
+		...commonBuildOptions,
+		entryPoints: [workbenchEntry, ...workerEntries].map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
+		plugins: [
+			...(deferPlugin.hasAnyDefer ? [deferPlugin.plugin] : []),
+			createObsidiumPlugin({ handleWebMain: !deferPlugin.hasAnyDefer }),
+		],
+	});
+}
+
 if (!injected) {
 	throw new Error('product.ts ya no contiene el marcador de configuracion');
 }
 
+// Combinar metafiles para los informes.
+const meta = workerResult
+	? {
+		inputs: { ...workerResult.metafile.inputs, ...wbResult.metafile.inputs },
+		outputs: { ...workerResult.metafile.outputs, ...wbResult.metafile.outputs },
+	}
+	: wbResult.metafile;
+
+// --- Informe de peso, tamano de carga inicial, chunks diferidos y cadenas de importacion estatica.
+{
+	const outputs = Object.entries(meta.outputs);
+	const lines = [];
+	for (const [file, info] of outputs) {
+		if (!file.endsWith('.js')) {
+			continue;
+		}
+		const groups = new Map();
+		for (const [input, { bytesInOutput }] of Object.entries(info.inputs)) {
+			const m = input.replaceAll('\\', '/').match(/src\/vs\/(workbench\/(?:contrib|services|api)\/[^/]+|[^/]+\/[^/]+)/);
+			const key = m ? m[1] : input.includes('node_modules') ? 'node_modules' : 'other';
+			groups.set(key, (groups.get(key) ?? 0) + bytesInOutput);
+		}
+		lines.push(`${file} ${(info.bytes / 1048576).toFixed(2)} MB`);
+		for (const [key, bytes] of [...groups].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
+			lines.push(`  ${(bytes / 1048576).toFixed(3)} MB  ${key}`);
+		}
+	}
+	writeFileSync(join(repo, '.agent/peso-workbench.txt'), lines.join('\n'));
+	writeFileSync(join(repo, '.agent/meta-workbench.json'), JSON.stringify(meta));
+
+	// Calcular carga inicial (workbench.js + imports estaticos) y chunks diferidos.
+	const wbMeta = wbResult.metafile;
+	const wbOutKey = Object.keys(wbMeta.outputs).find(k => k.replaceAll('\\', '/').endsWith('/vs/code/browser/workbench/workbench.js'));
+	if (wbOutKey) {
+		const initialOutputs = new Set([wbOutKey]);
+		const queue = [wbOutKey];
+		const dynamicRoots = new Set();
+		while (queue.length) {
+			const cur = queue.shift();
+			const info = wbMeta.outputs[cur];
+			if (!info) continue;
+			for (const imp of info.imports ?? []) {
+				if (imp.external || !wbMeta.outputs[imp.path]) continue;
+				if (imp.kind === 'dynamic-import') {
+					dynamicRoots.add(imp.path);
+				} else if (!initialOutputs.has(imp.path)) {
+					initialOutputs.add(imp.path);
+					queue.push(imp.path);
+				}
+			}
+		}
+		const initialBytes = [...initialOutputs].reduce((s, k) => s + wbMeta.outputs[k].bytes, 0);
+		const wbCssKey = wbMeta.outputs[wbOutKey]?.cssBundle;
+		const initialCssBytes = wbCssKey ? (wbMeta.outputs[wbCssKey]?.bytes ?? 0) : 0;
+		const deferLabel = deferGroups.size ? [...deferGroups].join(',') : '(ninguno)';
+		console.log(`OBSIDIUM_DEFER=${deferLabel}`);
+		console.log(`carga inicial: ${(initialBytes / 1048576).toFixed(2)} MB JS (${initialOutputs.size} archivo(s)) + ${(initialCssBytes / 1048576).toFixed(2)} MB CSS`);
+		const accountedDeferred = new Set();
+		for (const dyn of [...dynamicRoots].sort()) {
+			const seen = new Set([dyn]);
+			const dq = [dyn];
+			while (dq.length) {
+				const c = dq.shift();
+				for (const imp of wbMeta.outputs[c]?.imports ?? []) {
+					if (!imp.external && wbMeta.outputs[imp.path] && imp.kind !== 'dynamic-import' && !initialOutputs.has(imp.path) && !seen.has(imp.path)) {
+						seen.add(imp.path);
+						dq.push(imp.path);
+					}
+				}
+			}
+			for (const s of seen) accountedDeferred.add(s);
+			const dynBytes = wbMeta.outputs[dyn].bytes;
+			const totalWithDeps = [...seen].reduce((s, k) => s + wbMeta.outputs[k].bytes, 0);
+			const cssBytes = [...seen].reduce((s, k) => s + (wbMeta.outputs[k].cssBundle ? (wbMeta.outputs[wbMeta.outputs[k].cssBundle]?.bytes ?? 0) : 0), 0);
+			const extra = seen.size > 1 ? ` (con deps compartidas: ${(totalWithDeps / 1048576).toFixed(2)} MB en ${seen.size} archivo(s))` : '';
+			const cssNote = cssBytes > 0 ? ` + ${(cssBytes / 1048576).toFixed(2)} MB CSS` : '';
+			console.log(`  chunk diferido ${dyn.split('/').pop()}: ${(dynBytes / 1048576).toFixed(2)} MB JS${extra}${cssNote}`);
+		}
+		const allDeferredUniqueBytes = [...accountedDeferred].reduce((s, k) => s + wbMeta.outputs[k].bytes, 0);
+		if (accountedDeferred.size > 0) {
+			console.log(`total diferido (unico): ${(allDeferredUniqueBytes / 1048576).toFixed(2)} MB JS en ${accountedDeferred.size} archivo(s)`);
+			// Desglose por grupo dentro de los chunks diferidos
+			const normPath = p => p.replaceAll('\\', '/');
+			const groupPreds = {
+				chat: p => /src\/vs\/workbench\/contrib\/(chat|chatWindow|inlineChat|agentsVoice|imageCarousel|terminalContrib\/(?:chat|chatAgentTools|voice))\//.test(p) || /mainThread(Chat|LanguageModel|AgentEditor)/.test(p),
+				sessions: p => /src\/vs\/workbench\/contrib\/(sessions|sessionChanges)\//.test(p),
+				agenthost: p => /src\/vs\/(platform|workbench\/services)\/agentHost\//.test(p) || /mainThread(BrowserTunnelProxy|RemoteAgentHosts)/.test(p),
+				notebook: p => /src\/vs\/workbench\/contrib\/(notebook|interactive|replNotebook)\//.test(p) || /mainThread(Notebook|Interactive)/.test(p),
+				debug: p => /src\/vs\/workbench\/contrib\/debug\//.test(p) || /mainThreadDebug/.test(p),
+				testing: p => /src\/vs\/workbench\/contrib\/testing\//.test(p) || /mainThreadTesting/.test(p),
+				mcp: p => /src\/vs\/(workbench\/contrib|workbench\/services|platform)\/mcp\//.test(p) || /mainThreadMcp/.test(p),
+			};
+			const deferredByGroup = new Map();
+			let otherDeferredBytes = 0;
+			for (const outKey of accountedDeferred) {
+				for (const [inp, { bytesInOutput }] of Object.entries(wbMeta.outputs[outKey].inputs)) {
+					const np = normPath(inp);
+					let matched = false;
+					for (const [g, pred] of Object.entries(groupPreds)) {
+						if (pred(np)) {
+							deferredByGroup.set(g, (deferredByGroup.get(g) ?? 0) + bytesInOutput);
+							matched = true;
+							break;
+						}
+					}
+					if (!matched) {
+						otherDeferredBytes += bytesInOutput;
+					}
+				}
+			}
+			for (const [g, bytes] of [...deferredByGroup.entries()].sort((a, b) => b[1] - a[1])) {
+				console.log(`    desglose ${g}: ${(bytes / 1048576).toFixed(2)} MB`);
+			}
+			if (otherDeferredBytes > 10240) {
+				console.log(`    desglose otros exclusivos (transitivos): ${(otherDeferredBytes / 1048576).toFixed(2)} MB`);
+			}
+		}
+
+		// Analizar aristas de frontera en wbMeta.inputs para los grupos candidatos a diferir.
+		const initialInputs = new Set();
+		const initialInputBytes = new Map();
+		for (const outKey of initialOutputs) {
+			for (const [inp, { bytesInOutput }] of Object.entries(wbMeta.outputs[outKey].inputs)) {
+				initialInputs.add(inp);
+				initialInputBytes.set(inp, (initialInputBytes.get(inp) ?? 0) + bytesInOutput);
+			}
+		}
+		const norm = p => p.replaceAll('\\', '/');
+		const groups = {
+			chat: p => /src\/vs\/workbench\/contrib\/(chat|chatWindow|inlineChat|agentsVoice|imageCarousel)\//.test(p),
+			sessions: p => /src\/vs\/workbench\/contrib\/(sessions|sessionChanges)\//.test(p),
+			agentHost: p => /src\/vs\/(platform|workbench\/services)\/agentHost\//.test(p),
+			mcp: p => /src\/vs\/(workbench\/contrib|workbench\/services|platform)\/mcp\//.test(p),
+			notebook: p => /src\/vs\/workbench\/contrib\/(notebook|interactive|replNotebook)\//.test(p),
+			debug: p => /src\/vs\/workbench\/contrib\/debug\//.test(p),
+			testing: p => /src\/vs\/workbench\/contrib\/testing\//.test(p),
+		};
+		const chainLines = [];
+		for (const [name, pred] of Object.entries(groups)) {
+			let groupBytes = 0;
+			let groupFiles = 0;
+			for (const inp of initialInputs) {
+				if (pred(norm(inp))) {
+					groupBytes += initialInputBytes.get(inp) ?? 0;
+					groupFiles++;
+				}
+			}
+			const edges = new Map();
+			for (const inp of initialInputs) {
+				const nInp = norm(inp);
+				if (pred(nInp)) continue;
+				for (const imp of wbMeta.inputs[inp]?.imports ?? []) {
+					if (imp.external || imp.kind === 'dynamic-import') continue;
+					if (initialInputs.has(imp.path) && pred(norm(imp.path))) {
+						if (!edges.has(nInp)) edges.set(nInp, new Set());
+						edges.get(nInp).add(norm(imp.path));
+					}
+				}
+			}
+			chainLines.push(`\n=== GROUP ${name}: ${(groupBytes / 1048576).toFixed(3)} MB (${groupFiles} files in initial load), ${edges.size} external importers ===`);
+			const topFiles = [...initialInputs]
+				.filter(inp => pred(norm(inp)))
+				.map(inp => [norm(inp), initialInputBytes.get(inp) ?? 0])
+				.sort((a, b) => b[1] - a[1])
+				.slice(0, 15);
+			if (topFiles.length) {
+				chainLines.push('  TOP FILES STILL IN INITIAL LOAD:');
+				for (const [f, b] of topFiles) {
+					chainLines.push(`    ${(b / 1024).toFixed(1).padStart(7)} KB  ${f}`);
+				}
+			}
+			for (const [importer, targets] of [...edges.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+				chainLines.push(`  IMPORTER: ${importer}`);
+				for (const t of [...targets].sort()) {
+					chainLines.push(`    -> ${t}`);
+				}
+			}
+		}
+		writeFileSync(join(repo, '.agent/import-chains.txt'), chainLines.join('\n'));
+	}
+}
+
 // --- Recursos que se cargan por URL
-const copy = (from, to) => { mkdirSync(dirname(to), { recursive: true }); cpSync(from, to, { recursive: true, dereference: true }); };
+const copy = (from, to) => { mkdirSync(dirname(to), { recursive: true }); cpSync(realpathSync(from), to, { recursive: true, dereference: true }); };
 for (const pattern of [
 	'vs/editor/common/languages/{highlights,injections}/*.scm',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',

@@ -151,6 +151,8 @@ export const settingsAndKeybindings = {
         abWidth: ab ? Math.round(ab.getBoundingClientRect().width * 10) / 10 : null,
         dpr: window.devicePixelRatio,
         innerWidth: window.innerWidth,
+        // Fuera de Tauri no hay ventana que ampliar: el workbench solo publica el factor.
+        factor: getComputedStyle(document.documentElement).getPropertyValue('--obsidium-zoom-factor') || '1',
       };
     })()`);
 
@@ -160,7 +162,7 @@ export const settingsAndKeybindings = {
     // Buscar si View: Zoom In existe en la paleta de comandos
     let zoomInError = null;
     try {
-      await ctx.runCommand('View: Zoom In', '^View: Zoom In$', 5000);
+      await ctx.runCommand('View: Zoom In', '^View: Zoom In\\b', 5000);
       await ctx.sleep(600);
     } catch (e) {
       zoomInError = e.message;
@@ -172,7 +174,7 @@ export const settingsAndKeybindings = {
     // Probar tambien atajo Ctrl+= y View: Zoom Out
     let zoomOutError = null;
     try {
-      await ctx.runCommand('View: Zoom Out', '^View: Zoom Out$', 5000);
+      await ctx.runCommand('View: Zoom Out', '^View: Zoom Out\\b', 5000);
       await ctx.sleep(600);
     } catch (e) {
       zoomOutError = e.message;
@@ -191,6 +193,7 @@ export const settingsAndKeybindings = {
       z1.sbHeight !== z0.sbHeight ||
       z1.abWidth !== z0.abWidth ||
       z1.dpr !== z0.dpr ||
+      z1.factor !== z0.factor ||
       z1.innerWidth !== z0.innerWidth
     );
     assert(zoomInChanged, `View: Zoom In no produjo ningun cambio de zoom (antes=${JSON.stringify(z0)}, despues=${JSON.stringify(z1)})`);

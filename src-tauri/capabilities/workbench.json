@@ -2,9 +2,11 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "workbench",
   "description": "El workbench solo puede manejar los botones de su propia ventana",
-  "windows": ["workbench"],
+  "windows": ["workbench*"],
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": [
+    "workbench:default",
+    "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
