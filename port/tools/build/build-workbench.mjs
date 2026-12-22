@@ -119,6 +119,16 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 			loader: 'ts',
 			resolveDir: portWorkbench,
 		}));
+		// El servidor es este mismo equipo: `Local`, como en el escritorio, y no 127.0.0.1:28549.
+		build.onLoad({ filter: /[\\/]services[\\/]label[\\/]common[\\/]labelService\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			const from = "formatter?.workspaceSuffix || authority || ''";
+			if (!text.includes(from)) {
+				throw new Error('labelService.ts ya no contiene la etiqueta del equipo');
+			}
+			const to = `formatter?.workspaceSuffix || (scheme === 'vscode-remote' && authority ? 'Local' : authority) || ''`;
+			return { contents: text.replace(from, () => to), loader: 'ts' };
+		});
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
 		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
