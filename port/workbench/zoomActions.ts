@@ -147,3 +147,22 @@ registerAction2(class ObsidiumZoomResetAction extends Action2 {
 		return applyZoom(0);
 	}
 });
+
+// Como en el escritorio, pero solo donde el usuario lo ha permitido (archivo `devtools` en sus datos).
+if ((window as unknown as { __OBSIDIUM_DEVTOOLS__?: boolean }).__OBSIDIUM_DEVTOOLS__) {
+	registerAction2(class ObsidiumToggleDevToolsAction extends Action2 {
+		constructor() {
+			super({
+				id: 'workbench.action.toggleDevTools',
+				title: localize2('toggleDevTools', 'Toggle Developer Tools'),
+				category: Categories.Developer,
+				f1: true,
+				menu: { id: MenuId.MenubarHelpMenu, group: '5_tools', order: 1 },
+			});
+		}
+
+		override async run(): Promise<void> {
+			await tauriInternals()?.invoke('plugin:workbench|toggle_devtools', {});
+		}
+	});
+}

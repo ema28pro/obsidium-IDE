@@ -1,6 +1,10 @@
 // La ventana no tiene barra de Windows: el workbench dibuja la suya como en una PWA con
 // `windowControlsOverlay`, y aqui se ponen los botones y el arrastre nativo.
 (() => {
+	// WebView2 tambien lo ejecuta dentro de los iframes: los paneles de extensiones no son la ventana.
+	if (window !== window.top) {
+		return;
+	}
 	const BUTTONS = 138, HEIGHT = 35;
 	const DRAG_THRESHOLD = 4;
 	const currentZoom = () => {

@@ -155,6 +155,25 @@ fn save_theme(
     Ok(())
 }
 
+/// Herramientas de desarrollador: solo si existe el archivo `devtools` en la carpeta de datos.
+fn devtools_allowed(app: &AppHandle) -> bool {
+    app.path().app_data_dir().is_ok_and(|dir| dir.join("workbench/devtools").is_file())
+}
+
+#[tauri::command]
+fn toggle_devtools(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_workbench_window(&window)?;
+    if !devtools_allowed(&app) {
+        return Err("herramientas de desarrollador desactivadas".into());
+    }
+    if window.is_devtools_open() {
+        window.close_devtools();
+    } else {
+        window.open_devtools();
+    }
+    Ok(())
+}
+
 /// Crea otra ventana del workbench desde un hilo aparte para evitar el interbloqueo de WebView2.
 fn spawn_workbench_window(app: AppHandle, url: tauri::Url) {
     std::thread::spawn(move || {
@@ -223,8 +242,9 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
     let token = runtime.token.clone();
     let app_handle = app.clone();
     let light_ibeam_fix = cursor::needs_light_theme_ibeam_fix();
+    let devtools = devtools_allowed(app);
     let init_boot_script = format!(
-        "window.__OBSIDIUM_INITIAL_ZOOM__ = {initial_zoom}; window.__OBSIDIUM_THEME_BG__ = {bg}; window.__OBSIDIUM_ICON_URL__ = {icon}; window.__OBSIDIUM_LIGHT_IBEAM_FIX__ = {light_ibeam_fix};",
+        "window.__OBSIDIUM_INITIAL_ZOOM__ = {initial_zoom}; window.__OBSIDIUM_THEME_BG__ = {bg}; window.__OBSIDIUM_ICON_URL__ = {icon}; window.__OBSIDIUM_LIGHT_IBEAM_FIX__ = {light_ibeam_fix}; window.__OBSIDIUM_DEVTOOLS__ = {devtools};",
         bg = serde_json::to_string(&theme_bg).unwrap_or_else(|_| "\"#1f1f1f\"".into()),
         icon = serde_json::to_string(icon_data_url()).unwrap_or_else(|_| "\"\"".into()),
     );
@@ -240,6 +260,7 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         .background_color(tauri::window::Color(bg_r, bg_g, bg_b, 255))
         .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
         .visible(false)
+        .devtools(devtools)
         .initialization_script(init_boot_script)
         .initialization_script(include_str!("titlebar.js"))
         .initialization_script(include_str!("snap.js"))
@@ -370,6 +391,7 @@ pub fn run(folder: Option<PathBuf>) {
             dialogs::pick_save,
             open_window,
             save_theme,
+            toggle_devtools,
             snap::update_maximize_rect,
         ])
         .build();

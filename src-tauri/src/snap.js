@@ -1,6 +1,10 @@
 // Rastrea la posicion del boton maximizar (.window-max-restore) y la envia a Rust
 // para colocar el HWND transparente que activa Windows 11 Snap Layouts (HTMAXBUTTON).
 (() => {
+	// WebView2 tambien lo ejecuta dentro de los iframes: los paneles de extensiones no son la ventana.
+	if (window !== window.top) {
+		return;
+	}
 	const BUTTON_SELECTOR = '.part.titlebar .titlebar-right .window-controls-container .window-max-restore';
 	const STYLE_ID = 'obsidium-snap-layout-style';
 

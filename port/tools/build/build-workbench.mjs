@@ -129,6 +129,20 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 			const to = `formatter?.workspaceSuffix || (scheme === 'vscode-remote' && authority ? 'Local' : authority) || ''`;
 			return { contents: text.replace(from, () => to), loader: 'ts' };
 		});
+		// Las extensiones viven todas en el servidor local: sin el apartado `Browser` de la version web.
+		build.onLoad({ filter: /[\\/]extensionManagement[\\/]common[\\/]extensionManagementServerService\.ts$/ }, args => {
+			let text = readFileSync(args.path, 'utf8');
+			for (const [from, to] of [
+				['if (isWeb) {', 'if (isWeb && !remoteAgentConnection) {'],
+				['throw new Error(`Invalid Extension', 'if (this.remoteExtensionManagementServer) { return this.remoteExtensionManagementServer; }\n\t\tthrow new Error(`Invalid Extension'],
+			]) {
+				if (!text.includes(from)) {
+					throw new Error('extensionManagementServerService.ts ya no contiene: ' + from);
+				}
+				text = text.replace(from, () => to);
+			}
+			return { contents: text, loader: 'ts' };
+		});
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
 		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
@@ -411,4 +425,8 @@ for (const name of readdirSync(join(src, 'extensions'))) {
 	}
 }
 writeFileSync(join(root, 'product.json'), JSON.stringify(product, null, '\t'));
+// `env.appRoot` es out-exthost: hay extensiones que leen ahi el product.json.
+if (existsSync(join(repo, 'out-exthost'))) {
+	writeFileSync(join(repo, 'out-exthost/product.json'), JSON.stringify(product, null, '\t'));
+}
 console.log(`out-workbench listo: ${extensions} extensiones declarativas`);
