@@ -15,6 +15,7 @@ members = [
     "crates/rscode-search",
     "crates/rscode-storage",
     "crates/rscode-exthost",
+    "crates/workbench-server",
     "src-tauri",
 ]
 

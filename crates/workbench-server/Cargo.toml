@@ -1,0 +1,13 @@
+[package]
+name = "workbench-server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Servidor local que habla el protocolo remoto de VS Code con el workbench web"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+notify = "8"
+
+[dev-dependencies]
+tempfile = "3"

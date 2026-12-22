@@ -9,3 +9,5 @@ src-tauri/gen/
 out/reports/
 
 out-exthost/
+
+out-workbench/
