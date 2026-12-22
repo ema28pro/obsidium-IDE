@@ -5,7 +5,7 @@ import path from 'node:path';
 
 export const WORKTREE = path.resolve(import.meta.dirname, '../../..');
 export const E2E_DIR = path.join(WORKTREE, '.e2e');
-export const OBSIDIUM_ROOT = process.env.OBSIDIUM_ROOT || 'C:/Users/usuario/Desktop/obsidium';
+export const OBSIDIUM_ROOT = process.env.OBSIDIUM_ROOT || WORKTREE;
 export const EDGE_EXE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 export const SERVER_EXE = path.join(OBSIDIUM_ROOT, 'target/debug/workbench-server.exe');
 export const WORKBENCH_DIR = path.join(OBSIDIUM_ROOT, 'out-workbench');

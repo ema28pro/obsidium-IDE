@@ -9,7 +9,7 @@ const WORKTREE = path.resolve(import.meta.dirname, '../../..');
 const PARITY_DIR = path.join(WORKTREE, '.parity');
 const EXT_DIR = path.join(PARITY_DIR, 'ext');
 const TESTS_DIR = path.join(EXT_DIR, 'out/singlefolder-tests');
-const OBSIDIUM_ROOT = process.env.OBSIDIUM_ROOT || 'C:/Users/usuario/Desktop/obsidium';
+const OBSIDIUM_ROOT = process.env.OBSIDIUM_ROOT || WORKTREE;
 const CODE_EXE = path.join(process.env.LOCALAPPDATA || '', 'Programs/Microsoft VS Code/Code.exe');
 const EDGE_EXE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 
