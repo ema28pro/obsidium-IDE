@@ -80,9 +80,16 @@ export const settingsAndKeybindings = {
       await ctx.typeText('editor.fontSize');
       await ctx.sleep(800);
 
-      const inputExpr = `document.querySelector('.settings-editor .setting-item-number input, .settings-editor [data-setting-id="editor.fontSize"] input, .settings-editor .settings-tree-container input.input')`;
+      const inputExpr = `(() => {
+        const items = [...document.querySelectorAll('.settings-editor .setting-item-contents')];
+        const exact = items.find(el => {
+          const title = (el.querySelector('.setting-item-title')?.innerText || el.innerText.split('\\n')[0] || '').replace(/\\s+/g, ' ').trim();
+          return /^Editor:\\s*Font Size$/i.test(title);
+        });
+        return exact ? exact.querySelector('input') : null;
+      })()`;
       const foundInput = await ctx.until(`!!(${inputExpr})`, 6000);
-      assert(foundInput, 'No se encontro el campo editor.fontSize en Ajustes UI');
+      assert(foundInput, 'No se encontro el campo exacto Editor: Font Size en Ajustes UI');
 
       const beforeVal = await ctx.ev(`(${inputExpr})?.value`);
       if (newVal !== null) {
@@ -91,30 +98,33 @@ export const settingsAndKeybindings = {
         await ctx.key('a', 'KeyA', 65, 2);
         await ctx.key('Backspace', 'Backspace', 8, 0);
         await ctx.typeText(String(newVal));
+        await ctx.sleep(200);
         await ctx.key('Enter', 'Enter', 13, 0, '\r');
         await ctx.key('Tab', 'Tab', 9, 0);
         await ctx.sleep(1200);
       }
       const afterVal = await ctx.ev(`(${inputExpr})?.value`);
-      // Cerrar el modal de Ajustes antes de continuar
-      await ctx.click(`document.querySelector('.modal-editor-part .action-label[aria-label*="Close"], .modal-editor-part .codicon-close')`, 2000);
-      await ctx.sleep(300);
-      await ctx.key('Escape', 'Escape', 27, 0);
-      await ctx.sleep(300);
+      // Cerrar la vista/modal de Ajustes de forma fiable
+      const closeBtnExpr = `document.querySelector('.modal-editor-part a.action-label[aria-label*="Close"], .modal-editor-part .codicon-close, .settings-editor .codicon-close')`;
+      await ctx.click(closeBtnExpr, 2000);
+      await ctx.sleep(250);
+      for (let i = 0; i < 3; i++) {
+        const stillOpen = await ctx.ev(`!!document.querySelector('.settings-editor')`);
+        if (!stillOpen) break;
+        await ctx.key('Escape', 'Escape', 27, 0);
+        await ctx.sleep(250);
+      }
       return { beforeVal, afterVal };
     };
 
     // 1. Cambiar editor.fontSize a 19 en la UI de Ajustes
     const { beforeVal, afterVal } = await setFontSizeInUi(19);
-    const userSettingsPath = path.join(ctx.dataDir, 'User', 'settings.json');
-    const diskSettingsBeforeReload = fs.existsSync(userSettingsPath) ? fs.readFileSync(userSettingsPath, 'utf8') : null;
-    ctx.note(`editor.fontSize UI antes=${beforeVal}, despues=${afterVal}, User/settings.json=${JSON.stringify(diskSettingsBeforeReload)}`);
+    ctx.note(`editor.fontSize UI antes=${beforeVal}, despues=${afterVal}`);
 
-    // 2. Recargar pagina y comprobar que el ajuste sigue en 19
+    // 2. Recargar pagina y comprobar que el ajuste sigue en 19 (guardado en IndexedDB del navegador)
     await ctx.reload();
     const afterReload = await setFontSizeInUi(null);
-    const diskSettingsAfterReload = fs.existsSync(userSettingsPath) ? fs.readFileSync(userSettingsPath, 'utf8') : null;
-    ctx.note(`tras recargar: editor.fontSize UI=${afterReload.afterVal}, User/settings.json=${JSON.stringify(diskSettingsAfterReload)}`);
+    ctx.note(`tras recargar: editor.fontSize UI=${afterReload.afterVal}`);
 
     // Abrir muestra.txt y verificar font-size real renderizado en el editor
     await ctx.openInExplorer('muestra.txt');

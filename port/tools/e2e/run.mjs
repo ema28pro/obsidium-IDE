@@ -10,7 +10,7 @@ import {
 import { diffExternalChange, stageTwoHunks } from './scenarios/git.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
 import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
-import { terminalProfiles, terminalSurvives } from './scenarios/terminal.mjs';
+import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
 import { extensionUninstall } from './scenarios/extensions.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
 import { markdownPreview, settingsAndKeybindings } from './scenarios/ui.mjs';
@@ -26,6 +26,7 @@ const ALL_SCENARIOS = [
   altgrAndSpanish,
   terminalProfiles,
   terminalSurvives,
+  terminalReload,
   extensionUninstall,
   fileOps,
   markdownPreview,

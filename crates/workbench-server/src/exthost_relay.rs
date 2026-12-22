@@ -20,10 +20,10 @@ const GRACE: Duration = Duration::from_secs(6);
 /// Frame `Pause` de PersistentProtocol: el cliente no envia nada hasta el `Resume` del host.
 const PAUSE: [u8; 13] = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-pub(crate) fn run(entry: &Path, reader: &mut BufReader<TcpStream>, link: &Arc<Link>) -> io::Result<()> {
+pub(crate) fn run(entry: &Path, data_dir: &Path, reader: &mut BufReader<TcpStream>, link: &Arc<Link>) -> io::Result<()> {
     let name = random_ipc_handle();
     let mut listener = Listener::bind(Path::new(&name))?;
-    let (mut child, job) = spawn(entry, &name).inspect_err(|error| {
+    let (mut child, job) = spawn(entry, data_dir, &name).inspect_err(|error| {
         link.control(&json!({ "type": "error", "reason": format!("No se pudo iniciar Bun: {error}") }));
     })?;
     link.raw(ws::frame(2, &PAUSE));
@@ -82,11 +82,33 @@ pub(crate) fn run(entry: &Path, reader: &mut BufReader<TcpStream>, link: &Arc<Li
     result
 }
 
-fn spawn(entry: &Path, pipe: &str) -> io::Result<(Child, BackgroundJob)> {
+/// `bootstrap-exthost.js` vive en `out-exthost/` junto a `node_modules/`, pero VS Code
+/// resuelve `vs/../../node_modules` asumiendo que `_VSCODE_FILE_ROOT` apunta a `<appRoot>/out`.
+const FILE_ROOT_PRELOAD: &str = r#"import { existsSync } from "node:fs";
+import { join } from "node:path";
+let root;
+Object.defineProperty(globalThis, "_VSCODE_FILE_ROOT", {
+  configurable: true,
+  enumerable: true,
+  get: () => root,
+  set: (v) => { root = typeof v === "string" && existsSync(join(v, "node_modules")) ? join(v, "out") : v; },
+});
+"#;
+
+pub(crate) fn needs_file_root_preload(entry: &Path) -> bool {
+    entry.parent().is_some_and(|dir| dir.join("node_modules").is_dir())
+}
+
+fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, BackgroundJob)> {
     let mut command = Command::new(Runtime::Bun.executable());
     // Mismos argumentos que `Runtime::runtime_args`: sin .env del proyecto y con el export que pide git.
+    command.args(["--conditions=module-sync", "--no-env-file"]);
+    if needs_file_root_preload(entry) {
+        let preload = data_dir.join("exthost-preload.mjs");
+        std::fs::write(&preload, FILE_ROOT_PRELOAD)?;
+        command.arg("--preload").arg(preload);
+    }
     command
-        .args(["--conditions=module-sync", "--no-env-file"])
         .arg(entry)
         .args(["--type=extensionHost", "--transformURIs", "--useHostProxy=false", "--skipWorkspaceStorageLock"])
         .stdin(Stdio::null())

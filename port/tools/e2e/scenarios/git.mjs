@@ -152,6 +152,13 @@ export const stageTwoHunks = {
     assert(cachedAfter1.includes('NUEVO_UNO'), `Primer fragmento no quedo staged. git diff --cached:\n${cachedAfter1}`);
     assert(!cachedAfter1.includes('NUEVO_DOS'), `Se preparo tambien el segundo fragmento al preparar solo el primero`);
 
+    // Esperar hasta 5s a ver si el editor diff refresca el panel original (~) tras preparar hunk 1
+    const diffRefreshed = await ctx.until(`(() => {
+      const orig = document.querySelector('.monaco-diff-editor .editor.original .lines-content > .view-lines')?.textContent || '';
+      return /NUEVO_UNO/.test(orig);
+    })()`, 5000, 250);
+    ctx.note(`diff original (~) refresco hunk 1 en 5s: ${diffRefreshed}`);
+
     // Preparar segundo fragmento
     const c2 = await ctx.click(`(() => {
       const m = ${modLinesExpr};

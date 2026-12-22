@@ -282,7 +282,6 @@ fn is_drive_letter_uri_path(path: &str) -> bool {
         && bytes[0] == b'/'
         && bytes[1].is_ascii_alphabetic()
         && bytes[2] == b':'
-        && (bytes.len() == 3 || bytes[3] == b'/')
 }
 
 fn uri_to_fs_path(val: &Value, support_vscode_resource: bool) -> Result<PathBuf, IpcError> {
@@ -369,10 +368,16 @@ fn raw_uri_parts_to_path(scheme: &str, authority: &str, path: &str) -> Result<Pa
 
     #[cfg(windows)]
     {
-        let mut s = if is_drive_letter_uri_path(path) {
-            path[1..].to_string()
+        // Como uriTransformer + URI.from + URI.fsPath: asegura '/' inicial y extrae la unidad aunque siga '\'.
+        let prefixed = if path.starts_with('/') {
+            std::borrow::Cow::Borrowed(path)
         } else {
-            path.to_string()
+            std::borrow::Cow::Owned(format!("/{path}"))
+        };
+        let mut s = if is_drive_letter_uri_path(&prefixed) {
+            format!("{}{}", (prefixed.as_bytes()[1] as char).to_ascii_lowercase(), &prefixed[2..])
+        } else {
+            prefixed.into_owned()
         };
         s = s.replace('/', "\\");
         if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
@@ -2397,6 +2402,30 @@ mod tests {
         assert_eq!(p_unc, PathBuf::from(r"\\fileserver\share\doc.txt"));
         #[cfg(not(windows))]
         assert_eq!(p_unc, PathBuf::from("//fileserver/share/doc.txt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uri_con_ruta_windows_con_y_sin_barra_inicial() {
+        for raw_path in [
+            r"/c:\dir\newfile.txt",
+            r"c:\dir\newfile.txt",
+            r"/C:\dir\newfile.txt",
+            "C:/dir/newfile.txt",
+        ] {
+            let uri = Value::Json(json!({
+                "scheme": "vscode-remote",
+                "authority": "127.0.0.1:57140",
+                "path": raw_path
+            }));
+            assert_eq!(uri_to_fs_path(&uri, false).unwrap(), PathBuf::from(r"c:\dir\newfile.txt"), "{raw_path}");
+        }
+        let drive_only = Value::Json(json!({
+            "scheme": "vscode-remote",
+            "authority": "127.0.0.1:57140",
+            "path": "D:"
+        }));
+        assert_eq!(uri_to_fs_path(&drive_only, false).unwrap(), PathBuf::from(r"d:\"));
     }
 
     #[test]

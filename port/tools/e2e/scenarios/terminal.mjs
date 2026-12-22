@@ -225,4 +225,113 @@ export const terminalSurvives = {
   },
 };
 
-export const terminalScenarios = [terminalProfiles, terminalSurvives];
+export const terminalReload = {
+  id: 'terminal-reload',
+  lesson: 'RSCode #897, Codetta #4, Terax #134',
+  title: 'Tras recargar la pagina el terminal se restaura y responde con el mismo PID (sesion persistente)',
+  async run(ctx) {
+    for (const sub of ['User', 'Machine']) {
+      fs.mkdirSync(path.join(ctx.dataDir, sub), { recursive: true });
+      fs.writeFileSync(path.join(ctx.dataDir, sub, 'settings.json'), JSON.stringify({
+        'git.openRepositoryInParentFolders': 'never',
+      }, null, 2));
+    }
+
+    await ctx.launch({ trust: false });
+
+    const typeChars = async (str) => {
+      for (const ch of str) {
+        await ctx.cdp('Input.dispatchKeyEvent', { type: 'char', text: ch, unmodifiedText: ch });
+        await ctx.sleep(40);
+      }
+    };
+
+    const focusAndWritePid = async (filename, waitMs = 6000) => {
+      const okClick = await ctx.click(`([...document.querySelectorAll('.terminal-wrapper .xterm-screen, .terminal .xterm')].find(e => e.getBoundingClientRect().width > 50 && e.getBoundingClientRect().height > 20))`, 4000);
+      if (!okClick) return null;
+      await ctx.sleep(250);
+      const active = await ctx.ev(`document.activeElement ? document.activeElement.tagName + '.' + document.activeElement.className : 'none'`);
+      ctx.note(`foco antes de ${filename}: ${active}`);
+      await typeChars(`sc ${filename} $PID`);
+      await ctx.sleep(150);
+      await ctx.key('Enter', 'Enter', 13, 0, '\r');
+      const p = path.join(ctx.wsDir, filename);
+      const exists = await ctx.until(() => fs.existsSync(p) && fs.statSync(p).size > 0, waitMs, 200);
+      return exists ? fs.readFileSync(p, 'utf8').replace(/\0/g, '').trim() : null;
+    };
+
+    // 1. Abrir terminal (aceptar Trust Folder & Continue si aparece) y obtener PID inicial
+    await ctx.runCommand('Terminal: Create New Terminal', '^Terminal: Create New Terminal');
+    await ctx.sleep(600);
+    await ctx.click(`[...document.querySelectorAll('.monaco-dialog-box .monaco-button, .monaco-dialog-box a.monaco-text-button')].find(b => /Trust Folder/i.test(b.textContent.trim()))`, 4000);
+    const termOk = await ctx.until(`!!document.querySelector('.terminal-wrapper .xterm')`, 10000);
+    assert(termOk, 'No se abrio el terminal integrado');
+    await ctx.sleep(2800);
+
+    let pid1 = await focusAndWritePid('pid1.txt', 6000);
+    if (!pid1) {
+      await ctx.sleep(2000);
+      pid1 = await focusAndWritePid('pid1.txt', 5000);
+    }
+    ctx.note(`PID antes de recargar: ${pid1}`);
+    assert(pid1 && /^\d+$/.test(pid1), `No se obtuvo PID inicial del terminal (${JSON.stringify(pid1)})`);
+
+    const logsBefore = ctx.getLogs();
+
+    // 2. Recargar la pagina y dar hasta 15 s para restaurar y responder
+    await ctx.reload();
+    const reloadT0 = Date.now();
+    const reloadDeadline = reloadT0 + 15000;
+
+    // Esperar a que el panel o el terminal se restauren solos
+    const autoRestored = await ctx.until(`(() => {
+      const p = document.querySelector('.part.panel');
+      const x = document.querySelector('.terminal-wrapper .xterm');
+      return !!(p && p.getBoundingClientRect().height > 20 && x);
+    })()`, 3500, 200);
+    ctx.note(`restaurado automaticamente tras recargar: ${autoRestored}`);
+
+    if (!autoRestored) {
+      const panelVisible = await ctx.ev(`(() => {
+        const p = document.querySelector('.part.panel');
+        return !!(p && p.getBoundingClientRect().height > 20);
+      })()`);
+      if (!panelVisible) {
+        await ctx.runCommand('View: Toggle Panel Visibility', '^View: Toggle Panel Visibility');
+      }
+    }
+
+    const xtermAfter = await ctx.until(`(() => {
+      const x = document.querySelector('.terminal-wrapper .xterm');
+      return !!(x && x.getBoundingClientRect().height > 20);
+    })()`, Math.max(2000, reloadDeadline - Date.now()), 200);
+    const tabTitle = await ctx.ev(`document.querySelector('.part.panel .composite-bar, .terminal-tabs-entry, .part.panel .title-actions')?.innerText?.replace(/\\s+/g, ' ')?.trim() || ''`);
+    ctx.note(`tras recargar: xtermVisible=${xtermAfter}, panelHeader=${JSON.stringify(tabTitle)}`);
+
+    let pid2 = null;
+    if (xtermAfter) {
+      await ctx.sleep(2000);
+      pid2 = await focusAndWritePid('pid2.txt', Math.max(4000, reloadDeadline - Date.now()));
+      if (!pid2 && Date.now() < reloadDeadline - 1500) {
+        pid2 = await focusAndWritePid('pid2.txt', Math.max(2000, reloadDeadline - Date.now()));
+      }
+    }
+    const waitedAfterReloadMs = Date.now() - reloadT0;
+    ctx.note(`tiempo esperado tras recargar: ${waitedAfterReloadMs}ms`);
+
+    await ctx.snap('shot.png');
+
+    const logsAfter = ctx.getLogs();
+    const newCons = logsAfter.consoleErrors.filter((l) => !logsBefore.consoleErrors.includes(l));
+    const newSrv = logsAfter.serverStderr.slice(logsBefore.serverStderr.length);
+    ctx.note(`PID tras recargar: ${pid2}`);
+    ctx.note(`consola nueva tras recargar: ${JSON.stringify(newCons.slice(0, 8))}`);
+    ctx.note(`stderr servidor nuevo tras recargar: ${JSON.stringify(newSrv.slice(-10))}`);
+
+    assert(xtermAfter, 'El terminal no se restauro tras recargar la pagina');
+    assert(pid2 && /^\d+$/.test(pid2), `El terminal restaurado tras recargar no respondio al comando dentro de 15 s (pid2=${JSON.stringify(pid2)})`);
+    assert(pid2 === pid1, `Tras recargar se abrio un shell distinto en vez de reconectar el persistente: antes=${pid1}, despues=${pid2}`);
+  },
+};
+
+export const terminalScenarios = [terminalProfiles, terminalSurvives, terminalReload];

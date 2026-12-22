@@ -21,16 +21,20 @@ pub struct Options {
     pub workbench_dir: PathBuf,
     /// `out-exthost/bootstrap-exthost.js`.
     pub exthost_entry: PathBuf,
+    pub data_dir: PathBuf,
     pub token: String,
     pub port: u16,
+    pub enable_workspace_trust: bool,
     pub channels: Box<dyn FnOnce(&str) -> HashMap<String, Arc<dyn Channel>> + Send>,
 }
 
 struct Shared {
     workbench_dir: PathBuf,
     exthost_entry: PathBuf,
+    data_dir: PathBuf,
     token: String,
     port: u16,
+    enable_workspace_trust: bool,
     channels: HashMap<String, Arc<dyn Channel>>,
 }
 
@@ -44,7 +48,15 @@ impl Server {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))?;
         let port = listener.local_addr()?.port();
         let channels = (options.channels)(&format!("127.0.0.1:{port}"));
-        let shared = Shared { workbench_dir: options.workbench_dir, exthost_entry: options.exthost_entry, token: options.token, port, channels };
+        let shared = Shared {
+            workbench_dir: options.workbench_dir,
+            exthost_entry: options.exthost_entry,
+            data_dir: options.data_dir,
+            token: options.token,
+            port,
+            enable_workspace_trust: options.enable_workspace_trust,
+            channels,
+        };
         Ok(Self { listener, shared: Arc::new(shared) })
     }
 
@@ -176,7 +188,7 @@ impl Shared {
             "serverBasePath": "/",
             "callbackRoute": "/callback",
             "webviewEndpoint": format!("http://{{{{uuid}}}}.localhost:{}/static/out/vs/workbench/contrib/webview/browser/pre/", self.port),
-            "enableWorkspaceTrust": true,
+            "enableWorkspaceTrust": self.enable_workspace_trust,
             "windowIndicator": { "label": "Obsidium", "tooltip": "Obsidium" },
             "configurationDefaults": {
                 "telemetry.telemetryLevel": "off",
@@ -258,7 +270,7 @@ impl Shared {
                         }
                         #[cfg(windows)]
                         if message["desiredConnectionType"] == 2 {
-                            return crate::exthost_relay::run(&self.exthost_entry, reader, link);
+                            return crate::exthost_relay::run(&self.exthost_entry, &self.data_dir, reader, link);
                         }
                         if message["desiredConnectionType"] != 1 {
                             return reject("Tipo de conexion no disponible todavia");
@@ -410,5 +422,14 @@ mod tests {
         assert!(!same_secret("abc", "ab"));
         assert_eq!(encode_component("/c:/mi carpeta"), "/c%3A/mi%20carpeta");
         assert_eq!(html_attribute("\"<&"), "&quot;&lt;&amp;");
+    }
+
+    #[test]
+    fn workspace_trust_activo_por_defecto_y_configurable() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = crate::bind(dir.path().to_path_buf(), dir.path().join("b.js"), dir.path().join("d1"), 0).unwrap();
+        assert!(on.shared.html().contains("&quot;enableWorkspaceTrust&quot;:true"));
+        let off = crate::bind_with_trust(dir.path().to_path_buf(), dir.path().join("b.js"), dir.path().join("d2"), 0, false).unwrap();
+        assert!(off.shared.html().contains("&quot;enableWorkspaceTrust&quot;:false"));
     }
 }

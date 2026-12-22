@@ -154,6 +154,7 @@ async function runObsidium(timeoutMs) {
     '--workbench', path.join(OBSIDIUM_ROOT, 'out-workbench'),
     '--exthost', path.join(OBSIDIUM_ROOT, 'out-exthost/bootstrap-exthost.js'),
     '--data', dataDir,
+    '--disable-workspace-trust',
     wsDir,
   ];
 

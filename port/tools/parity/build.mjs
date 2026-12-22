@@ -11,7 +11,7 @@ const posix = (p) => p.replaceAll('\\', '/');
 
 function loadEsbuild() {
   const req = createRequire(import.meta.url);
-  for (const id of ['esbuild', path.join(VSCODE_CLONE, 'node_modules/esbuild')]) {
+  for (const id of ['esbuild', path.join(VSCODE_CLONE, 'node_modules/esbuild'), path.join(VSCODE_CLONE, 'extensions/node_modules/esbuild')]) {
     try { return req(id); } catch {}
   }
   throw new Error('No se encontro esbuild en node_modules');
@@ -91,10 +91,15 @@ exports.run = function run() {
 const runDesktopTests = {
   name: 'pruebas-de-escritorio',
   setup(build) {
-    build.onLoad({ filter: /singlefolder-tests[\\/].*\.test\.ts$/ }, ({ path: file }) => ({
-      loader: 'ts',
-      contents: fs.readFileSync(file, 'utf8').replace(/\b(vscode\.)?env\.uiKind === (vscode\.)?UIKind\.Web \?/g, 'false ?'),
-    }));
+    build.onLoad({ filter: /singlefolder-tests[\\/].*\.test\.ts$/ }, ({ path: file }) => {
+      let contents = fs.readFileSync(file, 'utf8');
+      if (!file.endsWith('env.test.ts')) {
+        contents = contents
+          .replace(/\b(vscode\.)?env\.uiKind === (vscode\.)?UIKind\.Web\b/g, 'false')
+          .replace(/\b(vscode\.)?env\.uiKind !== (vscode\.)?UIKind\.Desktop\b/g, 'false');
+      }
+      return { loader: 'ts', contents };
+    });
   },
 };
 
