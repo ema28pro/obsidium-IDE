@@ -168,15 +168,8 @@ function registerLspProviders() {
           position.lineNumber - 1,
           position.column - 1
         );
-        // Extensiones activas: sus proveedores se suman a los del LSP.
-        const extItems = await api.extProvide(
-          path,
-          lang,
-          position.lineNumber - 1,
-          position.column - 1
-        );
         return {
-          suggestions: [...items, ...extItems].map((item) => {
+          suggestions: items.map((item) => {
             const label = typeof item.label === "string" ? item.label : item.label.value;
             return {
               label,
@@ -210,29 +203,9 @@ function registerLspProviders() {
       },
     });
 
-    // Formateadores de extensiones (vscode.languages.registerDocumentFormattingEditProvider
-    // → provideFormatting en el extension host) — ediciones TextEdit reales.
-    monaco.languages.registerDocumentFormattingEditProvider(lang, {
-      async provideDocumentFormattingEdits(model) {
-        const result = (await api.extRequest("provideFormatting", {
-          path: relPathOf(model),
-          language: lang,
-        })) as Array<{
-          range: { start: { line: number; character: number }; end: { line: number; character: number } };
-          newText: string;
-        }> | null;
-        if (!Array.isArray(result)) return [];
-        return result.map((e) => ({
-          range: new monaco.Range(
-            e.range.start.line + 1,
-            e.range.start.character + 1,
-            e.range.end.line + 1,
-            e.range.end.character + 1
-          ),
-          text: e.newText,
-        }));
-      },
-    });
+    // Formateadores de extensiones: con el host real de VSCode el formateo
+    // llegará vía documentFormattingEditProvider del propio host (pendiente de
+    // integrar); mientras tanto no registramos proveedores vacíos.
   }
 
   // Diagnósticos en vivo publicados por el servidor LSP (Rust → evento).
@@ -252,7 +225,6 @@ function scheduleLspChange(path: string, model: monaco.editor.ITextModel) {
       if (model.isDisposed()) return;
       const text = model.getValue();
       void api.lspDidChange(path, lang, text);
-      void api.extChange(path, text); // extensiones: texto fresco
     }, 700)
   );
 }
@@ -376,8 +348,8 @@ export class EditorManager {
           if (ds.length) applyDiagnostics({ path, diagnostics: ds });
         });
       }
-      // Extension host: comparte el texto del documento con las extensiones.
-      void api.extOpen(path, content);
+      // Extension host real: el contenido del documento lo lee el propio host
+      // (MainThreadFileSystem.$readFile) — no hay que compartírselo a mano.
       this.tabs.push(tab);
     }
     this.activate(tab.path, line);

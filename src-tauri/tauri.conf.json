@@ -31,7 +31,6 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico", "icons/icon.png"],
-    "resources": ["ext-host/host.mjs"]
+    "icon": ["icons/icon.ico", "icons/icon.png"]
   }
 }

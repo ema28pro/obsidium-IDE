@@ -1,13 +1,14 @@
 // Vista EXTENSIONS del sidebar (icono 4 de la barra de actividad).
 //
-//  - Lista las extensiones instaladas en `app_data/extensions`: api.extStatus()
-//    devuelve los NOMBRES DE CARPETA ("nombre-versión"), que parseamos abajo.
-//    (api.extRealStatus() expone ids "publisher.name" sin versión ni ruta, así
-//    que no sirve para construir las rutas de activación.)
-//  - Botón "activar" por extensión: api.extLoad(ruta), con la carpeta base que
-//    expone el comando `ext_extensions_dir`.
-//  - Botón de cabecera "Instalar .vsix…": reutiliza el flujo pick_file →
-//    ext_install → ext_load que antes vivía inline en main.ts (aquí compartido).
+//  - Lista las extensiones instaladas en `app_data/extensions`: las devuelve
+//    api.extRealStatus() como { folder, path } (carpetas "nombre-versión").
+//  - Estado del host real: `running` (extension host REAL de VSCode) y los ids
+//    escaneados/activados ("publisher.name").
+//  - Botón "activar" por extensión: api.extRealLoad(ruta) — escanea el
+//    manifiesto y, si el host ya está corriendo, pide reiniciarlo para
+//    cargarla (el host real activa las extensiones al arrancar).
+//  - Botón de cabecera "Instalar .vsix…": flujo pick_file → ext_install →
+//    exthost_real_load (compartido con la paleta de comandos).
 //  - Instalación por id desde Open VSX: api.extInstallFromOpenvsx(id).
 
 import { api } from "./api";
@@ -24,8 +25,9 @@ interface InstalledExt {
   path: string;
 }
 
-let extensionsDir: string | null = null;
 let installed: InstalledExt[] = [];
+let running = false;
+let activatedIds: string[] = [];
 let refreshing = false;
 
 // ---------------------------------------------------------------------------
@@ -41,20 +43,14 @@ function parseFolder(folder: string): { name: string; version: string | null } {
   return { name: folder, version: null };
 }
 
-/** Une la carpeta base con el nombre de carpeta de la extensión. */
-function extPath(dir: string, folder: string): string {
-  const sep = dir.includes("\\") ? "\\" : "/";
-  return dir.replace(/[\\/]+$/, "") + sep + folder;
-}
-
-/** Resumen "activada + compatibilidad" tras ext_load (compartido). */
-function describeLoaded(loaded: NonNullable<Awaited<ReturnType<typeof api.extLoad>>>): string {
-  const rep = loaded.compatibility;
+/** Resumen tras exthost_real_load (compartido). */
+function describeLoaded(loaded: NonNullable<Awaited<ReturnType<typeof api.extRealLoad>>>): string {
   return [
-    `✅ ${loaded.name} v${loaded.version} — activada`,
+    `✅ ${loaded.name} v${loaded.version}${loaded.activated ? " — activada" : " — instalada"}`,
     loaded.commands.length ? `Comandos: ${loaded.commands.join(", ")}` : "Sin comandos",
-    rep?.supported?.length ? `Soportado: ${rep.supported.join(", ")}` : "",
-    rep?.unsupported?.length ? `⚠ Sin soporte aún: ${rep.unsupported.join(", ")}` : "",
+    loaded.restartNeeded
+      ? "⚠ Reinicia el extension host (reabre la carpeta) para cargarla en el host real."
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -64,13 +60,13 @@ function describeLoaded(loaded: NonNullable<Awaited<ReturnType<typeof api.extLoa
 // Instalación compartida: .vsix local (antes en main.ts)
 // ---------------------------------------------------------------------------
 
-/** Flujo pick_file → ext_install → ext_load → alerta con compatibilidad. */
+/** Flujo pick_file → ext_install → exthost_real_load → alerta con resumen. */
 export async function installExtension(): Promise<void> {
   const file = await api.pickFile();
   if (!file) return;
   try {
     const res = await api.extInstall(file);
-    const loaded = await api.extLoad(String(res.path));
+    const loaded = await api.extRealLoad(String(res.path));
     if (!loaded) return;
     alert(describeLoaded(loaded));
     await refreshExtensionsView();
@@ -90,7 +86,7 @@ async function installFromOpenVsx(id: string): Promise<void> {
       `✅ ${res.displayName || res.name} v${res.version} — instalada desde Open VSX`,
       res.description ? res.description : "",
       `Carpeta: ${res.path}`,
-      "Pulsa «Activar» en la lista para cargarla en el extension host.",
+      "Pulsa «Activar» en la lista para cargarla en el extension host real.",
     ].filter(Boolean);
     alert(lines.join("\n"));
     await refreshExtensionsView();
@@ -110,6 +106,13 @@ function render(): void {
   badge.hidden = installed.length === 0;
   badge.textContent = String(installed.length);
   list.innerHTML = "";
+
+  const header = document.createElement("div");
+  header.className = "sc-empty";
+  header.textContent = running
+    ? `Extension host real activo (${activatedIds.length} escaneada(s)).`
+    : "Extension host real detenido (arranca al abrir una carpeta).";
+  list.appendChild(header);
 
   if (!installed.length) {
     const empty = document.createElement("div");
@@ -136,16 +139,17 @@ function render(): void {
       row.appendChild(ver);
     }
 
-    // TODO-API: extLoad espera la ruta absoluta de la carpeta; la construimos
-    // con ext_extensions_dir. No hay (todavía) un comando que devuelva la ruta
-    // de una extensión por id/nombre, ni estado "activada" por extensión.
+    // TODO-API: el host real activa las extensiones escaneadas al arrancar
+    // ($startExtensionHost); no hay (todavía) un canal para activar una
+    // extensión nueva en caliente, así que exthost_real_load escanea el
+    // manifiesto y avisa si hace falta reiniciar el host.
     const activate = document.createElement("button");
     activate.className = "act-btn";
     activate.textContent = "Activar";
-    activate.title = `Cargar en el extension host: ${ext.path}`;
+    activate.title = `Cargar en el extension host real: ${ext.path}`;
     activate.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const loaded = await api.extLoad(ext.path);
+      const loaded = await api.extRealLoad(ext.path);
       if (loaded) alert(describeLoaded(loaded));
     });
     row.appendChild(activate);
@@ -154,25 +158,17 @@ function render(): void {
   }
 }
 
-/** Recarga la lista de carpetas de extensiones instaladas. */
+/** Recarga la lista de extensiones instaladas + estado del host real. */
 export async function refreshExtensionsView(): Promise<void> {
   if (refreshing) return;
   refreshing = true;
   try {
-    const [st, dir] = await Promise.all([
-      api.extStatus().catch(() => null),
-      api.extExtensionsDir().catch(() => null),
-    ]);
-    extensionsDir = dir ?? extensionsDir;
-    const folders = st?.extensions ?? [];
-    installed = folders.map((folder) => {
+    const st = await api.extRealStatus();
+    running = st?.running === true;
+    activatedIds = st?.extensions ?? [];
+    installed = (st?.installed ?? []).map(({ folder, path }) => {
       const { name, version } = parseFolder(folder);
-      return {
-        folder,
-        name,
-        version,
-        path: extensionsDir ? extPath(extensionsDir, folder) : folder,
-      };
+      return { folder, name, version, path };
     });
   } finally {
     refreshing = false;

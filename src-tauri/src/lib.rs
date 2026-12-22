@@ -1,17 +1,35 @@
 mod commands;
 mod exthost_real;
-mod ext_host;
 mod git;
 mod lsp;
+mod menu;
 mod openvsx;
 mod settings;
 mod state;
 mod terminal;
 mod watcher;
 
+use tauri::Emitter;
+
 pub fn run() {
     tauri::Builder::default()
         .manage(state::AppState::default())
+        // Barra de menú nativa (Archivo/Editar/Ver/Ayuda): los ítems emiten
+        // eventos que el frontend escucha (initMenuEvents en src/main.ts).
+        .menu(|app| menu::build(app))
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            match id {
+                // UI del menú → el frontend decide la acción concreta.
+                "menu-open-folder" | "menu-new-note" | "menu-save" | "menu-view-explorer"
+                | "menu-view-search" | "menu-view-extensions" | "menu-view-sourcecontrol"
+                | "menu-view-terminal" | "menu-graph" | "menu-about" => {
+                    let _ = app.emit(id, ());
+                }
+                "menu-quit" => app.exit(0),
+                _ => {}
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::pick_vault,
             commands::pick_file,
@@ -32,18 +50,11 @@ pub fn run() {
             lsp::lsp_hover,
             lsp::lsp_diagnostics,
             lsp::lsp_status,
-            ext_host::ext_status,
-            ext_host::ext_install,
-            ext_host::ext_load,
-            ext_host::ext_command,
-            ext_host::ext_open,
-            ext_host::ext_change,
-            ext_host::ext_provide,
-            ext_host::ext_request,
-            ext_host::ext_set_cwd,
+            openvsx::ext_install,
             exthost_real::exthost_real_start,
             exthost_real::exthost_real_status,
             exthost_real::exthost_real_stop,
+            exthost_real::exthost_real_load,
             exthost_real::exthost_real_resolve,
             git::git_status,
             git::git_stage,

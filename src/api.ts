@@ -151,45 +151,35 @@ export const api = {
   lspDiagnostics: (path: string) =>
     invoke<LspDiagnostic[]>("lsp_diagnostics", { path }).catch(() => []),
   lspStatus: () => invoke<LspServerStatus[]>("lsp_status"),
+  pickFile: () => invoke<string | null>("pick_file"),
+  // Instalación de extensiones (.vsix / Open VSX) y estado del host real:
+  extInstall: (vsixPath: string) => invoke<Record<string, unknown>>("ext_install", { vsixPath }),
   extRealStatus: () =>
-    invoke<{ running: boolean; extensions: string[]; entry: string }>("exthost_real_status").catch(
-      () => null
-    ),
+    invoke<{
+      running: boolean;
+      extensions: string[];
+      entry: string;
+      vaultRoot?: string;
+      installed: Array<{ folder: string; path: string }>;
+    }>("exthost_real_status").catch(() => null),
   extRealStart: (vaultRoot: string) =>
     invoke<{ running: boolean }>("exthost_real_start", { vaultRoot }).catch(() => null),
-  extRealResolve: (kind: string, id: string, picked?: number, value?: string) =>
-    invoke<boolean>("exthost_real_resolve", { kind, id, picked: picked ?? null, value: value ?? null }).catch(
-      () => false
-    ),
-  pickFile: () => invoke<string | null>("pick_file"),
-  extStatus: () =>
-    invoke<{ runtime: string; runtimeAvailable: boolean; running: boolean; extensions: string[] }>(
-      "ext_status"
-    ),
-  extInstall: (vsixPath: string) => invoke<Record<string, unknown>>("ext_install", { vsixPath }),
-  extLoad: (extensionPath: string) =>
+  extRealLoad: (extensionPath: string) =>
     invoke<{
       name: string;
       id: string;
       version: string;
       activated: boolean;
       commands: string[];
-      compatibility?: { supported: string[]; unsupported: string[] };
-    }>("ext_load", { extensionPath }).catch((e) => {
+      restartNeeded: boolean;
+    }>("exthost_real_load", { extensionPath }).catch((e) => {
       alert(`No se pudo activar la extensión: ${e}`);
       return null;
     }),
-  extCommand: (name: string, args?: unknown[]) =>
-    invoke<unknown>("ext_command", { name, args: args ?? null }),
-  extOpen: (path: string, text: string) =>
-    invoke<void>("ext_open", { path, text }).catch(() => {}),
-  extChange: (path: string, text: string) =>
-    invoke<void>("ext_change", { path, text }).catch(() => {}),
-  extProvide: (path: string, language: string, line: number, character: number) =>
-    invoke<LspCompletionItem[]>("ext_provide", { path, language, line, character }).catch(() => []),
-  extRequest: (method: string, params?: Record<string, unknown>) =>
-    invoke<unknown>("ext_request", { method, params: params ?? null }).catch(() => null),
-  extSetCwd: (cwd: string) => invoke<void>("ext_set_cwd", { cwd }).catch(() => {}),
+  extRealResolve: (kind: string, id: string, picked?: number, value?: string) =>
+    invoke<boolean>("exthost_real_resolve", { kind, id, picked: picked ?? null, value: value ?? null }).catch(
+      () => false
+    ),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   gitStatus: (vaultRoot: string) => invoke<GitChange[]>("git_status", { vaultRoot }),

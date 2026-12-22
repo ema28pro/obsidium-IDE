@@ -171,7 +171,7 @@ pub async fn exthost_real_start(vault_root: String, app: AppHandle) -> Result<Va
     .map_err(|e| e.to_string())?;
 
     match result {
-        Ok(()) => Ok(exthost_real_status()),
+        Ok(()) => Ok(exthost_real_status(app.clone())),
         Err(error) => {
             // Aborta la sesión a medio arrancar (el shutdown interrumpe la espera).
             if let Some(state) = slot().lock().unwrap().as_ref() {
@@ -186,19 +186,114 @@ pub async fn exthost_real_start(vault_root: String, app: AppHandle) -> Result<Va
     }
 }
 
-/// Estado para el frontend (`api.extRealStatus` ya lo invoca).
+/// Estado para el frontend (`api.extRealStatus` ya lo invoca). Además del
+/// estado del host, devuelve las extensiones instaladas en disco
+/// (`installed`: { folder, path }) para la vista de Extensiones.
 #[tauri::command]
-pub fn exthost_real_status() -> Value {
+pub fn exthost_real_status(app: AppHandle) -> Value {
     let (_app_root, entry) = exthost_paths();
+    let installed = installed_extensions(&app);
     match slot().lock().unwrap().as_ref() {
         Some(state) => json!({
             "running": !state.shutdown.is_closed(),
             "extensions": state.extensions,
             "entry": state.entry.to_string_lossy(),
             "vaultRoot": state.vault_root.to_string_lossy(),
+            "installed": installed,
         }),
-        None => json!({ "running": false, "extensions": [], "entry": entry.to_string_lossy() }),
+        None => json!({
+            "running": false, "extensions": [], "entry": entry.to_string_lossy(),
+            "installed": installed,
+        }),
     }
+}
+
+/// Carpetas de extensión instaladas en `app_data/extensions` (con package.json):
+/// [{ folder: "nombre-versión", path: "C:\\…\\nombre-versión" }].
+fn installed_extensions(app: &AppHandle) -> Vec<Value> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map(|root| root.join("extensions"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("obsidium-extensions"));
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for item in entries.flatten() {
+            let folder = item.path();
+            if folder.is_dir() && folder.join("package.json").is_file() {
+                if let Some(name) = folder.file_name().and_then(|n| n.to_str()) {
+                    out.push(json!({
+                        "folder": name,
+                        "path": folder.to_string_lossy(),
+                    }));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a["folder"]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(b["folder"].as_str().unwrap_or_default())
+    });
+    out
+}
+
+/// Escaneo + activación manual de una extensión instalada (la vista de
+/// Extensiones llama a esto tras `ext_install`). El host real activa las
+/// extensiones escaneadas al arrancar (`$startExtensionHost`); no hay canal
+/// para inyectarlas en caliente, así que si ya está corriendo pedimos
+/// reiniciarlo (reabrir la carpeta vuelve a pasar por `exthost_real_start`).
+#[tauri::command]
+pub fn exthost_real_load(_app: AppHandle, extension_path: String) -> Result<Value, String> {
+    let folder = PathBuf::from(&extension_path);
+    if !folder.join("package.json").is_file() {
+        return Err(format!("no es una carpeta de extensión: {extension_path}"));
+    }
+    let ext = scan_extension(&folder, false)
+        .map_err(|error| format!("escaneo de {extension_path}: {error:#}"))?;
+
+    // Comandos contribuidos (contributes.commands[].command) del manifiesto.
+    let commands: Vec<String> = ext.description["contributes"]["commands"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| c["command"].as_str().map(String::from))
+        .collect();
+
+    let host_extensions: Vec<String> = {
+        let guard = slot().lock().unwrap();
+        guard.as_ref().map(|state| state.extensions.clone()).unwrap_or_default()
+    };
+    let running = running();
+    let activated = running && host_extensions.iter().any(|id| *id == ext.id);
+    if running && !activated {
+        // El host escanea la carpeta de extensiones al arrancar: si ya está
+        // vivo, la extensión nueva entrará al reiniciarlo.
+        let shared = {
+            let guard = slot().lock().unwrap();
+            guard.as_ref().map(|state| state.shared.clone())
+        };
+        if let Some(shared) = shared {
+            shared.emit(
+                "ext-log",
+                &json!({
+                    "kind": "warning",
+                    "message": format!("{} instalada: reinicia el extension host (reabre la carpeta) para activarla", ext.id),
+                }),
+            );
+        }
+    }
+
+    Ok(json!({
+        "id": ext.id,
+        "name": ext.description["displayName"].as_str().or(ext.description["name"].as_str()).unwrap_or(ext.id.as_str()),
+        "version": ext.description["version"].as_str().unwrap_or("0.0.0"),
+        "activated": activated,
+        "commands": commands,
+        "restartNeeded": running && !activated,
+    }))
 }
 
 /// Apaga el host: Terminate → deactivate (5 s) → kill tras el grace time.

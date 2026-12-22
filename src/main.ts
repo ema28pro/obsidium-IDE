@@ -188,8 +188,6 @@ async function refreshLspStatus() {
 // Acciones globales
 // ---------------------------------------------------------------------------
 
-$("btn-open-vault").addEventListener("click", () => void openFolderDialog());
-
 async function openFolderDialog() {
   const path = await api.pickVault();
   if (path) await openVaultPath(path);
@@ -207,14 +205,19 @@ async function openNotesVault() {
 }
 
 async function listExtensions() {
-  const st = await api.extStatus();
+  const st = await api.extRealStatus();
   const lines = [
-    `Runtime: ${st.runtime} ${st.runtimeAvailable ? "✓ disponible" : "✗ no disponible"}`,
-    `Extension host: ${st.running ? "corriendo" : "detenido"}`,
+    `Extension host real: ${st?.running ? "corriendo" : "detenido"}`,
+    st?.entry ? `Bundle: ${st.entry}` : "",
     "",
-    "Instaladas:",
-    st.extensions.length ? "  " + st.extensions.join("\n  ") : "  (ninguna)",
-  ];
+    "Escaneadas/activadas por el host:",
+    st?.extensions.length ? "  " + st.extensions.join("\n  ") : "  (ninguna)",
+    "",
+    "Instaladas en disco:",
+    st?.installed.length
+      ? "  " + st.installed.map((i) => i.folder).join("\n  ")
+      : "  (ninguna)",
+  ].filter(Boolean);
   alert(lines.join("\n"));
 }
 
@@ -275,6 +278,43 @@ $("btn-split").addEventListener("click", () => {
   saveEditorSession();
 });
 
+// ---------------------------------------------------------------------------
+// Menú nativo (barra Archivo/Editar/Ver… de src-tauri/src/menu.rs)
+// ---------------------------------------------------------------------------
+
+/** Activa una vista del sidebar como si se pulsara su botón (sin colapsar). */
+function showSidebarView(view: string): void {
+  const btn = document.querySelector<HTMLElement>(
+    `.ab-btn[data-view="${view}"]:not([data-view="graph"])`
+  );
+  if (btn && !btn.classList.contains("active")) btn.click();
+}
+
+/** Conecta los eventos que emite el menú nativo con las acciones del frontend. */
+function initMenuEvents(): void {
+  void listen("menu-open-folder", () => void openFolderDialog());
+  void listen("menu-new-note", () => void newNote());
+  void listen("menu-save", () => void editor.saveActive());
+  void listen("menu-view-explorer", () => showSidebarView("explorer"));
+  void listen("menu-view-search", () => {
+    showSidebarView("search");
+    searchPanel.focus();
+  });
+  void listen("menu-view-extensions", () => showSidebarView("extensions"));
+  void listen("menu-view-sourcecontrol", () => showSidebarView("sourcecontrol"));
+  void listen("menu-view-terminal", () => togglePanel());
+  void listen("menu-graph", () => {
+    if (state.index) graph.show(state.index.graph);
+  });
+  void listen("menu-about", () =>
+    alert(
+      "Obsidium\n\n" +
+        "Editor de código ligero estilo VSCode/Zed, escrito en Rust.\n" +
+        "Con extras para notas Markdown al estilo Obsidian."
+    )
+  );
+}
+
 window.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === "Escape" && !$("graph-overlay").classList.contains("hidden")) {
@@ -307,8 +347,8 @@ export async function openVaultPath(path: string) {
   state.root = res.root;
   setIndex(res.index);
 
-  $("welcome").classList.add("hidden");
-  $("app").classList.remove("hidden");
+  // La pestaña Bienvenido se gestiona con syncWelcomeTab (nº de tabs abiertos);
+  // #app ya no se oculta al arrancar (está visible desde el HTML).
   $("vault-name").textContent = basename(res.root).toUpperCase();
 
   renderTree(treeHooks);
@@ -318,7 +358,6 @@ export async function openVaultPath(path: string) {
   // Historial de recientes para la pestaña Bienvenido
   settings.recent = [path, ...(settings.recent ?? []).filter((r) => r !== path)].slice(0, 10);
   await api.saveSettings(settings);
-  void api.extSetCwd(path); // workspace.fs de las extensiones apunta al vault
   void api.extRealStart(path); // extension host REAL de VSCode (opción A)
   void refreshSourceControl(); // estado git de la carpeta recién abierta
   updateVaultButtons();
@@ -385,42 +424,69 @@ async function init() {
   void refreshLspStatus();
   // APIs de extensiones: mensajes/quickpick/inputbox y temas
   void listen<Record<string, unknown>>("ext-ui", (ev) => handleExtUi(ev.payload));
-  // Vistas de extensiones (trees + webviews) en el sidebar
-  initExtensionViews({ log: logOutput });
-  // Modos de Markdown (editar ⇄ vista previa, Ctrl+E)
-  initMarkdownModes({
-    getActive: () => editor.active,
-    openFile: (path) => void editor.openFile(path),
-  });
+  // Cada módulo se inicializa aislado: un fallo puntual (p. ej. un elemento del
+  // DOM que falta o una API no disponible) no tumba el arranque entero.
+  const guarded = (name: string, step: () => void) => {
+    try {
+      step();
+    } catch (e) {
+      console.error(`[init] ${name} falló:`, e);
+      logOutput(`⚠ init ${name}: ${e}`);
+    }
+  };
+  guarded("extensionviews", () => initExtensionViews({ log: logOutput }));
+  guarded("markdownmodes", () =>
+    initMarkdownModes({
+      getActive: () => editor.active,
+      openFile: (path) => void editor.openFile(path),
+    })
+  );
   // Vista EXTENSIONS (lista instaladas, .vsix y Open VSX)
-  initExtensionsView();
+  guarded("extensionsview", () => initExtensionsView());
   // Vista SOURCE CONTROL (git status/stage/commit + diff Monaco)
-  initSourceControl();
+  guarded("sourcecontrol", () => initSourceControl());
   // Gramáticas TextMate contribuidas por extensiones (resaltado extra)
-  void initGrammarBridge();
+  guarded("grammars", () => void initGrammarBridge());
   // Pestaña Bienvenido (dentro del editor, estilo VSCode/Antigravity)
-  initWelcomeTab({
-    openFolder: () => void openFolderDialog(),
-    openNotes: () => void openNotesVault(),
-    newNote: () => void newNote(),
-    graph: () => state.index && graph.show(state.index.graph),
-    installExt: () => void installExtension(),
-    openRecent: (p) => void openVaultPath(p),
-  });
-  syncWelcomeTab(0); // hasta que se abra un vault con tabs
-  void listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
-    applyExtTheme(ev.payload)
+  guarded("welcometab", () =>
+    initWelcomeTab({
+      openFolder: () => void openFolderDialog(),
+      openNotes: () => void openNotesVault(),
+      newNote: () => void newNote(),
+      graph: () => state.index && graph.show(state.index.graph),
+      installExt: () => void installExtension(),
+      openRecent: (p) => void openVaultPath(p),
+    })
+  );
+  guarded("welcometab-sync", () => syncWelcomeTab(0)); // hasta que se abra un vault con tabs
+  guarded("menu-events", () => initMenuEvents());
+  guarded("ext-theme", () =>
+    listen<{ name: string; colors: Record<string, string> }>("ext-theme", (ev) =>
+      applyExtTheme(ev.payload)
+    )
   );
   // Las extensiones abren documentos y aplican WorkspaceEdits:
-  void listen<{ path: string; text?: string }>("ext-open-document", (ev) => {
-    const rel = toRelPath(ev.payload.path);
-    if (rel) void editor.openFile(rel);
-  });
-  void listen<{ edits: Array<{ path: string; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }> }>(
-    "ext-workspace-edit",
-    (ev) => void editor.applyWorkspaceEdits(ev.payload.edits ?? [])
+  guarded("ext-open-document", () =>
+    listen<{ path: string; text?: string }>("ext-open-document", (ev) => {
+      const rel = toRelPath(ev.payload.path);
+      if (rel) void editor.openFile(rel);
+    })
+  );
+  guarded("ext-workspace-edit", () =>
+    listen<{ edits: Array<{ path: string; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }> }>(
+      "ext-workspace-edit",
+      (ev) => void editor.applyWorkspaceEdits(ev.payload.edits ?? [])
+    )
   );
   try {
+    // settings.json: lastVault/notesVault/recientes (la sesión va aparte en
+    // loadSession). Sin esto el vault no se reabre al arrancar.
+    try {
+      settings = await api.getSettings();
+      updateVaultButtons();
+    } catch {
+      /* settings nuevas o corruptas */
+    }
     const sess = await loadSession();
     if (settings.lastVault) {
       await openVaultPath(settings.lastVault);
@@ -509,7 +575,7 @@ function pickIndex(title: string, items: unknown[]): number | undefined {
   return Number.isInteger(n) && n >= 0 && n < items.length ? n : undefined;
 }
 
-/** Resuelve las UIs pendientes del extension host (MVP: prompt/confirm). */
+/** Resuelve las UIs pendientes del extension host real (MVP: prompt/confirm). */
 function handleExtUi(p: Record<string, unknown>) {
   const id = typeof p.id === "string" ? p.id : null;
   const message = typeof p.message === "string" ? p.message : undefined;
@@ -524,13 +590,9 @@ function handleExtUi(p: Record<string, unknown>) {
 
   if (!id) return;
 
-  // Host real: exthost_real_resolve; shim: ext_request (fallback histórico).
-  const viaRealHost = realHost?.running === true;
+  // Solo host real: la resolución va por exthost_real_resolve (shim eliminado).
   const resolve = (kind: string, picked?: number, value?: string) => {
-    if (viaRealHost) void api.extRealResolve(kind, id, picked, value);
-    else if (kind === "message") void api.extRequest("resolveMessage", { id, picked: picked ?? undefined });
-    else if (kind === "quickpick") void api.extRequest("resolveQuickPick", { id, picked: picked ?? undefined });
-    else void api.extRequest("resolveInputBox", { id, value });
+    void api.extRealResolve(kind, id, picked, value);
   };
 
   if (Array.isArray(p.items) && message !== undefined) {

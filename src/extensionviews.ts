@@ -5,9 +5,8 @@
 // Flujo:
 //  - El host notifica `ext-views` (view_registered / views_registered /
 //    tree_changed) y creamos o refrescamos las secciones del sidebar.
-//  - Views tipo tree: al expandir un nodo pedimos provideTree { viewId,
-//    element } vía el request genérico (element null/omitido = raíz); los
-//    items con command se ejecutan con api.extCommand(command).
+//  - Views tipo tree: al expandir un nodo pediríamos sus datos al host
+//    (MainThreadTreeViews, pendiente de integrar — hoy se muestran vacías).
 //  - Views tipo webview: iframe con sandbox="allow-scripts" y srcdoc = html
 //    que envía el host (`ext-webview` con html); los mensajes del iframe van
 //    marcados con { __obsidiumExt: true, viewId, msg } →
@@ -15,7 +14,6 @@
 //    (webview.postMessage de la extensión → `ext-webview` con msg) se
 //    reenvían al iframe tal cual.
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
 
 export interface ExtViewHooks {
   log?: (line: string) => void;
@@ -160,15 +158,22 @@ function upsertView(
   return st;
 }
 
+// Datos de los tree views
 // ---------------------------------------------------------------------------
-// Datos: provideTree vía el request genérico
-// ---------------------------------------------------------------------------
+//
+// Con el host real de VSCode los tree views se registran (evento "ext-views"),
+// pero la petición de datos del proveedor (provideTree del shim) ya no existe:
+// el camino real sería MainThreadTreeViews.$getChildNodes/$resolveTreeItem.
+// Mientras no esté integrado, las vistas contribuidas se muestran vacías.
 
-async function fetchTree(viewId: string, element: TreeItemJson | null): Promise<TreeItemJson[]> {
-  const params: Record<string, unknown> = { viewId };
-  if (element) params.element = element;
-  const res: unknown = await api.extRequest("provideTree", params);
-  return Array.isArray(res) ? (res as TreeItemJson[]) : [];
+const NO_TREE_DATA = new Set<string>();
+
+async function fetchTree(viewId: string, _element: TreeItemJson | null): Promise<TreeItemJson[]> {
+  if (!NO_TREE_DATA.has(viewId)) {
+    NO_TREE_DATA.add(viewId);
+    log(`vista "${viewId}": datos del árbol pendientes de integrar con el host real`);
+  }
+  return [];
 }
 
 function makeNode(st: ViewState, parentKey: string, i: number, item: TreeItemJson): ExtNode {
@@ -315,16 +320,9 @@ function renderView(st: ViewState): HTMLElement {
 }
 
 async function requestWebviewHtml(viewId: string): Promise<void> {
-  const res = (await api.extRequest("provideWebview", { viewId })) as
-    | { html?: string | null }
-    | null;
-  const html = res?.html ?? null;
-  const st = views.get(viewId);
-  if (html && st && st.html == null) {
-    st.html = html;
-    const frame = document.querySelector<HTMLIFrameElement>(`iframe[data-ext-view="${viewId}"]`);
-    if (frame) frame.srcdoc = html;
-  }
+  // El HTML de las webview views llega por el evento "ext-webview" del host
+  // real ($resolveWebviewView); no hay request bajo demanda.
+  const _ = viewId;
 }
 
 function renderNode(st: ViewState, node: ExtNode, depth: number, list: HTMLElement): void {
@@ -361,7 +359,8 @@ function renderNode(st: ViewState, node: ExtNode, depth: number, list: HTMLEleme
 
   row.addEventListener("click", () => {
     if (node.expandable) toggleNode(st.id, st, node);
-    else if (node.item.command) void api.extCommand(node.item.command);
+    // Con el host real, ejecutar comandos de items va vía
+    // MainThreadCommands.$executeCommand (pendiente de integrar).
   });
   list.appendChild(row);
 
@@ -392,9 +391,10 @@ function handleExtWebview(p: Record<string, unknown>): void {
 }
 
 // Mensajes desde los iframes de las extensiones: marcador
-// { __obsidiumExt: true, viewId, msg } → webviewPostMessageToExt.
+// { __obsidiumExt: true, viewId, msg } → webviewPostMessageToExt (del shim).
+// Con el host real el camino inverso es webview.postMessage → evento
+// "ext-webview" (ya soportado en handleExtWebview); el directo (iframe → host)
+// queda pendiente de integrar con MainThreadWebviews.$onMessage.
 function onIframeMessage(ev: MessageEvent): void {
-  const d = ev.data as { __obsidiumExt?: unknown; viewId?: unknown; msg?: unknown } | null;
-  if (!d || d.__obsidiumExt !== true || typeof d.viewId !== "string") return;
-  void api.extRequest("webviewPostMessageToExt", { viewId: d.viewId, msg: d.msg });
+  const _ = ev; // sin canal hacia el host todavía: no-op
 }
