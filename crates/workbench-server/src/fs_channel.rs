@@ -1,0 +1,3192 @@
+#![forbid(unsafe_code)]
+
+//! Implementación del canal `remoteFilesystem` de VS Code (`DiskFileSystemProviderServer`).
+
+use crate::channel::{Channel, EventSink, IpcError, Subscription};
+use crate::value::Value;
+use notify::event::{ModifyKind, RenameMode};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde_json::{Map as JsonMap, Value as JsonValue, json};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const FILE_TYPE_UNKNOWN: i32 = 0;
+const FILE_TYPE_FILE: i32 = 1;
+const FILE_TYPE_DIRECTORY: i32 = 2;
+const FILE_TYPE_SYMBOLIC_LINK: i32 = 64;
+
+const FILE_PERMISSION_LOCKED: u32 = 2;
+#[cfg(unix)]
+const FILE_PERMISSION_EXECUTABLE: u32 = 4;
+
+const FILE_CHANGE_UPDATED: i32 = 0;
+const FILE_CHANGE_ADDED: i32 = 1;
+const FILE_CHANGE_DELETED: i32 = 2;
+
+const FILE_CHANGE_FILTER_UPDATED: u32 = 1 << 1;
+const FILE_CHANGE_FILTER_ADDED: u32 = 1 << 2;
+const FILE_CHANGE_FILTER_DELETED: u32 = 1 << 3;
+
+const STREAM_CHUNK_SIZE: usize = 256 * 1024;
+const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(75);
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FsErrorCode {
+    FileExists,
+    FileNotFound,
+    FileNotADirectory,
+    FileIsADirectory,
+    #[allow(dead_code)]
+    FileExceedsStorageQuota,
+    FileTooLarge,
+    FileWriteLocked,
+    NoPermissions,
+    Unavailable,
+    Unknown,
+}
+
+impl FsErrorCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::FileExists => "EntryExists",
+            Self::FileNotFound => "EntryNotFound",
+            Self::FileNotADirectory => "EntryNotADirectory",
+            Self::FileIsADirectory => "EntryIsADirectory",
+            Self::FileExceedsStorageQuota => "EntryExceedsStorageQuota",
+            Self::FileTooLarge => "EntryTooLarge",
+            Self::FileWriteLocked => "EntryWriteLocked",
+            Self::NoPermissions => "NoPermissions",
+            Self::Unavailable => "Unavailable",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    fn ipc_name(self) -> String {
+        format!("{} (FileSystemError)", self.as_str())
+    }
+}
+
+fn fs_error(code: FsErrorCode, message: impl Into<String>) -> IpcError {
+    IpcError::new(code.ipc_name(), message)
+}
+
+fn io_error_code(err: &io::Error) -> FsErrorCode {
+    match err.kind() {
+        io::ErrorKind::NotFound => FsErrorCode::FileNotFound,
+        io::ErrorKind::AlreadyExists => FsErrorCode::FileExists,
+        io::ErrorKind::PermissionDenied => FsErrorCode::NoPermissions,
+        io::ErrorKind::IsADirectory => FsErrorCode::FileIsADirectory,
+        io::ErrorKind::NotADirectory => FsErrorCode::FileNotADirectory,
+        _ => {
+            #[cfg(windows)]
+            {
+                if err.raw_os_error() == Some(267) {
+                    // ERROR_DIRECTORY
+                    return FsErrorCode::FileNotADirectory;
+                }
+            }
+            FsErrorCode::Unknown
+        }
+    }
+}
+
+fn to_fs_error(err: io::Error) -> IpcError {
+    let code = io_error_code(&err);
+    fs_error(code, err.to_string())
+}
+
+fn to_fs_open_read_error(path: &Path, err: io::Error) -> IpcError {
+    let code = io_error_code(&err);
+    if matches!(code, FsErrorCode::NoPermissions | FsErrorCode::Unknown) {
+        if let Ok(meta) = fs::metadata(path) {
+            if meta.is_dir() {
+                return fs_error(FsErrorCode::FileIsADirectory, "File is a directory");
+            }
+        }
+    }
+    fs_error(code, err.to_string())
+}
+
+fn to_fs_write_error(path: Option<&Path>, err: io::Error) -> IpcError {
+    let code = io_error_code(&err);
+    if let Some(p) = path {
+        if matches!(code, FsErrorCode::NoPermissions | FsErrorCode::Unknown) {
+            if let Ok(meta) = fs::metadata(p) {
+                if meta.is_dir() {
+                    return fs_error(FsErrorCode::FileIsADirectory, "File is a directory");
+                }
+                if code == FsErrorCode::NoPermissions && is_write_locked(&meta) {
+                    return fs_error(FsErrorCode::FileWriteLocked, err.to_string());
+                }
+            }
+        }
+    }
+    fs_error(code, err.to_string())
+}
+
+fn is_cross_device_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        // ERROR_NOT_SAME_DEVICE
+        err.raw_os_error() == Some(17)
+    }
+    #[cfg(unix)]
+    {
+        // EXDEV
+        err.raw_os_error() == Some(18)
+    }
+}
+
+fn is_write_locked(meta: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o200) == 0
+    }
+    #[cfg(windows)]
+    {
+        !meta.is_dir() && meta.permissions().readonly()
+    }
+}
+
+fn try_unlock_file(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        if is_write_locked(&meta) {
+            let mut perms = meta.permissions();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                perms.set_mode(perms.mode() | 0o200);
+            }
+            #[cfg(windows)]
+            {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+            }
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn is_symlink_or_junction(path: &Path, lstat: &Metadata) -> bool {
+    if lstat.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (lstat.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return fs::read_link(path).is_ok();
+        }
+    }
+    let _ = path;
+    false
+}
+
+fn remove_link(path: &Path, lstat: &Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        if lstat.is_dir() {
+            fs::remove_dir(path)
+        } else {
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    fs::remove_dir(path).or(Err(e))
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lstat;
+        fs::remove_file(path)
+    }
+}
+
+fn remove_recursive(path: &Path) -> io::Result<()> {
+    let lstat = fs::symlink_metadata(path)?;
+    if is_symlink_or_junction(path, &lstat) {
+        return remove_link(path, &lstat);
+    }
+    if lstat.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            remove_recursive(&entry.path())?;
+        }
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn copy_recursive(from: &Path, to: &Path) -> io::Result<()> {
+    let lstat = fs::symlink_metadata(from)?;
+    if is_symlink_or_junction(from, &lstat) {
+        let target = fs::read_link(from)?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, to)
+        }
+        #[cfg(windows)]
+        {
+            if lstat.is_dir() {
+                std::os::windows::fs::symlink_dir(&target, to)
+            } else {
+                std::os::windows::fs::symlink_file(&target, to)
+            }
+        }
+    } else if lstat.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let child_from = entry.path();
+            let child_to = to.join(entry.file_name());
+            copy_recursive(&child_from, &child_to)?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to)?;
+        Ok(())
+    }
+}
+
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_drive_letter_uri_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes.len() == 3 || bytes[3] == b'/')
+}
+
+fn uri_to_fs_path(val: &Value, support_vscode_resource: bool) -> Result<PathBuf, IpcError> {
+    let obj = match val {
+        Value::Json(JsonValue::Object(map)) => map,
+        _ => {
+            return Err(fs_error(
+                FsErrorCode::Unknown,
+                "Expected URI JSON object",
+            ));
+        }
+    };
+
+    let scheme = obj
+        .get("scheme")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| fs_error(FsErrorCode::Unknown, "URI missing scheme"))?;
+
+    if scheme != "file" && scheme != "vscode-remote" {
+        return Err(fs_error(
+            FsErrorCode::Unknown,
+            format!("Unsupported URI scheme: {scheme}"),
+        ));
+    }
+
+    let authority = obj
+        .get("authority")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let raw_path = obj
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if authority.contains('\0') || raw_path.contains('\0') {
+        return Err(fs_error(
+            FsErrorCode::Unknown,
+            "URI contains invalid NUL byte",
+        ));
+    }
+
+    if support_vscode_resource && raw_path == "/vscode-resource" {
+        if let Some(query) = obj.get("query").and_then(|v| v.as_str()) {
+            if let Ok(JsonValue::Object(qmap)) = serde_json::from_str::<JsonValue>(query) {
+                if let Some(req_path) = qmap.get("requestResourcePath").and_then(|v| v.as_str()) {
+                    if req_path.contains('\0') {
+                        return Err(fs_error(
+                            FsErrorCode::Unknown,
+                            "URI contains invalid NUL byte",
+                        ));
+                    }
+                    return raw_uri_parts_to_path("file", "", req_path);
+                }
+            }
+        }
+    }
+
+    raw_uri_parts_to_path(scheme, authority, raw_path)
+}
+
+fn raw_uri_parts_to_path(scheme: &str, authority: &str, path: &str) -> Result<PathBuf, IpcError> {
+    if path.is_empty() {
+        return Err(fs_error(FsErrorCode::Unknown, "URI path is empty"));
+    }
+
+    // UNC authority is only interpreted for scheme "file".
+    if scheme == "file" && !authority.is_empty() && path.len() > 1 {
+        if authority.contains('/') || authority.contains('\\') {
+            return Err(fs_error(
+                FsErrorCode::Unknown,
+                "Invalid characters in UNC authority",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let rest = path.replace('/', "\\");
+            return Ok(PathBuf::from(format!("\\\\{authority}{rest}")));
+        }
+        #[cfg(not(windows))]
+        {
+            return Ok(PathBuf::from(format!("//{authority}{path}")));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let mut s = if is_drive_letter_uri_path(path) {
+            path[1..].to_string()
+        } else {
+            path.to_string()
+        };
+        s = s.replace('/', "\\");
+        if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            s.push('\\');
+        }
+        Ok(PathBuf::from(s))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = is_drive_letter_uri_path;
+        Ok(PathBuf::from(path))
+    }
+}
+
+fn fs_path_to_uri_json(path: &Path) -> JsonValue {
+    let cleaned = strip_verbatim_prefix(path);
+    let raw = cleaned.to_string_lossy();
+
+    #[cfg(windows)]
+    {
+        let mut slashes = raw.replace('\\', "/");
+        if let Some(rest) = slashes.strip_prefix("//") {
+            let (authority, uri_path) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, "/"),
+            };
+            return json!({
+                "$mid": 1,
+                "scheme": "file",
+                "authority": authority,
+                "path": uri_path,
+            });
+        }
+        let bytes = slashes.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            slashes.insert(0, '/');
+        } else if !slashes.starts_with('/') {
+            slashes.insert(0, '/');
+        }
+        json!({
+            "$mid": 1,
+            "scheme": "file",
+            "authority": "",
+            "path": slashes,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let uri_path = if raw.starts_with('/') {
+            raw.into_owned()
+        } else {
+            format!("/{raw}")
+        };
+        json!({
+            "$mid": 1,
+            "scheme": "file",
+            "authority": "",
+            "path": uri_path,
+        })
+    }
+}
+
+fn normalize_path_for_comparison(path: &Path) -> String {
+    let cleaned = strip_verbatim_prefix(path);
+    let mut s = cleaned.to_string_lossy().replace('\\', "/");
+    // Strip redundant trailing slash unless it's root ("/" or "c:/")
+    while s.len() > 1 && s.ends_with('/') {
+        #[cfg(windows)]
+        {
+            let b = s.as_bytes();
+            if b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+                break;
+            }
+        }
+        s.pop();
+    }
+    s
+}
+
+fn path_lock_key(path: &Path) -> String {
+    let s = normalize_path_for_comparison(path);
+    #[cfg(windows)]
+    {
+        s.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s
+    }
+}
+
+fn same_path_exact(a: &Path, b: &Path) -> bool {
+    normalize_path_for_comparison(a) == normalize_path_for_comparison(b)
+}
+
+fn same_path_ignore_case(a: &Path, b: &Path) -> bool {
+    normalize_path_for_comparison(a).to_lowercase()
+        == normalize_path_for_comparison(b).to_lowercase()
+}
+
+fn is_ancestor_path(parent: &Path, candidate: &Path) -> bool {
+    let p = path_lock_key(parent);
+    let c = path_lock_key(candidate);
+    if c.len() <= p.len() {
+        return false;
+    }
+    if p == "/" {
+        return c.starts_with('/');
+    }
+    if p.ends_with('/') {
+        c.starts_with(&p)
+    } else {
+        c.starts_with(&p) && c.as_bytes().get(p.len()) == Some(&b'/')
+    }
+}
+
+fn system_time_to_millis(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    }
+}
+
+struct StatInfo {
+    file_type: i32,
+    ctime: i64,
+    mtime: i64,
+    size: u64,
+    permissions: Option<u32>,
+}
+
+impl StatInfo {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("type".to_string(), json!(self.file_type));
+        map.insert("ctime".to_string(), json!(self.ctime));
+        map.insert("mtime".to_string(), json!(self.mtime));
+        map.insert("size".to_string(), json!(self.size));
+        if let Some(perms) = self.permissions {
+            map.insert("permissions".to_string(), json!(perms));
+        }
+        JsonValue::Object(map)
+    }
+}
+
+fn stat_path(path: &Path) -> Result<StatInfo, IpcError> {
+    let lstat = fs::symlink_metadata(path).map_err(to_fs_error)?;
+    let is_link = is_symlink_or_junction(path, &lstat);
+
+    let (effective_meta, file_type) = if is_link {
+        match fs::metadata(path) {
+            Ok(target_meta) => {
+                let base = if target_meta.is_file() {
+                    FILE_TYPE_FILE
+                } else if target_meta.is_dir() {
+                    FILE_TYPE_DIRECTORY
+                } else {
+                    FILE_TYPE_UNKNOWN
+                };
+                (target_meta, base | FILE_TYPE_SYMBOLIC_LINK)
+            }
+            Err(_) => {
+                // Dangling symbolic link: Unknown | SymbolicLink
+                (lstat, FILE_TYPE_UNKNOWN | FILE_TYPE_SYMBOLIC_LINK)
+            }
+        }
+    } else {
+        let base = if lstat.is_file() {
+            FILE_TYPE_FILE
+        } else if lstat.is_dir() {
+            FILE_TYPE_DIRECTORY
+        } else {
+            FILE_TYPE_UNKNOWN
+        };
+        (lstat, base)
+    };
+
+    let mtime = effective_meta
+        .modified()
+        .map(system_time_to_millis)
+        .unwrap_or(0);
+    let ctime = effective_meta
+        .created()
+        .map(system_time_to_millis)
+        .unwrap_or(mtime);
+    let size = effective_meta.len();
+
+    let mut perms_bits: u32 = 0;
+    if is_write_locked(&effective_meta) {
+        perms_bits |= FILE_PERMISSION_LOCKED;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (effective_meta.permissions().mode() & 0o111) != 0 {
+            perms_bits |= FILE_PERMISSION_EXECUTABLE;
+        }
+    }
+
+    let permissions = if perms_bits == 0 {
+        None
+    } else {
+        Some(perms_bits)
+    };
+
+    Ok(StatInfo {
+        file_type,
+        ctime,
+        mtime,
+        size,
+        permissions,
+    })
+}
+
+fn as_args(arg: &Value) -> Result<&[Value], IpcError> {
+    match arg {
+        Value::Array(items) => Ok(items.as_slice()),
+        _ => Err(fs_error(FsErrorCode::Unknown, "Expected array arguments")),
+    }
+}
+
+fn arg_at<'a>(args: &'a [Value], idx: usize) -> Result<&'a Value, IpcError> {
+    args.get(idx)
+        .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Missing argument at index {idx}")))
+}
+
+fn opt_json_object(args: &[Value], idx: usize) -> Option<&JsonMap<String, JsonValue>> {
+    match args.get(idx) {
+        Some(Value::Json(JsonValue::Object(map))) => Some(map),
+        _ => None,
+    }
+}
+
+fn value_as_string(val: &Value) -> Result<String, IpcError> {
+    match val {
+        Value::String(s) => Ok(s.clone()),
+        Value::Json(JsonValue::String(s)) => Ok(s.clone()),
+        _ => Err(fs_error(FsErrorCode::Unknown, "Expected string argument")),
+    }
+}
+
+fn value_as_id_string(val: &Value) -> Result<String, IpcError> {
+    match val {
+        Value::String(s) => Ok(s.clone()),
+        Value::Int(n) => Ok(n.to_string()),
+        Value::Json(JsonValue::String(s)) => Ok(s.clone()),
+        Value::Json(JsonValue::Number(n)) => Ok(n.to_string()),
+        _ => Err(fs_error(FsErrorCode::Unknown, "Expected string or number ID")),
+    }
+}
+
+fn value_as_i32(val: &Value) -> Result<i32, IpcError> {
+    match val {
+        Value::Int(n) => Ok(*n),
+        Value::Json(JsonValue::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Integer out of i32 range")),
+        _ => Err(fs_error(FsErrorCode::Unknown, "Expected integer argument")),
+    }
+}
+
+fn value_as_u64(val: &Value) -> Result<u64, IpcError> {
+    match val {
+        Value::Int(n) if *n >= 0 => Ok(*n as u64),
+        Value::Json(JsonValue::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64))
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Expected non-negative integer")),
+        _ => Err(fs_error(
+            FsErrorCode::Unknown,
+            "Expected non-negative integer argument",
+        )),
+    }
+}
+
+fn value_as_bytes(val: &Value) -> Result<&[u8], IpcError> {
+    match val {
+        Value::VsBuffer(b) | Value::Buffer(b) => Ok(b.as_slice()),
+        _ => Err(fs_error(FsErrorCode::Unknown, "Expected buffer argument")),
+    }
+}
+
+fn json_bool(map: Option<&JsonMap<String, JsonValue>>, key: &str, default: bool) -> bool {
+    map.and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default)
+}
+
+fn json_u64(map: Option<&JsonMap<String, JsonValue>>, key: &str) -> Option<u64> {
+    map.and_then(|m| m.get(key)).and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_f64().filter(|f| *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64))
+    })
+}
+
+fn json_atomic_postfix(map: Option<&JsonMap<String, JsonValue>>) -> Result<Option<String>, IpcError> {
+    let Some(val) = map.and_then(|m| m.get("atomic")) else {
+        return Ok(None);
+    };
+    match val {
+        JsonValue::Bool(false) | JsonValue::Null => Ok(None),
+        JsonValue::Object(atomic_obj) => {
+            let Some(postfix) = atomic_obj.get("postfix").and_then(|v| v.as_str()) else {
+                return Ok(None);
+            };
+            if postfix.is_empty() {
+                return Ok(None);
+            }
+            if postfix.contains('/') || postfix.contains('\\') || postfix.contains('\0') {
+                return Err(fs_error(
+                    FsErrorCode::Unknown,
+                    "Invalid atomic postfix",
+                ));
+            }
+            Ok(Some(postfix.to_string()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Bloqueo por ruta (`Send + Sync`) para serializar escrituras/lecturas atómicas en este proceso.
+#[derive(Default)]
+struct ResourceLocks {
+    locked: Mutex<HashSet<String>>,
+    cvar: Condvar,
+}
+
+struct ResourceLockGuard {
+    locks: Arc<ResourceLocks>,
+    key: String,
+}
+
+impl Drop for ResourceLockGuard {
+    fn drop(&mut self) {
+        let mut locked = self.locks.locked.lock().unwrap_or_else(|e| e.into_inner());
+        locked.remove(&self.key);
+        self.locks.cvar.notify_all();
+    }
+}
+
+impl ResourceLocks {
+    fn acquire(self: &Arc<Self>, path: &Path) -> ResourceLockGuard {
+        let key = path_lock_key(path);
+        let mut locked = self.locked.lock().unwrap_or_else(|e| e.into_inner());
+        while locked.contains(&key) {
+            locked = self.cvar.wait(locked).unwrap_or_else(|e| e.into_inner());
+        }
+        locked.insert(key.clone());
+        ResourceLockGuard {
+            locks: Arc::clone(self),
+            key,
+        }
+    }
+
+    fn acquire_pair(self: &Arc<Self>, a: &Path, b: &Path) -> Vec<ResourceLockGuard> {
+        let ka = path_lock_key(a);
+        let kb = path_lock_key(b);
+        if ka == kb {
+            return vec![self.acquire(a)];
+        }
+        if ka < kb {
+            vec![self.acquire(a), self.acquire(b)]
+        } else {
+            vec![self.acquire(b), self.acquire(a)]
+        }
+    }
+}
+
+struct OpenHandle {
+    file: File,
+    path: PathBuf,
+    pos: u64,
+    is_write: bool,
+    is_append: bool,
+    _lock: Option<ResourceLockGuard>,
+}
+
+struct StreamSubscription {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for StreamSubscription {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CoalescedChange {
+    change_type: i32,
+    path: PathBuf,
+    c_id: Option<i64>,
+}
+
+struct PendingChanges {
+    stopped: bool,
+    /// Clave `(normalized_key, c_id)` -> índice en `order` o entrada activa.
+    events: Vec<Option<CoalescedChange>>,
+    index: HashMap<(String, Option<i64>), usize>,
+    first_event_at: Option<Instant>,
+}
+
+impl PendingChanges {
+    fn new() -> Self {
+        Self {
+            stopped: false,
+            events: Vec::new(),
+            index: HashMap::new(),
+            first_event_at: None,
+        }
+    }
+
+    fn push(&mut self, change_type: i32, path: PathBuf, c_id: Option<i64>) {
+        if self.stopped {
+            return;
+        }
+        let key = (path_lock_key(&path), c_id);
+        if let Some(&idx) = self.index.get(&key) {
+            if let Some(existing) = self.events[idx].as_mut() {
+                match (existing.change_type, change_type) {
+                    // ADDED + UPDATED => ADDED
+                    (FILE_CHANGE_ADDED, FILE_CHANGE_UPDATED) => {}
+                    // ADDED + DELETED => cancelar ambos
+                    (FILE_CHANGE_ADDED, FILE_CHANGE_DELETED) => {
+                        self.events[idx] = None;
+                        self.index.remove(&key);
+                    }
+                    // DELETED + ADDED => UPDATED (reemplazo atómico)
+                    (FILE_CHANGE_DELETED, FILE_CHANGE_ADDED) => {
+                        existing.change_type = FILE_CHANGE_UPDATED;
+                        existing.path = path;
+                    }
+                    // DELETED + UPDATED => UPDATED
+                    (FILE_CHANGE_DELETED, FILE_CHANGE_UPDATED) => {
+                        existing.change_type = FILE_CHANGE_UPDATED;
+                        existing.path = path;
+                    }
+                    // Resto: prevalece el nuevo tipo
+                    (_, new_type) => {
+                        existing.change_type = new_type;
+                        existing.path = path;
+                    }
+                }
+            }
+        } else {
+            let idx = self.events.len();
+            self.events.push(Some(CoalescedChange {
+                change_type,
+                path,
+                c_id,
+            }));
+            self.index.insert(key, idx);
+        }
+
+        if self.first_event_at.is_none() && !self.index.is_empty() {
+            self.first_event_at = Some(Instant::now());
+        } else if self.index.is_empty() {
+            self.first_event_at = None;
+            self.events.clear();
+        }
+    }
+
+    fn drain(&mut self) -> Vec<CoalescedChange> {
+        self.index.clear();
+        self.first_event_at = None;
+        self.events.drain(..).flatten().collect()
+    }
+}
+
+struct WatchSession {
+    watches: Mutex<HashMap<String, RecommendedWatcher>>,
+    pending: Arc<(Mutex<PendingChanges>, Condvar)>,
+    coalescer_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WatchSession {
+    fn new(
+        session_id: String,
+        sink: EventSink,
+        sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
+    ) -> Arc<Self> {
+        let pending = Arc::new((Mutex::new(PendingChanges::new()), Condvar::new()));
+        let session = Arc::new(Self {
+            watches: Mutex::new(HashMap::new()),
+            pending: Arc::clone(&pending),
+            coalescer_thread: Mutex::new(None),
+        });
+
+        let session_weak = Arc::downgrade(&session);
+        let thread_pending = Arc::clone(&pending);
+        let handle = thread::Builder::new()
+            .name("fs-watch-coalescer".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*thread_pending;
+                loop {
+                    let batch = {
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while !state.stopped && state.index.is_empty() {
+                            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if state.stopped {
+                            break;
+                        }
+                        loop {
+                            if state.stopped {
+                                break;
+                            }
+                            let Some(start) = state.first_event_at else {
+                                break;
+                            };
+                            let elapsed = start.elapsed();
+                            if elapsed >= WATCH_COALESCE_WINDOW {
+                                break;
+                            }
+                            let remaining = WATCH_COALESCE_WINDOW - elapsed;
+                            let (guard, timeout_res) = cvar
+                                .wait_timeout(state, remaining)
+                                .unwrap_or_else(|e| e.into_inner());
+                            state = guard;
+                            if timeout_res.timed_out() {
+                                break;
+                            }
+                        }
+                        if state.stopped {
+                            break;
+                        }
+                        state.drain()
+                    };
+
+                    if batch.is_empty() {
+                        continue;
+                    }
+
+                    let json_events: Vec<JsonValue> = batch
+                        .into_iter()
+                        .map(|ev| {
+                            let mut obj = JsonMap::new();
+                            obj.insert("type".to_string(), json!(ev.change_type));
+                            obj.insert("resource".to_string(), fs_path_to_uri_json(&ev.path));
+                            if let Some(cid) = ev.c_id {
+                                obj.insert("cId".to_string(), json!(cid));
+                            }
+                            JsonValue::Object(obj)
+                        })
+                        .collect();
+
+                    if !sink(Value::Json(JsonValue::Array(json_events))) {
+                        // El cliente cerró la conexión: limpiar la sesión completa.
+                        if let Some(sess) = session_weak.upgrade() {
+                            let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(current) = map.get(&session_id) {
+                                if Arc::ptr_eq(current, &sess) {
+                                    map.remove(&session_id);
+                                }
+                            }
+                            drop(map);
+                            sess.stop_watchers_and_queue();
+                        }
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        if let Some(h) = handle {
+            *session
+                .coalescer_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(h);
+        }
+
+        session
+    }
+
+    fn stop_watchers_and_queue(&self) {
+        {
+            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.clear();
+        }
+        let (lock, cvar) = &*self.pending;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
+        state.drain();
+        cvar.notify_all();
+    }
+
+    fn shutdown(&self) {
+        self.stop_watchers_and_queue();
+        let handle = self
+            .coalescer_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = handle {
+            if h.thread().id() != thread::current().id() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+struct FileChangeSubscription {
+    session_id: String,
+    session: Arc<WatchSession>,
+    sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
+}
+
+impl Drop for FileChangeSubscription {
+    fn drop(&mut self) {
+        {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(current) = map.get(&self.session_id) {
+                if Arc::ptr_eq(current, &self.session) {
+                    map.remove(&self.session_id);
+                }
+            }
+        }
+        self.session.shutdown();
+    }
+}
+
+#[derive(Clone)]
+struct WatchFilterConfig {
+    watched_norm: String,
+    watched_is_dir: bool,
+    recursive: bool,
+    excludes: Vec<String>,
+    correlation_id: Option<i64>,
+    event_filter: Option<u32>,
+}
+
+impl WatchFilterConfig {
+    fn matches_and_rel(&self, event_path: &Path) -> Option<String> {
+        let ev_norm = normalize_path_for_comparison(event_path);
+        let rel = strip_watched_prefix(&self.watched_norm, &ev_norm)?;
+
+        if !self.recursive {
+            if self.watched_is_dir {
+                // Solo el directorio mismo o hijos directos.
+                if rel.contains('/') {
+                    return None;
+                }
+            } else {
+                // Archivo individual: solo el propio archivo.
+                if !rel.is_empty() {
+                    return None;
+                }
+            }
+        }
+
+        if !rel.is_empty() && is_excluded(&rel, &ev_norm, &self.excludes) {
+            return None;
+        }
+
+        Some(rel)
+    }
+
+    fn accepts_change_type(&self, change_type: i32) -> bool {
+        let Some(mask) = self.event_filter else {
+            return true;
+        };
+        let bit = match change_type {
+            FILE_CHANGE_UPDATED => FILE_CHANGE_FILTER_UPDATED,
+            FILE_CHANGE_ADDED => FILE_CHANGE_FILTER_ADDED,
+            FILE_CHANGE_DELETED => FILE_CHANGE_FILTER_DELETED,
+            _ => return true,
+        };
+        (mask & bit) != 0
+    }
+}
+
+fn strip_watched_prefix(watched_norm: &str, event_norm: &str) -> Option<String> {
+    #[cfg(windows)]
+    let (w_cmp, e_cmp) = (watched_norm.to_lowercase(), event_norm.to_lowercase());
+    #[cfg(not(windows))]
+    let (w_cmp, e_cmp) = (watched_norm.to_string(), event_norm.to_string());
+
+    if e_cmp == w_cmp {
+        return Some(String::new());
+    }
+
+    if w_cmp == "/" {
+        return e_cmp
+            .strip_prefix('/')
+            .map(|_| event_norm[1..].to_string());
+    }
+
+    if w_cmp.ends_with('/') {
+        if e_cmp.starts_with(&w_cmp) {
+            return Some(event_norm[watched_norm.len()..].to_string());
+        }
+        return None;
+    }
+
+    if e_cmp.starts_with(&w_cmp) && e_cmp.as_bytes().get(w_cmp.len()) == Some(&b'/') {
+        return Some(event_norm[watched_norm.len() + 1..].to_string());
+    }
+
+    None
+}
+
+fn is_excluded(rel_path: &str, full_norm: &str, excludes: &[String]) -> bool {
+    if excludes.is_empty() {
+        return false;
+    }
+
+    #[cfg(windows)]
+    let (rel, full) = (rel_path.to_lowercase(), full_norm.to_lowercase());
+    #[cfg(not(windows))]
+    let (rel, full) = (rel_path.to_string(), full_norm.to_string());
+
+    let rel_segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+
+    for raw_pat in excludes {
+        let mut pat = raw_pat.replace('\\', "/");
+        #[cfg(windows)]
+        {
+            pat = pat.to_lowercase();
+        }
+        while pat.len() > 1 && pat.ends_with('/') {
+            pat.pop();
+        }
+        if pat.is_empty() {
+            continue;
+        }
+
+        // Patrón absoluto (empieza por '/' o letra de unidad 'c:/')
+        let is_abs = pat.starts_with('/')
+            || (pat.len() >= 2 && pat.as_bytes()[0].is_ascii_alphabetic() && pat.as_bytes()[1] == b':');
+        if is_abs {
+            let full_segs: Vec<&str> = full.split('/').filter(|s| !s.is_empty()).collect();
+            let pat_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
+            if glob_match_segments(&pat_segs, &full_segs)
+                || full.starts_with(&format!("{pat}/"))
+                || full == pat
+            {
+                return true;
+            }
+            continue;
+        }
+
+        // Sin '/': nombre simple o glob de segmento (p. ej. "node_modules", "*.log")
+        if !pat.contains('/') {
+            let pat_chars: Vec<char> = pat.chars().collect();
+            if rel_segs
+                .iter()
+                .any(|seg| glob_match_segment(&pat_chars, &seg.chars().collect::<Vec<_>>()))
+            {
+                return true;
+            }
+            continue;
+        }
+
+        // Patrón relativo con '/' (p. ej. "**/node_modules/**", "build/**", "**/a/b")
+        let pat_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
+        if glob_match_segments(&pat_segs, &rel_segs) {
+            return true;
+        }
+        // También excluir descendientes si el patrón coincide con un directorio prefijo
+        // (p. ej. "**/ignored" debe excluir "ignored/file.txt").
+        for prefix_len in 1..rel_segs.len() {
+            if glob_match_segments(&pat_segs, &rel_segs[..prefix_len]) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn glob_match_segment(pat: &[char], txt: &[char]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+
+    while t < txt.len() {
+        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == '*' {
+            star_p = Some(p);
+            p += 1;
+            star_t = t;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
+        }
+    }
+
+    while p < pat.len() && pat[p] == '*' {
+        p += 1;
+    }
+
+    p == pat.len()
+}
+
+fn glob_match_segments(pat: &[&str], txt: &[&str]) -> bool {
+    let m = pat.len();
+    let n = txt.len();
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+
+    for i in 1..=m {
+        if pat[i - 1] == "**" {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+
+    for i in 1..=m {
+        let p_seg = pat[i - 1];
+        if p_seg == "**" {
+            for j in 1..=n {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            }
+        } else {
+            let p_chars: Vec<char> = p_seg.chars().collect();
+            for j in 1..=n {
+                if dp[i - 1][j - 1] {
+                    let t_chars: Vec<char> = txt[j - 1].chars().collect();
+                    if glob_match_segment(&p_chars, &t_chars) {
+                        dp[i][j] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    dp[m][n]
+}
+
+fn map_notify_event(ev: &Event) -> Vec<(i32, PathBuf)> {
+    let mut out = Vec::new();
+    match &ev.kind {
+        EventKind::Create(_) => {
+            for p in &ev.paths {
+                out.push((FILE_CHANGE_ADDED, p.clone()));
+            }
+        }
+        EventKind::Remove(_) => {
+            for p in &ev.paths {
+                out.push((FILE_CHANGE_DELETED, p.clone()));
+            }
+        }
+        EventKind::Modify(ModifyKind::Name(mode)) => match mode {
+            RenameMode::From => {
+                for p in &ev.paths {
+                    out.push((FILE_CHANGE_DELETED, p.clone()));
+                }
+            }
+            RenameMode::To => {
+                for p in &ev.paths {
+                    out.push((FILE_CHANGE_ADDED, p.clone()));
+                }
+            }
+            RenameMode::Both => {
+                if ev.paths.len() >= 2 {
+                    out.push((FILE_CHANGE_DELETED, ev.paths[0].clone()));
+                    out.push((FILE_CHANGE_ADDED, ev.paths[1].clone()));
+                } else {
+                    for p in &ev.paths {
+                        let ct = if fs::symlink_metadata(p).is_ok() {
+                            FILE_CHANGE_ADDED
+                        } else {
+                            FILE_CHANGE_DELETED
+                        };
+                        out.push((ct, p.clone()));
+                    }
+                }
+            }
+            RenameMode::Any | RenameMode::Other => {
+                for p in &ev.paths {
+                    let ct = if fs::symlink_metadata(p).is_ok() {
+                        FILE_CHANGE_ADDED
+                    } else {
+                        FILE_CHANGE_DELETED
+                    };
+                    out.push((ct, p.clone()));
+                }
+            }
+        },
+        EventKind::Modify(_) => {
+            for p in &ev.paths {
+                out.push((FILE_CHANGE_UPDATED, p.clone()));
+            }
+        }
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => {}
+    }
+    out
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const MAX_RETRIES: u32 = 5;
+        let mut attempt = 0;
+        loop {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let transient = err.kind() == io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5) | Some(32));
+                    if transient && attempt < MAX_RETRIES {
+                        attempt += 1;
+                        thread::sleep(Duration::from_millis(20 * u64::from(attempt)));
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+fn open_file_for_write(path: &Path, append: bool) -> io::Result<File> {
+    if append {
+        return OpenOptions::new().create(true).append(true).open(path);
+    }
+
+    #[cfg(windows)]
+    {
+        // Preservar atributos (p. ej. archivos ocultos) y ADS al sobrescribir un archivo existente,
+        // igual que DiskFileSystemProvider en Windows.
+        match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => {
+                if let Err(e) = file.set_len(0) {
+                    drop(file);
+                    // Fallback a create+truncate
+                    let _ = e;
+                } else {
+                    return Ok(file);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+}
+
+/// Servidor IPC para el canal `remoteFilesystem`.
+pub struct FsChannel {
+    /// Autoridad remota con la que el workbench nombra los archivos en los avisos de cambios.
+    authority: Option<String>,
+    locks: Arc<ResourceLocks>,
+    handles: Mutex<HashMap<i32, OpenHandle>>,
+    next_fd: AtomicI32,
+    sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
+}
+
+impl Default for FsChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FsChannel {
+    pub fn new() -> Self {
+        Self {
+            authority: None,
+            locks: Arc::new(ResourceLocks::default()),
+            handles: Mutex::new(HashMap::new()),
+            next_fd: AtomicI32::new(1),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Avisa de los cambios con URIs `vscode-remote://autoridad`, como `transformOutgoingURIs`.
+    pub fn with_authority(authority: &str) -> Self {
+        Self { authority: Some(authority.to_owned()), ..Self::new() }
+    }
+
+    fn cmd_stat(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, true)?;
+        let stat = stat_path(&path)?;
+        Ok(Value::Json(stat.to_json()))
+    }
+
+    fn cmd_realpath(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, true)?;
+        let strict = json_bool(opt_json_object(args, 1), "strict", false);
+        match fs::canonicalize(&path) {
+            Ok(canon) => {
+                let cleaned = strip_verbatim_prefix(&canon);
+                Ok(Value::String(cleaned.to_string_lossy().into_owned()))
+            }
+            Err(err) => {
+                if !strict
+                    && err.kind() != io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&path).is_ok()
+                {
+                    let cleaned = strip_verbatim_prefix(&path);
+                    return Ok(Value::String(cleaned.to_string_lossy().into_owned()));
+                }
+                Err(to_fs_error(err))
+            }
+        }
+    }
+
+    fn cmd_readdir(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let iter = match fs::read_dir(&path) {
+            Ok(it) => it,
+            Err(err) => {
+                let code = io_error_code(&err);
+                if matches!(code, FsErrorCode::Unknown | FsErrorCode::NoPermissions) {
+                    if let Ok(meta) = fs::metadata(&path) {
+                        if !meta.is_dir() {
+                            return Err(fs_error(
+                                FsErrorCode::FileNotADirectory,
+                                err.to_string(),
+                            ));
+                        }
+                    }
+                }
+                return Err(fs_error(code, err.to_string()));
+            }
+        };
+
+        let mut entries = Vec::new();
+        for item in iter {
+            let Ok(entry) = item else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let entry_path = entry.path();
+            let file_type = match fs::symlink_metadata(&entry_path) {
+                Ok(lstat) => {
+                    if is_symlink_or_junction(&entry_path, &lstat) {
+                        match stat_path(&entry_path) {
+                            Ok(st) => st.file_type,
+                            Err(_) => continue,
+                        }
+                    } else if lstat.is_file() {
+                        FILE_TYPE_FILE
+                    } else if lstat.is_dir() {
+                        FILE_TYPE_DIRECTORY
+                    } else {
+                        FILE_TYPE_UNKNOWN
+                    }
+                }
+                Err(_) => continue,
+            };
+            entries.push(Value::Array(vec![
+                Value::String(name),
+                Value::Int(file_type),
+            ]));
+        }
+
+        Ok(Value::Array(entries))
+    }
+
+    fn cmd_read_file(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, true)?;
+        let atomic = json_bool(opt_json_object(args, 1), "atomic", false);
+        let _lock = if atomic {
+            Some(self.locks.acquire(&path))
+        } else {
+            None
+        };
+
+        let mut file = File::open(&path).map_err(|e| to_fs_open_read_error(&path, e))?;
+        let meta = file.metadata().map_err(to_fs_error)?;
+        if meta.is_dir() {
+            return Err(fs_error(FsErrorCode::FileIsADirectory, "File is a directory"));
+        }
+        if !meta.is_file() {
+            return Err(fs_error(
+                FsErrorCode::Unavailable,
+                "File is not a regular file",
+            ));
+        }
+
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).map_err(to_fs_error)?;
+        Ok(Value::VsBuffer(buf))
+    }
+
+    fn cmd_write_file(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let content = value_as_bytes(arg_at(args, 1)?)?;
+        let opts = opt_json_object(args, 2);
+
+        let create = json_bool(opts, "create", false);
+        let overwrite = json_bool(opts, "overwrite", false);
+        let unlock = json_bool(opts, "unlock", false);
+        let append = json_bool(opts, "append", false);
+        let atomic_postfix = json_atomic_postfix(opts)?;
+
+        let can_atomic = if atomic_postfix.is_some() {
+            match fs::symlink_metadata(&path) {
+                Ok(lstat) => !is_symlink_or_junction(&path, &lstat),
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
+
+        if let (Some(postfix), true) = (atomic_postfix, can_atomic) {
+            self.write_file_atomic(&path, content, create, overwrite, unlock, append, &postfix)?;
+        } else {
+            self.write_file_direct(&path, content, create, overwrite, unlock, append)?;
+        }
+
+        Ok(Value::Undefined)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_file_atomic(
+        &self,
+        path: &Path,
+        content: &[u8],
+        create: bool,
+        overwrite: bool,
+        unlock: bool,
+        append: bool,
+        postfix: &str,
+    ) -> Result<(), IpcError> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Invalid file path"))?;
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Invalid file path"))?;
+
+        let mut temp_name = file_name.to_os_string();
+        temp_name.push(postfix);
+        let temp_path = parent.join(temp_name);
+
+        let _locks = self.locks.acquire_pair(path, &temp_path);
+
+        // Validar destino antes de tocar el archivo original o crear el temporal.
+        let mut target_exists = false;
+        let mut target_locked = false;
+        match fs::metadata(path) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return Err(fs_error(FsErrorCode::FileIsADirectory, "File is a directory"));
+                }
+                if !overwrite {
+                    return Err(fs_error(FsErrorCode::FileExists, "File already exists"));
+                }
+                target_exists = true;
+                target_locked = is_write_locked(&meta);
+                if target_locked && !unlock {
+                    return Err(fs_error(
+                        FsErrorCode::FileWriteLocked,
+                        "File is write locked",
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return Err(fs_error(FsErrorCode::FileNotFound, "File does not exist"));
+                }
+            }
+            Err(e) => return Err(to_fs_write_error(Some(path), e)),
+        }
+
+        // Escribir el contenido completo en el archivo temporal en la misma carpeta.
+        let write_result: io::Result<()> = (|| {
+            let mut temp_file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temp_path)?;
+            if append && target_exists {
+                let mut existing = File::open(path)?;
+                io::copy(&mut existing, &mut temp_file)?;
+            }
+            temp_file.write_all(content)?;
+            let _ = temp_file.sync_data();
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(to_fs_write_error(Some(path), err));
+        }
+
+        // Desbloquear el destino solo justo antes de renombrar si unlock=true.
+        if target_locked && unlock {
+            try_unlock_file(path);
+        }
+
+        if let Err(err) = rename_with_retry(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(to_fs_write_error(Some(path), err));
+        }
+
+        Ok(())
+    }
+
+    fn write_file_direct(
+        &self,
+        path: &Path,
+        content: &[u8],
+        create: bool,
+        overwrite: bool,
+        unlock: bool,
+        append: bool,
+    ) -> Result<(), IpcError> {
+        let _lock = self.locks.acquire(path);
+
+        if !create || !overwrite {
+            match fs::metadata(path) {
+                Ok(meta) => {
+                    if meta.is_dir() {
+                        return Err(fs_error(FsErrorCode::FileIsADirectory, "File is a directory"));
+                    }
+                    if !overwrite {
+                        return Err(fs_error(FsErrorCode::FileExists, "File already exists"));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if !create {
+                        return Err(fs_error(FsErrorCode::FileNotFound, "File does not exist"));
+                    }
+                }
+                Err(e) => return Err(to_fs_write_error(Some(path), e)),
+            }
+        }
+
+        if unlock {
+            try_unlock_file(path);
+        }
+
+        let mut file =
+            open_file_for_write(path, append).map_err(|e| to_fs_write_error(Some(path), e))?;
+        file.write_all(content)
+            .map_err(|e| to_fs_write_error(Some(path), e))?;
+        let _ = file.sync_data();
+        Ok(())
+    }
+
+    fn cmd_open(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, true)?;
+        let opts = opt_json_object(args, 1);
+        let for_write = json_bool(opts, "create", false);
+        let unlock = json_bool(opts, "unlock", false);
+        let append = json_bool(opts, "append", false);
+
+        if for_write {
+            let lock = self.locks.acquire(&path);
+            if unlock {
+                try_unlock_file(&path);
+            }
+            let file =
+                open_file_for_write(&path, append).map_err(|e| to_fs_write_error(Some(&path), e))?;
+            let fd = self.next_fd.fetch_add(1, Ordering::Relaxed);
+            let handle = OpenHandle {
+                file,
+                path,
+                pos: 0,
+                is_write: true,
+                is_append: append,
+                _lock: Some(lock),
+            };
+            self.handles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(fd, handle);
+            Ok(Value::Int(fd))
+        } else {
+            let file = File::open(&path).map_err(|e| to_fs_open_read_error(&path, e))?;
+            let meta = file.metadata().map_err(to_fs_error)?;
+            if meta.is_dir() {
+                return Err(fs_error(FsErrorCode::FileIsADirectory, "File is a directory"));
+            }
+            if !meta.is_file() {
+                return Err(fs_error(
+                    FsErrorCode::Unavailable,
+                    "File is not a regular file",
+                ));
+            }
+            let fd = self.next_fd.fetch_add(1, Ordering::Relaxed);
+            let handle = OpenHandle {
+                file,
+                path,
+                pos: 0,
+                is_write: false,
+                is_append: false,
+                _lock: None,
+            };
+            self.handles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(fd, handle);
+            Ok(Value::Int(fd))
+        }
+    }
+
+    fn cmd_close(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let fd = value_as_i32(arg_at(args, 0)?)?;
+        let handle = self
+            .handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&fd)
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
+
+        if handle.is_write {
+            let _ = handle.file.sync_data();
+        }
+        // Cerrar el descriptor antes de soltar el bloqueo de recurso.
+        let OpenHandle { file, _lock, .. } = handle;
+        drop(file);
+        drop(_lock);
+
+        Ok(Value::Undefined)
+    }
+
+    fn cmd_read(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let fd = value_as_i32(arg_at(args, 0)?)?;
+        let pos = value_as_u64(arg_at(args, 1)?)?;
+        let length = value_as_u64(arg_at(args, 2)?)? as usize;
+
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = handles
+            .get_mut(&fd)
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
+
+        if pos != handle.pos {
+            handle.file.seek(SeekFrom::Start(pos)).map_err(to_fs_error)?;
+            handle.pos = pos;
+        }
+
+        let mut buf = vec![0u8; length];
+        let bytes_read = handle.file.read(&mut buf).map_err(to_fs_error)?;
+        handle.pos = pos.saturating_add(bytes_read as u64);
+        buf.truncate(bytes_read);
+
+        Ok(Value::Array(vec![
+            Value::VsBuffer(buf),
+            Value::Int(bytes_read as i32),
+        ]))
+    }
+
+    fn cmd_write(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let fd = value_as_i32(arg_at(args, 0)?)?;
+        let pos = value_as_u64(arg_at(args, 1)?)?;
+        let data = value_as_bytes(arg_at(args, 2)?)?;
+        let offset = value_as_u64(arg_at(args, 3)?)? as usize;
+        let length = value_as_u64(arg_at(args, 4)?)? as usize;
+
+        let end = offset
+            .checked_add(length)
+            .filter(|&e| e <= data.len())
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Write offset/length out of bounds"))?;
+        let slice = &data[offset..end];
+
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = handles
+            .get_mut(&fd)
+            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
+        let path_clone = handle.path.clone();
+
+        if !handle.is_append && pos != handle.pos {
+            handle
+                .file
+                .seek(SeekFrom::Start(pos))
+                .map_err(|e| to_fs_write_error(Some(&path_clone), e))?;
+            handle.pos = pos;
+        }
+
+        handle
+            .file
+            .write_all(slice)
+            .map_err(|e| to_fs_write_error(Some(&path_clone), e))?;
+        handle.pos = pos.saturating_add(slice.len() as u64);
+
+        Ok(Value::Int(slice.len() as i32))
+    }
+
+    fn cmd_mkdir(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        fs::create_dir(&path).map_err(to_fs_error)?;
+        Ok(Value::Undefined)
+    }
+
+    fn cmd_delete(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let opts = opt_json_object(args, 1);
+        let recursive = json_bool(opts, "recursive", false);
+        let atomic_postfix = json_atomic_postfix(opts)?;
+
+        let lstat = fs::symlink_metadata(&path).map_err(to_fs_error)?;
+
+        if recursive {
+            let target_to_delete = if let Some(postfix) = atomic_postfix {
+                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                    let mut tmp_name = name.to_os_string();
+                    tmp_name.push(&postfix);
+                    let moved = parent.join(tmp_name);
+                    if rename_with_retry(&path, &moved).is_ok() {
+                        moved
+                    } else {
+                        path
+                    }
+                } else {
+                    path
+                }
+            } else {
+                path
+            };
+            remove_recursive(&target_to_delete).map_err(to_fs_error)?;
+        } else if is_symlink_or_junction(&path, &lstat) {
+            remove_link(&path, &lstat).map_err(to_fs_error)?;
+        } else if lstat.is_dir() {
+            fs::remove_dir(&path).map_err(to_fs_error)?;
+        } else {
+            fs::remove_file(&path).map_err(to_fs_error)?;
+        }
+
+        Ok(Value::Undefined)
+    }
+
+    fn cmd_rename(&self, args: &[Value], atomic: bool) -> Result<Value, IpcError> {
+        let from_path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let to_path = uri_to_fs_path(arg_at(args, 1)?, false)?;
+        let overwrite = json_bool(opt_json_object(args, 2), "overwrite", false);
+
+        if same_path_exact(&from_path, &to_path) {
+            return Ok(Value::Undefined);
+        }
+
+        let from_stat = stat_path(&from_path)?;
+        if atomic && (from_stat.file_type & FILE_TYPE_FILE) == 0 {
+            return Err(fs_error(
+                FsErrorCode::Unavailable,
+                "Atomic renames only support files.",
+            ));
+        }
+
+        let same_case_insensitive = {
+            #[cfg(windows)]
+            {
+                same_path_ignore_case(&from_path, &to_path)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+
+        if !same_case_insensitive {
+            match stat_path(&to_path) {
+                Ok(to_stat) => {
+                    if atomic && (to_stat.file_type & FILE_TYPE_FILE) == 0 {
+                        return Err(fs_error(
+                            FsErrorCode::Unavailable,
+                            "Atomic renames only support replacing files.",
+                        ));
+                    }
+                    if !overwrite {
+                        return Err(fs_error(
+                            FsErrorCode::FileExists,
+                            "File at target already exists and thus will not be moved/copied to unless overwrite is specified",
+                        ));
+                    }
+                    if !atomic {
+                        let both_files = (from_stat.file_type & FILE_TYPE_FILE) != 0
+                            && (to_stat.file_type & FILE_TYPE_FILE) != 0
+                            && (from_stat.file_type & FILE_TYPE_DIRECTORY) == 0
+                            && (to_stat.file_type & FILE_TYPE_DIRECTORY) == 0;
+                        if !both_files {
+                            remove_recursive(&to_path).map_err(to_fs_error)?;
+                        }
+                    }
+                }
+                Err(err) if err.name == FsErrorCode::FileNotFound.ipc_name() => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        if atomic {
+            match rename_with_retry(&from_path, &to_path) {
+                Ok(()) => Ok(Value::Undefined),
+                Err(err) if is_cross_device_error(&err) => Err(fs_error(
+                    FsErrorCode::Unavailable,
+                    format!("Atomic rename unsupported across devices: {err}"),
+                )),
+                Err(err) => Err(to_fs_error(err)),
+            }
+        } else {
+            match rename_with_retry(&from_path, &to_path) {
+                Ok(()) => Ok(Value::Undefined),
+                Err(err) if is_cross_device_error(&err) => {
+                    copy_recursive(&from_path, &to_path).map_err(to_fs_error)?;
+                    remove_recursive(&from_path).map_err(to_fs_error)?;
+                    Ok(Value::Undefined)
+                }
+                Err(err) => Err(to_fs_error(err)),
+            }
+        }
+    }
+
+    fn cmd_copy(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let from_path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let to_path = uri_to_fs_path(arg_at(args, 1)?, false)?;
+        let overwrite = json_bool(opt_json_object(args, 2), "overwrite", false);
+
+        if same_path_exact(&from_path, &to_path) {
+            return Ok(Value::Undefined);
+        }
+
+        let from_stat = stat_path(&from_path)?;
+
+        #[cfg(windows)]
+        {
+            if same_path_ignore_case(&from_path, &to_path) {
+                return Err(fs_error(
+                    FsErrorCode::FileExists,
+                    "File cannot be copied to same path with different path case",
+                ));
+            }
+        }
+
+        if (from_stat.file_type & FILE_TYPE_DIRECTORY) != 0 && is_ancestor_path(&from_path, &to_path)
+        {
+            return Err(fs_error(
+                FsErrorCode::Unknown,
+                "Cannot copy a folder into itself",
+            ));
+        }
+
+        match stat_path(&to_path) {
+            Ok(to_stat) => {
+                if !overwrite {
+                    return Err(fs_error(
+                        FsErrorCode::FileExists,
+                        "File at target already exists and thus will not be moved/copied to unless overwrite is specified",
+                    ));
+                }
+                let both_plain_files = from_stat.file_type == FILE_TYPE_FILE
+                    && to_stat.file_type == FILE_TYPE_FILE;
+                if !both_plain_files {
+                    remove_recursive(&to_path).map_err(to_fs_error)?;
+                }
+            }
+            Err(err) if err.name == FsErrorCode::FileNotFound.ipc_name() => {}
+            Err(err) => return Err(err),
+        }
+
+        copy_recursive(&from_path, &to_path).map_err(to_fs_error)?;
+        Ok(Value::Undefined)
+    }
+
+    fn cmd_clone_file(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let from_path = uri_to_fs_path(arg_at(args, 0)?, false)?;
+        let to_path = uri_to_fs_path(arg_at(args, 1)?, false)?;
+
+        let is_same = {
+            #[cfg(windows)]
+            {
+                same_path_ignore_case(&from_path, &to_path)
+            }
+            #[cfg(not(windows))]
+            {
+                same_path_exact(&from_path, &to_path)
+            }
+        };
+        if is_same {
+            return Ok(Value::Undefined);
+        }
+
+        let _locks = self.locks.acquire_pair(&from_path, &to_path);
+
+        match fs::copy(&from_path, &to_path) {
+            Ok(_) => Ok(Value::Undefined),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Solo crear carpetas padre si el origen existe.
+                fs::metadata(&from_path).map_err(to_fs_error)?;
+                if let Some(parent) = to_path.parent() {
+                    fs::create_dir_all(parent).map_err(to_fs_error)?;
+                }
+                fs::copy(&from_path, &to_path).map_err(to_fs_error)?;
+                Ok(Value::Undefined)
+            }
+            Err(err) => Err(to_fs_error(err)),
+        }
+    }
+
+    fn cmd_watch(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let session_id = value_as_string(arg_at(args, 0)?)?;
+        let req_id = value_as_id_string(arg_at(args, 1)?)?;
+        let path = uri_to_fs_path(arg_at(args, 2)?, false)?;
+        let opts = opt_json_object(args, 3);
+
+        let recursive = json_bool(opts, "recursive", false);
+        let excludes: Vec<String> = opts
+            .and_then(|m| m.get("excludes"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let correlation_id = opts
+            .and_then(|m| m.get("correlationId"))
+            .and_then(|v| v.as_i64());
+        let event_filter = opts
+            .and_then(|m| m.get("filter"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
+
+        let session = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&session_id).cloned()
+        };
+
+        let Some(session) = session else {
+            return Ok(Value::Undefined);
+        };
+
+        let meta = fs::metadata(&path).map_err(to_fs_error)?;
+        let watched_is_dir = meta.is_dir();
+
+        // Canonicalizar si es posible para que coincida con las rutas que entrega notify
+        // (p. ej. nombres cortos 8.3 en Windows o enlaces en /tmp en Linux).
+        let canonical_watch = fs::canonicalize(&path)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| strip_verbatim_prefix(&path));
+
+        let filter_cfg = WatchFilterConfig {
+            watched_norm: normalize_path_for_comparison(&canonical_watch),
+            watched_is_dir,
+            recursive,
+            excludes,
+            correlation_id,
+            event_filter,
+        };
+
+        let pending = Arc::clone(&session.pending);
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            let Ok(event) = res else {
+                return;
+            };
+            let mapped = map_notify_event(&event);
+            if mapped.is_empty() {
+                return;
+            }
+            let (lock, cvar) = &*pending;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.stopped {
+                return;
+            }
+            let mut pushed = false;
+            for (change_type, ev_path) in mapped {
+                if !filter_cfg.accepts_change_type(change_type) {
+                    continue;
+                }
+                let cleaned = strip_verbatim_prefix(&ev_path);
+                if let Some(rel) = filter_cfg.matches_and_rel(&cleaned) {
+                    // Con la ruta que pidio el cliente: la real no coincide si la carpeta es un enlace.
+                    let reported = if rel.is_empty() { path.clone() } else { path.join(rel) };
+                    state.push(change_type, reported, filter_cfg.correlation_id);
+                    pushed = true;
+                }
+            }
+            if pushed {
+                cvar.notify_one();
+            }
+        })
+        .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
+
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        watcher
+            .watch(&canonical_watch, mode)
+            .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
+
+        let mut watches = session.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.insert(req_id, watcher);
+
+        Ok(Value::Undefined)
+    }
+
+    fn cmd_unwatch(&self, args: &[Value]) -> Result<Value, IpcError> {
+        let session_id = value_as_string(arg_at(args, 0)?)?;
+        let req_id = value_as_id_string(arg_at(args, 1)?)?;
+
+        let session = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&session_id).cloned()
+        };
+
+        if let Some(session) = session {
+            let mut watches = session.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.remove(&req_id);
+        }
+
+        Ok(Value::Undefined)
+    }
+
+    fn listen_read_file_stream(
+        &self,
+        args: &[Value],
+        sink: EventSink,
+    ) -> Result<Subscription, IpcError> {
+        let path = uri_to_fs_path(arg_at(args, 0)?, true)?;
+        let opts = opt_json_object(args, 1);
+        let position = json_u64(opts, "position");
+        let length = json_u64(opts, "length");
+        let limit_size = opts
+            .and_then(|m| m.get("limits"))
+            .and_then(|v| v.as_object())
+            .and_then(|l| json_u64(Some(l), "size"));
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_bg = Arc::clone(&cancelled);
+
+        thread::Builder::new()
+            .name("fs-read-stream".to_string())
+            .spawn(move || {
+                let emit_err = |code: FsErrorCode, message: String| {
+                    let err = fs_error(code, message);
+                    let _ = sink(Value::Json(json!({
+                        "name": err.name,
+                        "message": err.message,
+                        "code": code.as_str(),
+                    })));
+                };
+
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                let mut file = match File::open(&path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let ipc = to_fs_open_read_error(&path, e);
+                        let code = code_from_ipc_name(&ipc.name);
+                        emit_err(code, ipc.message);
+                        return;
+                    }
+                };
+
+                let meta = match file.metadata() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let code = io_error_code(&e);
+                        emit_err(code, e.to_string());
+                        return;
+                    }
+                };
+
+                if meta.is_dir() {
+                    emit_err(FsErrorCode::FileIsADirectory, "File is a directory".to_string());
+                    return;
+                }
+                if !meta.is_file() {
+                    emit_err(
+                        FsErrorCode::Unavailable,
+                        "File is not a regular file".to_string(),
+                    );
+                    return;
+                }
+                if let Some(max_size) = limit_size {
+                    if meta.len() > max_size {
+                        emit_err(
+                            FsErrorCode::FileTooLarge,
+                            format!("File size ({}) exceeds limit ({max_size})", meta.len()),
+                        );
+                        return;
+                    }
+                }
+
+                if let Some(pos) = position {
+                    if pos > 0 {
+                        if let Err(e) = file.seek(SeekFrom::Start(pos)) {
+                            let code = io_error_code(&e);
+                            emit_err(code, e.to_string());
+                            return;
+                        }
+                    }
+                }
+
+                let mut remaining = length;
+                let mut total_read: u64 = 0;
+
+                loop {
+                    if cancelled_bg.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let chunk_target = match remaining {
+                        Some(0) => break,
+                        Some(r) => r.min(STREAM_CHUNK_SIZE as u64) as usize,
+                        None => STREAM_CHUNK_SIZE,
+                    };
+
+                    let mut buf = vec![0u8; chunk_target];
+                    let mut filled = 0usize;
+                    while filled < chunk_target {
+                        if cancelled_bg.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        match file.read(&mut buf[filled..]) {
+                            Ok(0) => break,
+                            Ok(n) => filled += n,
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(e) => {
+                                let code = io_error_code(&e);
+                                emit_err(code, e.to_string());
+                                return;
+                            }
+                        }
+                    }
+
+                    if filled == 0 {
+                        break;
+                    }
+
+                    total_read = total_read.saturating_add(filled as u64);
+                    if let Some(max_size) = limit_size {
+                        if total_read > max_size {
+                            emit_err(
+                                FsErrorCode::FileTooLarge,
+                                format!("File exceeds size limit ({max_size})"),
+                            );
+                            return;
+                        }
+                    }
+
+                    if let Some(r) = &mut remaining {
+                        *r = r.saturating_sub(filled as u64);
+                    }
+
+                    buf.truncate(filled);
+                    if cancelled_bg.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if !sink(Value::VsBuffer(buf)) {
+                        return;
+                    }
+                }
+
+                if !cancelled_bg.load(Ordering::SeqCst) {
+                    let _ = sink(Value::String("end".to_string()));
+                }
+            })
+            .map_err(|e| fs_error(FsErrorCode::Unknown, format!("Failed to spawn stream thread: {e}")))?;
+
+        Ok(Box::new(StreamSubscription { cancelled }))
+    }
+
+    fn listen_file_change(
+        &self,
+        args: &[Value],
+        sink: EventSink,
+    ) -> Result<Subscription, IpcError> {
+        let session_id = value_as_string(arg_at(args, 0)?)?;
+        let sink = match self.authority.clone() {
+            Some(authority) => remote_uris(sink, authority),
+            None => sink,
+        };
+        let session = WatchSession::new(session_id.clone(), sink, Arc::clone(&self.sessions));
+
+        let prev = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(session_id.clone(), Arc::clone(&session))
+        };
+        if let Some(old) = prev {
+            old.shutdown();
+        }
+
+        Ok(Box::new(FileChangeSubscription {
+            session_id,
+            session,
+            sessions: Arc::clone(&self.sessions),
+        }))
+    }
+}
+
+fn remote_uris(sink: EventSink, authority: String) -> EventSink {
+    Arc::new(move |mut value| {
+        if let Value::Json(JsonValue::Array(events)) = &mut value {
+            for event in events {
+                event["resource"]["scheme"] = json!("vscode-remote");
+                event["resource"]["authority"] = json!(authority);
+            }
+        }
+        sink(value)
+    })
+}
+
+fn code_from_ipc_name(name: &str) -> FsErrorCode {
+    let prefix = name.strip_suffix(" (FileSystemError)").unwrap_or(name);
+    match prefix {
+        "EntryExists" => FsErrorCode::FileExists,
+        "EntryNotFound" => FsErrorCode::FileNotFound,
+        "EntryNotADirectory" => FsErrorCode::FileNotADirectory,
+        "EntryIsADirectory" => FsErrorCode::FileIsADirectory,
+        "EntryExceedsStorageQuota" => FsErrorCode::FileExceedsStorageQuota,
+        "EntryTooLarge" => FsErrorCode::FileTooLarge,
+        "EntryWriteLocked" => FsErrorCode::FileWriteLocked,
+        "NoPermissions" => FsErrorCode::NoPermissions,
+        "Unavailable" => FsErrorCode::Unavailable,
+        _ => FsErrorCode::Unknown,
+    }
+}
+
+impl Channel for FsChannel {
+    fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
+        let args = as_args(&arg)?;
+        match command {
+            "stat" => self.cmd_stat(args),
+            "realpath" => self.cmd_realpath(args),
+            "readdir" => self.cmd_readdir(args),
+            "readFile" => self.cmd_read_file(args),
+            "writeFile" => self.cmd_write_file(args),
+            "open" => self.cmd_open(args),
+            "close" => self.cmd_close(args),
+            "read" => self.cmd_read(args),
+            "write" => self.cmd_write(args),
+            "mkdir" => self.cmd_mkdir(args),
+            "delete" => self.cmd_delete(args),
+            "rename" => self.cmd_rename(args, false),
+            "renameFileAtomic" => self.cmd_rename(args, true),
+            "copy" => self.cmd_copy(args),
+            "cloneFile" => self.cmd_clone_file(args),
+            "watch" => self.cmd_watch(args),
+            "unwatch" => self.cmd_unwatch(args),
+            _ => Err(IpcError::new(
+                "Error",
+                format!("IPC Command {command} not found"),
+            )),
+        }
+    }
+
+    fn listen(&self, event: &str, arg: Value, sink: EventSink) -> Result<Subscription, IpcError> {
+        let args = as_args(&arg)?;
+        match event {
+            "readFileStream" => self.listen_read_file_stream(args, sink),
+            "fileChange" => self.listen_file_change(args, sink),
+            _ => Err(IpcError::new("Error", format!("Unknown event {event}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use tempfile::TempDir;
+
+    fn uri_for(path: &Path) -> Value {
+        Value::Json(fs_path_to_uri_json(path))
+    }
+
+    fn remote_uri_for(path: &Path) -> Value {
+        let mut v = fs_path_to_uri_json(path);
+        if let JsonValue::Object(ref mut m) = v {
+            m.insert("scheme".to_string(), json!("vscode-remote"));
+            m.insert("authority".to_string(), json!("localhost:8080"));
+        }
+        Value::Json(v)
+    }
+
+    #[test]
+    fn uri_parsing_drive_unc_nul_and_schemes() {
+        // Rechazar esquemas desconocidos
+        let bad_scheme = Value::Json(json!({
+            "scheme": "http",
+            "authority": "example.com",
+            "path": "/a/b"
+        }));
+        assert!(uri_to_fs_path(&bad_scheme, false).is_err());
+
+        // Rechazar NUL en path y authority
+        let nul_path = Value::Json(json!({
+            "scheme": "file",
+            "authority": "",
+            "path": "/tmp/a\0b"
+        }));
+        assert!(uri_to_fs_path(&nul_path, false).is_err());
+
+        let nul_auth = Value::Json(json!({
+            "scheme": "file",
+            "authority": "srv\0x",
+            "path": "/share/a"
+        }));
+        assert!(uri_to_fs_path(&nul_auth, false).is_err());
+
+        // vscode-remote nunca interpreta authority como UNC
+        let remote = Value::Json(json!({
+            "scheme": "vscode-remote",
+            "authority": "remote-host:9999",
+            "path": "/c:/dir/x"
+        }));
+        let p = uri_to_fs_path(&remote, false).unwrap();
+        #[cfg(windows)]
+        assert_eq!(p, PathBuf::from(r"c:\dir\x"));
+        #[cfg(not(windows))]
+        assert_eq!(p, PathBuf::from("/c:/dir/x"));
+
+        // file con authority sí produce UNC
+        let unc = Value::Json(json!({
+            "scheme": "file",
+            "authority": "fileserver",
+            "path": "/share/doc.txt"
+        }));
+        let p_unc = uri_to_fs_path(&unc, false).unwrap();
+        #[cfg(windows)]
+        assert_eq!(p_unc, PathBuf::from(r"\\fileserver\share\doc.txt"));
+        #[cfg(not(windows))]
+        assert_eq!(p_unc, PathBuf::from("//fileserver/share/doc.txt"));
+    }
+
+    #[test]
+    fn stat_realpath_readdir_mkdir() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+
+        let sub = tmp.path().join("sub");
+        ch.call("mkdir", Value::Array(vec![remote_uri_for(&sub)]))
+            .unwrap();
+
+        // mkdir duplicado -> EntryExists
+        let err = ch
+            .call("mkdir", Value::Array(vec![uri_for(&sub)]))
+            .unwrap_err();
+        assert_eq!(err.name, "EntryExists (FileSystemError)");
+
+        // mkdir con padre inexistente -> EntryNotFound
+        let missing_parent = tmp.path().join("nope").join("child");
+        let err = ch
+            .call("mkdir", Value::Array(vec![uri_for(&missing_parent)]))
+            .unwrap_err();
+        assert_eq!(err.name, "EntryNotFound (FileSystemError)");
+
+        let fpath = sub.join("hello.txt");
+        fs::write(&fpath, b"hello world").unwrap();
+
+        // stat de archivo
+        let st = ch
+            .call("stat", Value::Array(vec![remote_uri_for(&fpath)]))
+            .unwrap();
+        let Value::Json(JsonValue::Object(obj)) = st else {
+            panic!("expected Json object");
+        };
+        assert_eq!(obj["type"], json!(FILE_TYPE_FILE));
+        assert_eq!(obj["size"], json!(11));
+        assert!(obj["mtime"].as_i64().unwrap() > 0);
+        assert!(obj["ctime"].as_i64().unwrap() > 0);
+
+        // stat de directorio
+        let st_dir = ch
+            .call("stat", Value::Array(vec![uri_for(&sub)]))
+            .unwrap();
+        let Value::Json(JsonValue::Object(dobj)) = st_dir else {
+            panic!("expected Json object");
+        };
+        assert_eq!(dobj["type"], json!(FILE_TYPE_DIRECTORY));
+
+        // stat de inexistente -> EntryNotFound
+        let err = ch
+            .call("stat", Value::Array(vec![uri_for(&tmp.path().join("missing"))]))
+            .unwrap_err();
+        assert_eq!(err.name, "EntryNotFound (FileSystemError)");
+
+        // realpath
+        let rp = ch
+            .call("realpath", Value::Array(vec![uri_for(&fpath)]))
+            .unwrap();
+        let Value::String(rp_str) = rp else {
+            panic!("expected String");
+        };
+        assert!(!rp_str.starts_with(r"\\?\"));
+        assert!(Path::new(&rp_str).exists());
+
+        // readdir
+        let rd = ch
+            .call("readdir", Value::Array(vec![uri_for(&sub)]))
+            .unwrap();
+        let Value::Array(entries) = rd else {
+            panic!("expected Array");
+        };
+        assert_eq!(
+            entries,
+            vec![Value::Array(vec![
+                Value::String("hello.txt".to_string()),
+                Value::Int(FILE_TYPE_FILE),
+            ])]
+        );
+
+        // readdir en archivo -> EntryNotADirectory
+        let err = ch
+            .call("readdir", Value::Array(vec![uri_for(&fpath)]))
+            .unwrap_err();
+        assert_eq!(err.name, "EntryNotADirectory (FileSystemError)");
+    }
+
+    #[test]
+    fn read_file_write_file_options_and_errors() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let f = tmp.path().join("data.txt");
+
+        // create: false en inexistente -> EntryNotFound
+        let err = ch
+            .call(
+                "writeFile",
+                Value::Array(vec![
+                    uri_for(&f),
+                    Value::VsBuffer(b"abc".to_vec()),
+                    Value::Json(json!({ "create": false, "overwrite": true, "unlock": false, "atomic": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryNotFound (FileSystemError)");
+
+        // create: true crea archivo
+        ch.call(
+            "writeFile",
+            Value::Array(vec![
+                uri_for(&f),
+                Value::VsBuffer(b"hello".to_vec()),
+                Value::Json(json!({ "create": true, "overwrite": false, "unlock": false, "atomic": false })),
+            ]),
+        )
+        .unwrap();
+
+        // readFile
+        let data = ch
+            .call(
+                "readFile",
+                Value::Array(vec![uri_for(&f), Value::Json(json!({ "atomic": true }))]),
+            )
+            .unwrap();
+        assert_eq!(data, Value::VsBuffer(b"hello".to_vec()));
+
+        // readFile en directorio -> EntryIsADirectory
+        let err = ch
+            .call("readFile", Value::Array(vec![uri_for(tmp.path())]))
+            .unwrap_err();
+        assert_eq!(err.name, "EntryIsADirectory (FileSystemError)");
+
+        // overwrite: false en existente -> EntryExists
+        let err = ch
+            .call(
+                "writeFile",
+                Value::Array(vec![
+                    uri_for(&f),
+                    Value::VsBuffer(b"nope".to_vec()),
+                    Value::Json(json!({ "create": true, "overwrite": false, "unlock": false, "atomic": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryExists (FileSystemError)");
+
+        // append: true añade al final
+        ch.call(
+            "writeFile",
+            Value::Array(vec![
+                uri_for(&f),
+                Value::VsBuffer(b" world".to_vec()),
+                Value::Json(json!({ "create": true, "overwrite": true, "unlock": false, "append": true, "atomic": false })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"hello world");
+
+        // Bloquear (readonly) y comprobar EntryWriteLocked + unlock: true
+        let mut perms = fs::metadata(&f).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&f, perms).unwrap();
+
+        // stat reporta permission Locked (bit 2)
+        let st = ch.call("stat", Value::Array(vec![uri_for(&f)])).unwrap();
+        if let Value::Json(JsonValue::Object(obj)) = st {
+            let p = obj.get("permissions").and_then(|v| v.as_u64()).unwrap_or(0);
+            assert_ne!(p & (FILE_PERMISSION_LOCKED as u64), 0);
+        }
+
+        // Sin unlock falla con EntryWriteLocked
+        let err = ch
+            .call(
+                "writeFile",
+                Value::Array(vec![
+                    uri_for(&f),
+                    Value::VsBuffer(b"blocked".to_vec()),
+                    Value::Json(json!({ "create": true, "overwrite": true, "unlock": false, "atomic": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryWriteLocked (FileSystemError)");
+        assert_eq!(fs::read(&f).unwrap(), b"hello world");
+
+        // Con unlock: true logra sobrescribir
+        ch.call(
+            "writeFile",
+            Value::Array(vec![
+                uri_for(&f),
+                Value::VsBuffer(b"unlocked".to_vec()),
+                Value::Json(json!({ "create": true, "overwrite": true, "unlock": true, "atomic": false })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"unlocked");
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temp_on_failure() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let f = tmp.path().join("config.json");
+        let temp_f = tmp.path().join("config.json.vsctmp");
+        fs::write(&f, b"original").unwrap();
+
+        // Éxito atómico
+        ch.call(
+            "writeFile",
+            Value::Array(vec![
+                uri_for(&f),
+                Value::VsBuffer(b"updated".to_vec()),
+                Value::Json(json!({
+                    "create": true,
+                    "overwrite": true,
+                    "unlock": false,
+                    "atomic": { "postfix": ".vsctmp" }
+                })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"updated");
+        assert!(!temp_f.exists());
+
+        // Fallo cuando está bloqueado: no trunca original ni deja temp
+        let mut perms = fs::metadata(&f).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&f, perms).unwrap();
+
+        let err = ch
+            .call(
+                "writeFile",
+                Value::Array(vec![
+                    uri_for(&f),
+                    Value::VsBuffer(b"should-fail".to_vec()),
+                    Value::Json(json!({
+                        "create": true,
+                        "overwrite": true,
+                        "unlock": false,
+                        "atomic": { "postfix": ".vsctmp" }
+                    })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryWriteLocked (FileSystemError)");
+        assert_eq!(fs::read(&f).unwrap(), b"updated");
+        assert!(!temp_f.exists());
+
+        // Éxito con unlock: true en escritura atómica
+        ch.call(
+            "writeFile",
+            Value::Array(vec![
+                uri_for(&f),
+                Value::VsBuffer(b"atomic-unlocked".to_vec()),
+                Value::Json(json!({
+                    "create": true,
+                    "overwrite": true,
+                    "unlock": true,
+                    "atomic": { "postfix": ".vsctmp" }
+                })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"atomic-unlocked");
+        assert!(!temp_f.exists());
+
+        // Fallo sobre directorio: no deja temp
+        let dir = tmp.path().join("adir");
+        fs::create_dir(&dir).unwrap();
+        let dir_temp = tmp.path().join("adir.vsctmp");
+        let err = ch
+            .call(
+                "writeFile",
+                Value::Array(vec![
+                    uri_for(&dir),
+                    Value::VsBuffer(b"x".to_vec()),
+                    Value::Json(json!({
+                        "create": true,
+                        "overwrite": true,
+                        "unlock": false,
+                        "atomic": { "postfix": ".vsctmp" }
+                    })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryIsADirectory (FileSystemError)");
+        assert!(!dir_temp.exists());
+    }
+
+    #[test]
+    fn open_read_write_close() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let f = tmp.path().join("rw.bin");
+
+        // Abrir para escritura
+        let Value::Int(wfd) = ch
+            .call(
+                "open",
+                Value::Array(vec![uri_for(&f), Value::Json(json!({ "create": true, "unlock": false }))]),
+            )
+            .unwrap()
+        else {
+            panic!("expected Int fd");
+        };
+
+        // Escribir con offset y length
+        let payload = b"xxHELLO_WORLDyy".to_vec();
+        let written = ch
+            .call(
+                "write",
+                Value::Array(vec![
+                    Value::Int(wfd),
+                    Value::Int(0),
+                    Value::VsBuffer(payload),
+                    Value::Int(2),
+                    Value::Int(11),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(written, Value::Int(11));
+
+        ch.call("close", Value::Array(vec![Value::Int(wfd)]))
+            .unwrap();
+
+        // Abrir para lectura
+        let Value::Int(rfd) = ch
+            .call(
+                "open",
+                Value::Array(vec![uri_for(&f), Value::Json(json!({ "create": false }))]),
+            )
+            .unwrap()
+        else {
+            panic!("expected Int fd");
+        };
+
+        let res = ch
+            .call(
+                "read",
+                Value::Array(vec![Value::Int(rfd), Value::Int(6), Value::Int(5)]),
+            )
+            .unwrap();
+        assert_eq!(
+            res,
+            Value::Array(vec![Value::VsBuffer(b"WORLD".to_vec()), Value::Int(5)])
+        );
+
+        let eof = ch
+            .call(
+                "read",
+                Value::Array(vec![Value::Int(rfd), Value::Int(11), Value::Int(5)]),
+            )
+            .unwrap();
+        assert_eq!(
+            eof,
+            Value::Array(vec![Value::VsBuffer(Vec::new()), Value::Int(0)])
+        );
+
+        ch.call("close", Value::Array(vec![Value::Int(rfd)]))
+            .unwrap();
+
+        // Cerrar de nuevo falla
+        assert!(ch.call("close", Value::Array(vec![Value::Int(rfd)])).is_err());
+    }
+
+    #[test]
+    fn rename_rename_atomic_copy_clone_and_case_only() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+
+        let a = tmp.path().join("alpha.txt");
+        let b = tmp.path().join("beta.txt");
+        fs::write(&a, b"content-a").unwrap();
+
+        // copy
+        ch.call(
+            "copy",
+            Value::Array(vec![
+                uri_for(&a),
+                uri_for(&b),
+                Value::Json(json!({ "overwrite": false })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&b).unwrap(), b"content-a");
+
+        // copy sin overwrite sobre existente -> EntryExists
+        let err = ch
+            .call(
+                "copy",
+                Value::Array(vec![
+                    uri_for(&a),
+                    uri_for(&b),
+                    Value::Json(json!({ "overwrite": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "EntryExists (FileSystemError)");
+
+        // renameFileAtomic sobre existente con overwrite: true
+        fs::write(&a, b"new-a").unwrap();
+        ch.call(
+            "renameFileAtomic",
+            Value::Array(vec![
+                uri_for(&a),
+                uri_for(&b),
+                Value::Json(json!({ "overwrite": true })),
+            ]),
+        )
+        .unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&b).unwrap(), b"new-a");
+
+        // renameFileAtomic sobre directorio -> Unavailable
+        let dir = tmp.path().join("folder");
+        fs::create_dir(&dir).unwrap();
+        let err = ch
+            .call(
+                "renameFileAtomic",
+                Value::Array(vec![
+                    uri_for(&dir),
+                    uri_for(&tmp.path().join("folder2")),
+                    Value::Json(json!({ "overwrite": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "Unavailable (FileSystemError)");
+
+        // cloneFile creando carpetas padre automáticamente
+        let cloned = tmp.path().join("deep").join("nested").join("clone.txt");
+        ch.call(
+            "cloneFile",
+            Value::Array(vec![uri_for(&b), uri_for(&cloned)]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&cloned).unwrap(), b"new-a");
+
+        // Renombrado solo de mayúsculas/minúsculas (case-only rename)
+        let lower = tmp.path().join("casefile.txt");
+        let upper = tmp.path().join("CaseFile.txt");
+        fs::write(&lower, b"keep-me").unwrap();
+        ch.call(
+            "rename",
+            Value::Array(vec![
+                uri_for(&lower),
+                uri_for(&upper),
+                Value::Json(json!({ "overwrite": false })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&upper).unwrap(), b"keep-me");
+        let names: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "CaseFile.txt"),
+            "expected CaseFile.txt in {names:?}"
+        );
+
+        // Case-only rename de directorio con overwrite: true no debe borrar el origen
+        let d_lower = tmp.path().join("casedir");
+        let d_upper = tmp.path().join("CaseDir");
+        fs::create_dir(&d_lower).unwrap();
+        fs::write(d_lower.join("inside.txt"), b"intact").unwrap();
+        ch.call(
+            "rename",
+            Value::Array(vec![
+                uri_for(&d_lower),
+                uri_for(&d_upper),
+                Value::Json(json!({ "overwrite": true })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(d_upper.join("inside.txt")).unwrap(), b"intact");
+
+        // En Windows, copy a misma ruta con diferente caja rechaza con EntryExists y no borra/trunca origen
+        #[cfg(windows)]
+        {
+            let err = ch
+                .call(
+                    "copy",
+                    Value::Array(vec![
+                        uri_for(&upper),
+                        uri_for(&lower),
+                        Value::Json(json!({ "overwrite": true })),
+                    ]),
+                )
+                .unwrap_err();
+            assert_eq!(err.name, "EntryExists (FileSystemError)");
+            assert_eq!(fs::read(&upper).unwrap(), b"keep-me");
+        }
+    }
+
+    #[test]
+    fn delete_non_recursive_and_recursive_with_link_inside() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+
+        // Carpeta no vacía sin recursive debe fallar
+        let dir = tmp.path().join("nonempty");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("child.txt"), b"x").unwrap();
+
+        let err = ch
+            .call(
+                "delete",
+                Value::Array(vec![
+                    uri_for(&dir),
+                    Value::Json(json!({ "recursive": false, "useTrash": false, "atomic": false })),
+                ]),
+            )
+            .unwrap_err();
+        assert_eq!(err.name, "Unknown (FileSystemError)");
+        assert!(dir.exists());
+
+        // Carpeta externa con archivo precioso que NO debe borrarse
+        let external = tmp.path().join("external_target");
+        fs::create_dir(&external).unwrap();
+        let precious = external.join("precious.txt");
+        fs::write(&precious, b"do not delete").unwrap();
+
+        // Carpeta a borrar recursivamente con un enlace simbólico hacia external_target
+        let to_delete = tmp.path().join("to_delete");
+        fs::create_dir(&to_delete).unwrap();
+        fs::write(to_delete.join("normal.txt"), b"bye").unwrap();
+
+        let link_path = to_delete.join("link_to_external");
+        let link_created = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&external, &link_path).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&external, &link_path).is_ok()
+            }
+        };
+
+        if link_created {
+            // Verificar que stat reporta Directory | SymbolicLink (2 | 64 = 66)
+            let st = ch
+                .call("stat", Value::Array(vec![uri_for(&link_path)]))
+                .unwrap();
+            if let Value::Json(JsonValue::Object(obj)) = st {
+                assert_eq!(obj["type"], json!(FILE_TYPE_DIRECTORY | FILE_TYPE_SYMBOLIC_LINK));
+            }
+        }
+
+        // Borrado recursivo
+        ch.call(
+            "delete",
+            Value::Array(vec![
+                uri_for(&to_delete),
+                Value::Json(json!({ "recursive": true, "useTrash": false, "atomic": false })),
+            ]),
+        )
+        .unwrap();
+
+        assert!(!to_delete.exists());
+        // El destino del enlace debe seguir completamente intacto
+        assert!(external.exists());
+        assert_eq!(fs::read(&precious).unwrap(), b"do not delete");
+    }
+
+    #[test]
+    fn read_file_stream_chunks_end_errors_and_cancel() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+
+        // Archivo de 600 KiB -> 3 chunks (256 KiB + 256 KiB + 88 KiB) + "end"
+        let big_size = 600 * 1024;
+        let payload: Vec<u8> = (0..big_size).map(|i| (i % 251) as u8).collect();
+        let f = tmp.path().join("big.bin");
+        fs::write(&f, &payload).unwrap();
+
+        let (tx, rx) = mpsc::channel::<Value>();
+        let sink: EventSink = Arc::new(move |val| tx.send(val).is_ok());
+        let _sub = ch
+            .listen(
+                "readFileStream",
+                Value::Array(vec![uri_for(&f), Value::Json(json!({}))]),
+                sink,
+            )
+            .unwrap();
+
+        let mut received = Vec::new();
+        let mut chunk_sizes = Vec::new();
+        let mut got_end = false;
+        while let Ok(val) = rx.recv_timeout(Duration::from_secs(5)) {
+            match val {
+                Value::VsBuffer(b) => {
+                    chunk_sizes.push(b.len());
+                    received.extend_from_slice(&b);
+                }
+                Value::String(s) if s == "end" => {
+                    got_end = true;
+                    break;
+                }
+                other => panic!("unexpected stream event: {other:?}"),
+            }
+        }
+        assert!(got_end);
+        assert_eq!(chunk_sizes, vec![256 * 1024, 256 * 1024, 88 * 1024]);
+        assert_eq!(received, payload);
+
+        // Error en archivo inexistente -> objeto Json {name, message, code}
+        let (tx2, rx2) = mpsc::channel::<Value>();
+        let sink2: EventSink = Arc::new(move |val| tx2.send(val).is_ok());
+        let _sub2 = ch
+            .listen(
+                "readFileStream",
+                Value::Array(vec![uri_for(&tmp.path().join("no_such.bin")), Value::Json(json!({}))]),
+                sink2,
+            )
+            .unwrap();
+
+        let ev = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+        let Value::Json(JsonValue::Object(err_obj)) = ev else {
+            panic!("expected error json, got {ev:?}");
+        };
+        assert_eq!(err_obj["code"], json!("EntryNotFound"));
+        assert_eq!(err_obj["name"], json!("EntryNotFound (FileSystemError)"));
+
+        // Error por límite de tamaño -> EntryTooLarge
+        let (tx3, rx3) = mpsc::channel::<Value>();
+        let sink3: EventSink = Arc::new(move |val| tx3.send(val).is_ok());
+        let _sub3 = ch
+            .listen(
+                "readFileStream",
+                Value::Array(vec![
+                    uri_for(&f),
+                    Value::Json(json!({ "limits": { "size": 1024 } })),
+                ]),
+                sink3,
+            )
+            .unwrap();
+        let ev3 = rx3.recv_timeout(Duration::from_secs(5)).unwrap();
+        let Value::Json(JsonValue::Object(err_obj3)) = ev3 else {
+            panic!("expected EntryTooLarge json, got {ev3:?}");
+        };
+        assert_eq!(err_obj3["code"], json!("EntryTooLarge"));
+
+        // Parar cuando sink devuelve false
+        let count = Arc::new(AtomicI32::new(0));
+        let count_c = Arc::clone(&count);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let sink4: EventSink = Arc::new(move |_val| {
+            let prev = count_c.fetch_add(1, Ordering::SeqCst);
+            if prev == 0 {
+                let _ = done_tx.send(());
+            }
+            false
+        });
+        let _sub4 = ch
+            .listen(
+                "readFileStream",
+                Value::Array(vec![uri_for(&f), Value::Json(json!({}))]),
+                sink4,
+            )
+            .unwrap();
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn watch_unwatch_excludes_recursive_and_cleanup() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+
+        let watched = tmp.path().join("workspace");
+        let sub_dir = watched.join("sub");
+        let ignored_dir = watched.join("ignored");
+        let plain_ignored = watched.join("node_modules");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::create_dir_all(&ignored_dir).unwrap();
+        fs::create_dir_all(&plain_ignored).unwrap();
+
+        let (tx, rx) = mpsc::channel::<Vec<(i32, String)>>();
+        let sink: EventSink = Arc::new(move |val| {
+            if let Value::Json(JsonValue::Array(arr)) = val {
+                let parsed: Vec<(i32, String)> = arr
+                    .into_iter()
+                    .filter_map(|item| {
+                        let ty = item.get("type")?.as_i64()? as i32;
+                        let res = item.get("resource")?;
+                        assert_eq!(res.get("scheme")?.as_str()?, "file");
+                        let p = res.get("path")?.as_str()?.to_string();
+                        Some((ty, p))
+                    })
+                    .collect();
+                return tx.send(parsed).is_ok();
+            }
+            true
+        });
+
+        let session_id = "sess-1".to_string();
+        let sub = ch
+            .listen(
+                "fileChange",
+                Value::Array(vec![Value::String(session_id.clone())]),
+                sink,
+            )
+            .unwrap();
+
+        // Watch recursivo con excludes ("**/ignored/**" y nombre simple "node_modules")
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-1".to_string()),
+                remote_uri_for(&watched),
+                Value::Json(json!({
+                    "recursive": true,
+                    "excludes": ["**/ignored/**", "node_modules"]
+                })),
+            ]),
+        )
+        .unwrap();
+
+        // Dar tiempo breve para que el watcher del SO esté activo
+        thread::sleep(Duration::from_millis(100));
+
+        // Escribir archivos excluidos y uno permitido
+        fs::write(ignored_dir.join("skip1.txt"), b"skip").unwrap();
+        fs::write(plain_ignored.join("skip2.txt"), b"skip").unwrap();
+        let target_file = sub_dir.join("seen.txt");
+        fs::write(&target_file, b"hello").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_target = false;
+        let mut saw_excluded = false;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (_ty, p) in batch {
+                        let pl = p.to_lowercase();
+                        if pl.ends_with("/sub/seen.txt") {
+                            saw_target = true;
+                        }
+                        if pl.contains("skip1.txt") || pl.contains("skip2.txt") {
+                            saw_excluded = true;
+                        }
+                    }
+                    if saw_target {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_target, "expected fileChange for sub/seen.txt");
+        assert!(!saw_excluded, "excluded files must not be emitted");
+
+        // unwatch detiene los eventos de req-1
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-1".to_string()),
+            ]),
+        )
+        .unwrap();
+
+        // Soltar la suscripción libera la sesión completa
+        drop(sub);
+        assert!(ch.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn glob_exclude_rules() {
+        assert!(is_excluded(
+            "ignored/a.txt",
+            "/w/ignored/a.txt",
+            &["**/ignored/**".to_string()]
+        ));
+        assert!(is_excluded(
+            "x/y/ignored/z/a.txt",
+            "/w/x/y/ignored/z/a.txt",
+            &["**/ignored/**".to_string()]
+        ));
+        assert!(is_excluded(
+            "a/node_modules/pkg/index.js",
+            "/w/a/node_modules/pkg/index.js",
+            &["node_modules".to_string()]
+        ));
+        assert!(!is_excluded(
+            "a/not_ignored/file.txt",
+            "/w/a/not_ignored/file.txt",
+            &["**/ignored/**".to_string(), "node_modules".to_string()]
+        ));
+    }
+}

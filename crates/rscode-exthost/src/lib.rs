@@ -86,6 +86,12 @@ impl BackgroundJob {
         Self::spawn(command)
     }
 
+    /// A console program that starts others (the extension host): they share its hidden console.
+    pub fn spawn_host(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        hide_console(command);
+        Self::spawn(command)
+    }
+
     fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
         #[cfg(windows)]
         {
