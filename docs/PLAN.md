@@ -131,7 +131,7 @@ sesión, responde y edita un archivo.
 Vault, wikilinks, vista previa y grafo como **extensión integrada**, usando el
 crate `vault`. Así no se modifica VS Code y actualizar de versión cuesta menos.
 
-### Fase 5. Reemplazo
+### Fase 5. Reemplazo (hecha el 22-12-2026)
 
 Según la política de un solo sistema por función, se elimina lo sustituido:
 la interfaz de `src/`, `exthost_real.rs`, `lsp.rs`, `lsp-core`, `editor-core` y

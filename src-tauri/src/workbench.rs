@@ -1,5 +1,5 @@
-//! `obsidium --workbench [carpeta]`: ventana con el workbench de VS Code servido por
-//! `workbench-server`. Sustituira a la interfaz actual (docs/PLAN.md, fase 5).
+//! `obsidium [carpeta]`: ventana con el workbench de VS Code servido por
+//! `workbench-server`.
 
 pub(crate) mod app_id;
 pub(crate) mod cursor;
@@ -406,17 +406,20 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
     Ok(window)
 }
 
-/// Los argumentos tras `--workbench`, o `None` si se abre la interfaz actual.
-pub fn requested() -> Option<Option<PathBuf>> {
-    let mut args = std::env::args_os().skip(1);
-    (args.next()? == "--workbench").then(|| args.next().and_then(|folder| std::path::absolute(folder).ok()))
+/// La carpeta pedida en la linea de comandos.
+pub fn requested() -> Option<PathBuf> {
+    parse_args(std::env::args_os().skip(1))
+}
+
+/// `--workbench` ya no hace falta: se acepta por los accesos directos que lo llevan.
+fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Option<PathBuf> {
+    args.skip_while(|arg| arg == "--workbench").next().and_then(|folder| std::path::absolute(folder).ok())
 }
 
 pub fn run(folder: Option<PathBuf>) {
     // Antes de crear cualquier ventana o WebView2.
     app_id::init();
-    let mut context = tauri::generate_context!();
-    context.config_mut().app.windows.clear();
+    let context = tauri::generate_context!();
     let plugin = tauri::plugin::Builder::<tauri::Wry, ()>::new("workbench")
         .invoke_handler(tauri::generate_handler![
             set_zoom,
@@ -539,5 +542,22 @@ mod tests {
     fn argumentos_webview2_conservan_defectos_wry_y_cache() {
         assert!(WEBVIEW2_BROWSER_ARGS.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         assert!(WEBVIEW2_BROWSER_ARGS.contains("--disk-cache-size=1073741824"));
+    }
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::parse_args;
+
+    #[test]
+    fn la_carpeta_se_pasa_con_o_sin_workbench() {
+        let folder = std::env::temp_dir();
+        let parse = |args: &[&str]| parse_args(args.iter().map(Into::into));
+        let path = folder.to_str().unwrap();
+        let expected = std::path::absolute(&folder).ok();
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--workbench"]), None);
+        assert_eq!(parse(&[path]), expected);
+        assert_eq!(parse(&["--workbench", path]), expected);
     }
 }

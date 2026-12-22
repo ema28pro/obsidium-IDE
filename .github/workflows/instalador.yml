@@ -1,0 +1,169 @@
+name: Instalador
+
+# Compila Obsidium para Windows desde cero y crea el instalador y la version portatil.
+# A mano o en la rama `compilacion`: quedan como archivos de la ejecucion. Con una etiqueta v*: van a un borrador de release,
+# que se publica a mano cuando este probado.
+on:
+  workflow_dispatch:
+  push:
+    branches: [compilacion]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instalador-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # El commit de VS Code 1.151.0 sobre el que se aplican los parches.
+  VSCODE_COMMIT: b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97
+  VSCODE_SRC: ${{ github.workspace }}/vscode
+  BUN_VERSION: '1.5.0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pruebas:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      # Rust incluye archivos de VS Code al compilar.
+      - uses: actions/checkout@v5
+        with:
+          repository: microsoft/vscode
+          ref: ${{ env.VSCODE_COMMIT }}
+          path: vscode
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked -p obsidium -p workbench-server -p vault
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+
+      - name: Comprobar la version
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::La etiqueta $GITHUB_REF_NAME no coincide con la version $version"; exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          repository: microsoft/vscode
+          ref: ${{ env.VSCODE_COMMIT }}
+          path: vscode
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: vscode/.nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: npm ci
+
+      # Solo cambia con los parches y los scripts: se guarda ya hecha.
+      - name: Recuperar la interfaz ya empaquetada
+        id: interfaz
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out-workbench
+            out-exthost
+            !out-exthost/build
+          key: interfaz-${{ env.VSCODE_COMMIT }}-${{ hashFiles('port/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**') }}
+
+      - name: Instalar las dependencias de VS Code
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        working-directory: vscode
+        run: |
+          npm install -g "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Empaquetar la interfaz y las extensiones
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        run: |
+          bun port/tools/build/build-exthost
+          bun port/tools/build/build-workbench.mjs
+          bun port/tools/build/build-extensions.mjs
+          rm -rf out-exthost/build
+      - name: Guardar la interfaz
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out-workbench
+            out-exthost
+            !out-exthost/build
+          key: ${{ steps.interfaz.outputs.cache-primary-key }}
+
+      - name: Reunir Bun y las licencias
+        run: |
+          mkdir -p out-bun out-licencias
+          cp "$(cygpath -u "$(bun -p process.execPath)")" out-bun/bun.exe
+          cp LICENSE NOTICE.txt out-licencias/
+          cp vscode/LICENSE.txt out-licencias/vscode-LICENSE.txt
+          cp vscode/ThirdPartyNotices.txt out-licencias/vscode-ThirdPartyNotices.txt
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/oven-sh/bun/bun-v$BUN_VERSION/LICENSE.md" -o out-licencias/bun-LICENSE.md
+          du -sm out-workbench out-exthost out-bun
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      # "Fat LTO" solo aqui: en una PC normal alarga mucho cada compilacion.
+      - name: Compilar y crear el instalador
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.instalador.conf.json -- --locked
+
+      - name: Instalar y comprobar que abre
+        shell: pwsh
+        run: ./src-tauri/installer/comprobar.ps1
+
+      - name: Preparar las descargas
+        run: |
+          mkdir -p entrega/Obsidium
+          cp target/release/bundle/nsis/*-setup.exe "entrega/Obsidium-$VERSION-instalador.exe"
+          cp -r target/release/obsidium.exe out-bun/bun.exe out-workbench entrega/Obsidium/
+          cp -r out-exthost out-licencias entrega/Obsidium/
+          mv entrega/Obsidium/out-licencias entrega/Obsidium/licencias
+          (cd entrega && 7z a -mx=9 -bso0 "Obsidium-$VERSION-sin-instalar.7z" Obsidium && rm -rf Obsidium)
+          (cd entrega && sha256sum * > SHA256SUMS.txt)
+          ls -la entrega | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: obsidium-windows
+          path: entrega/
+          compression-level: 0
+          if-no-files-found: error
+
+  borrador:
+    needs: [windows, pruebas]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: obsidium-windows
+          path: entrega
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" entrega/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Obsidium ${GITHUB_REF_NAME#v}"

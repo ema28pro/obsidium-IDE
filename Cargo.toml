@@ -1,8 +1,7 @@
-﻿[workspace]
+[workspace]
 resolver = "2"
 members = [
     "crates/vault",
-    "crates/lsp-core",
     "crates/rscode-config",
     "crates/rscode-files",
     "crates/rscode-search",
@@ -23,7 +22,6 @@ regex = "1"
 ignore = "0.4"
 vault = { path = "crates/vault" }
 search = { path = "crates/rscode-search", package = "rscode-search" }
-lsp-core = { path = "crates/lsp-core" }
 
 # Mantiene pequeno target/: trazas con linea en lo nuestro, nada en dependencias.
 # La compilacion incremental sigue activa: solo se recompila lo que cambia.

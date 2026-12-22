@@ -1,0 +1,28 @@
+{
+  "bundle": {
+    "resources": {
+      "../out-workbench/": "out-workbench/",
+      "../out-exthost/bootstrap-exthost.js": "out-exthost/bootstrap-exthost.js",
+      "../out-exthost/product.json": "out-exthost/product.json",
+      "../out-exthost/node_modules/": "out-exthost/node_modules/",
+      "../out-licencias/": "licencias/",
+      "../out-bun/bun.exe": "bun.exe"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "languages": [
+          "Spanish",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

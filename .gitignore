@@ -15,3 +15,7 @@ out-workbench/
 vendor/
 .parity/
 .e2e/
+
+out-bun/
+out-licencias/
+entrega/

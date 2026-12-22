@@ -42,5 +42,8 @@ sus licencias:
 8. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
    Rust/npm según sus licencias (MIT/Apache-2.0), listadas en
    Cargo.lock y package-lock.json.
+9. **Bun** (https://github.com/oven-sh/bun) — MIT, con JavaScriptCore/WebKit bajo LGPL-2
+   - El instalador incluye `bun.exe` sin modificar, para ejecutar las extensiones.
+     Su licencia completa va en `licencias/bun-LICENSE.md`.
 
 Obsidium mismo se distribuye bajo MIT (ver LICENSE).

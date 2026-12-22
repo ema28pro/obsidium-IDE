@@ -3,9 +3,10 @@
 Obsidium es un editor de código pensado para Windows. La interfaz es el
 workbench web de Visual Studio Code (MIT) con Monaco; los archivos, la búsqueda,
 el terminal y las extensiones los sirve un servidor escrito en Rust, y las
-extensiones se ejecutan en el extension host original sobre Bun o Node. El plan
-añade encima lo propio de Obsidium —vault, wikilinks, vista previa y grafo— como
-extensión integrada (fase 4 de [docs/PLAN.md](docs/PLAN.md)).
+extensiones se ejecutan en el extension host original sobre Bun o Node.
+
+El vault, los wikilinks y el grafo **todavía no están**: llegarán como extensión
+integrada (fase 4 de [docs/PLAN.md](docs/PLAN.md)). La vista previa de Markdown es la de VS Code.
 
 Obsidium no es Visual Studio Code y no está afiliado a Microsoft.
 
@@ -53,10 +54,6 @@ Falta probar, entre otras cosas, las extensiones de IA completas (Claude Code,
 Antigravity, OpenCode). La lista de riesgos y su estado está en
 [docs/LECCIONES.md](docs/LECCIONES.md), y las fases en [docs/PLAN.md](docs/PLAN.md).
 
-Mientras tanto la aplicación conserva dos entradas: `--workbench` abre el
-workbench; sin ese argumento se abre la interfaz anterior de `src/`, que se
-elimina en la fase 5.
-
 ## Compilar y ejecutar en Windows
 
 Requisitos: Rust, Node.js, Bun, WebView2 (viene con Windows) y un árbol de
@@ -67,27 +64,21 @@ Visual Studio Code 1.151.0. Los scripts leen la ruta de `VSCODE_SRC`;
 1. Empaquetar las piezas, en este orden:
 
 ```bash
+npm install
 bun port/tools/build/build-workbench.mjs
 bun port/tools/build/build-extensions.mjs
 bun port/tools/build/build-exthost
 ```
 
-2. Abrir el workbench:
+2. Abrir Obsidium, con la carpeta que se quiera (opcional):
 
 ```bash
-npm run workbench
+cargo run -p obsidium -- C:/ruta/de/la/carpeta
 ```
 
-Ese script ejecuta `cargo run -p obsidium -- --workbench`. Después del argumento
-`--workbench` se puede pasar la carpeta que se quiere abrir.
-
-3. La interfaz anterior y el instalador:
-
-```bash
-npm install
-npm run tauri dev     # interfaz de src/
-npm run tauri build   # instalador NSIS
-```
+3. El instalador lo crea GitHub Actions desde cero
+([instalador.yml](.github/workflows/instalador.yml)), con todo lo que necesita
+para funcionar en otra PC: lo instala en una máquina limpia y comprueba que abre.
 
 `out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
 
@@ -108,10 +99,7 @@ crates/
   rscode-config/     ajustes (settings.json de usuario y de espacio de trabajo)
   rscode-storage/    almacenamiento (state.vscdb)
   vault/             vault, wikilinks, backlinks y grafo (fase 4)
-  lsp-core/          cliente LSP de la interfaz anterior (se elimina en la fase 5)
-src-tauri/           aplicación Tauri: ventana del workbench e interfaz anterior
-src/                 interfaz web anterior, con Monaco y xterm.js (se elimina
-                     en la fase 5)
+src-tauri/           aplicación Tauri: ventana del workbench e instalador
 port/                parches de Visual Studio Code, product.json y herramientas
                      de build y de paridad
 docs/                PLAN.md, LECCIONES.md y EXTHOST-REAL.md
