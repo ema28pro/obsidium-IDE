@@ -11,6 +11,12 @@ const root = resolve(import.meta.dirname, '../../..');
 const source = join(resolve(root, process.env.VSCODE_SRC
 	?? readFileSync(join(root, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]), 'extensions');
 const target = join(root, 'out-workbench/extensions');
+// En vendor/ ya vienen empaquetadas.
+if (!existsSync(join(source, 'package.json'))) {
+	cpSync(source, target, { recursive: true });
+	process.exit();
+}
+
 // La version 3 exporta la propia funcion.
 const glob = createRequire(join(source, 'package.json'))('minimatch');
 const minimatch = glob.minimatch ?? glob;

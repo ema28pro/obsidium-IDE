@@ -1742,7 +1742,7 @@ fn uri_value_to_path(val: &Value) -> Result<PathBuf, IpcError> {
     }
 }
 
-fn uri_json_to_path(val: &Json) -> Result<PathBuf, IpcError> {
+pub(crate) fn uri_json_to_path(val: &Json) -> Result<PathBuf, IpcError> {
     let obj = val
         .as_object()
         .ok_or_else(|| IpcError::new("Invalid", "Se esperaba objeto URI"))?;

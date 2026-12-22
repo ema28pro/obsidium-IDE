@@ -28,11 +28,13 @@ pub fn run(folder: Option<PathBuf>) {
             let origin = url.origin();
             std::thread::Builder::new().name("workbench-server".into()).spawn(move || server.run())?;
 
-            // La etiqueta no figura en capabilities/: la pagina no puede llamar a comandos de Tauri.
+            // capabilities/workbench.json solo le permite minimizar, maximizar y cerrar su ventana.
             WebviewWindowBuilder::new(app, "workbench", WebviewUrl::External(url))
                 .title("Obsidium")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(700.0, 500.0)
+                .decorations(false)
+                .initialization_script(include_str!("titlebar.js"))
                 // Arrastrar archivos lo gestiona el propio workbench.
                 .disable_drag_drop_handler()
                 .on_new_window(move |url, _| {

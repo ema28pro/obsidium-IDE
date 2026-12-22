@@ -11,3 +11,5 @@ out/reports/
 out-exthost/
 
 out-workbench/
+
+vendor/

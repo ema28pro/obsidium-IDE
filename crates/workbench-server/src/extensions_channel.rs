@@ -2,6 +2,7 @@
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
 use crate::environment::remote_uri;
+use crate::extension_management::uri_json_to_path;
 use crate::value::Value;
 use serde_json::{Map, Value as Json, json};
 use std::cmp::Ordering;
@@ -19,8 +20,11 @@ impl Channel for ExtensionsScanner {
         match command {
             "whenExtensionsReady" => Ok(Value::Json(json!({ "failed": [] }))),
             "scanExtensions" => {
-                let language = arg.as_array().and_then(|args| args.first()).and_then(Value::as_str);
-                Ok(Value::Json(self.scan(language.unwrap_or("en"))))
+                // [idioma, perfil, del area de trabajo, en desarrollo, paquete de idioma]
+                let args = arg.as_array().unwrap_or(&[]);
+                let language = args.first().and_then(Value::as_str).unwrap_or("en");
+                let paths = |index: usize| locations(args.get(index));
+                Ok(Value::Json(self.scan(language, &paths(2), &paths(3))))
             }
             _ => Err(IpcError::new("Error", format!("Comando no disponible: {command}"))),
         }
@@ -32,7 +36,7 @@ impl Channel for ExtensionsScanner {
 }
 
 impl ExtensionsScanner {
-    fn scan(&self, language: &str) -> Json {
+    fn scan(&self, language: &str, workspace: &[PathBuf], development: &[PathBuf]) -> Json {
         let obsolete = read_object(&self.user_dir.join(".obsolete"));
         let mut found: BTreeMap<String, Json> = BTreeMap::new();
         // Las del usuario van despues: a igual version sustituyen a la integrada.
@@ -50,6 +54,17 @@ impl ExtensionsScanner {
                 if newer {
                     found.insert(id, extension);
                 }
+            }
+        }
+        for (dirs, developed) in [(workspace, false), (development, true)] {
+            for dir in dirs.iter().flat_map(|dir| one_or_multiple(dir)) {
+                let Some((id, mut extension)) = self.read(&dir, false, language) else { continue };
+                if developed {
+                    extension["isUnderDevelopment"] = true.into();
+                    // Una integrada en desarrollo sigue siendo integrada.
+                    extension["isBuiltin"] = found.get(&id).is_some_and(|old| old["isBuiltin"] == true).into();
+                }
+                found.insert(id, extension);
             }
         }
         found.into_values().collect()
@@ -95,6 +110,21 @@ impl ExtensionsScanner {
         extension.as_object_mut()?.extend(manifest);
         Some((id.to_lowercase(), extension))
     }
+}
+
+/// Rutas de una lista de URI que llega por el protocolo.
+fn locations(uris: Option<&Value>) -> Vec<PathBuf> {
+    let uris = uris.cloned().map(Value::into_json).unwrap_or_default();
+    uris.as_array().into_iter().flatten().filter_map(|uri| uri_json_to_path(uri).ok()).collect()
+}
+
+/// `scanOneOrMultipleExtensions`: la propia carpeta, o las extensiones que contiene.
+fn one_or_multiple(dir: &Path) -> Vec<PathBuf> {
+    if dir.join("package.json").is_file() {
+        return vec![dir.to_path_buf()];
+    }
+    let children = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    children.filter(|path| path.join("package.json").is_file()).collect()
 }
 
 /// Objeto JSON del archivo, o vacio si falta o no es valido. Algunos llevan BOM.
@@ -164,6 +194,30 @@ fn compare_versions(a: &Json, b: &Json) -> Ordering {
 mod tests {
     use super::*;
 
+    #[test]
+    fn extension_en_desarrollo() {
+        let root = std::env::temp_dir().join(format!("obsidium-dev-{}", std::process::id()));
+        let write = |dir: &str, version: &str| {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = json!({ "publisher": "acme", "name": "Demo", "version": version, "engines": { "vscode": "*" } });
+            std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
+            dir
+        };
+        write("user/acme.demo-2.0.0", "2.0.0");
+        let developed = write("dev/demo", "1.0.0");
+        let scanner = ExtensionsScanner { builtin_dir: root.join("builtin"), user_dir: root.join("user"), authority: "a".into() };
+        // Sustituye a la instalada aunque sea mas antigua, y vale indicar la carpeta que la contiene.
+        for dir in [developed, root.join("dev")] {
+            let uris = Value::Array(vec![Value::Json(remote_uri("a", &dir))]);
+            let arg = Value::Array(vec![Value::String("en".into()), Value::Undefined, Value::Undefined, uris]);
+            let found = scanner.call("scanExtensions", arg).unwrap().into_json();
+            assert_eq!(found.as_array().unwrap().len(), 1);
+            assert_eq!((&found[0]["version"], &found[0]["isUnderDevelopment"]), (&json!("1.0.0"), &json!(true)));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn write(dir: &Path, folder: &str, manifest: Json) {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
         std::fs::write(dir.join(folder).join("package.json"), manifest.to_string()).unwrap();
@@ -186,7 +240,7 @@ mod tests {
         write(&user, "rota", json!({ "name": "x" }));
         std::fs::write(user.join(".obsolete"), r#"{"vieja":true}"#).unwrap();
         let scanner = ExtensionsScanner { builtin_dir: builtin, user_dir: user, authority: "127.0.0.1:1".into() };
-        let found = scanner.scan("es");
+        let found = scanner.scan("es", &[], &[]);
         let summary: Vec<_> = found.as_array().unwrap().iter().map(|e| (e["version"].as_str().unwrap(), e["isBuiltin"] == true)).collect();
         assert_eq!(summary, [("1.10.0", false), ("2.0.0", true)]);
         assert_eq!(found[0]["extensionLocation"]["scheme"], "vscode-remote");
@@ -204,7 +258,7 @@ mod tests {
         std::fs::write(root.path().join("a/package.nls.json"), r#"{"nombre":"Name"}"#).unwrap();
         std::fs::write(root.path().join("a/package.nls.es.json"), r#"{"nombre":{"message":"Nombre"}}"#).unwrap();
         let scanner = ExtensionsScanner { builtin_dir: root.path().into(), user_dir: root.path().join("no"), authority: "h".into() };
-        let found = scanner.scan("es");
+        let found = scanner.scan("es", &[], &[]);
         assert_eq!(found[0]["displayName"], "Nombre");
         assert_eq!(found[0]["description"], "%falta%");
         assert_eq!(found[0]["contributes"]["menus"]["x"][0]["when"], "resourceScheme == vscode-remote && viewItem == file");
