@@ -17,7 +17,7 @@ extension host sin recortar APIs, incluidas las de chat y las propuestas.
 | `Anthropic.claude-code` | Open VSX, verificada. Trae un paquete por plataforma |
 | `Google.google-antigravity` | Open VSX, verificada |
 | `sst-dev.opencode` | Open VSX, verificada |
-| GitHub Copilot | No está en Open VSX. Su código (`extensions/copilot`, MIT) viene en el repo de VS Code; usa 67 APIs propuestas. Falta probar si se compila y si GitHub acepta el inicio de sesión desde otro editor |
+| GitHub Copilot | No está en Open VSX. Su código (`extensions/copilot`, MIT) viene en el repo de VS Code; usa 67 APIs propuestas. Va integrado en el paquete; falta probar una conversación con la sesión iniciada |
 
 Lo que no depende de nosotros: algunas extensiones cerradas de Microsoft
 (Pylance, C# Dev Kit, Remote) solo se licencian para sus productos.

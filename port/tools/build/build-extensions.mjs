@@ -21,10 +21,12 @@ if (!existsSync(join(source, 'package.json'))) {
 const glob = createRequire(join(source, 'package.json'))('minimatch');
 const minimatch = glob.minimatch ?? glob;
 
-// Pruebas, servicios de Microsoft que no usamos, y Copilot (docs/PLAN.md).
-const EXCLUDED = /^(copilot|microsoft-authentication|tunnel-forwarding|vscode-.*)$/;
+// Pruebas y servicios de Microsoft que no usamos.
+const EXCLUDED = /^(microsoft-authentication|tunnel-forwarding|vscode-.*)$/;
 // `esbuild.browser.mts` es para el extension host web; aqui corren en Bun.
-const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', 'esbuild.markdownEditor.mts'];
+const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', 'esbuild.markdownEditor.mts', '.esbuild.mts'];
+// Copilot Chat (MIT) no esta en Open VSX: sin el paquete integrado el chat no puede configurarse.
+const SCRIPT_ARGS = { copilot: ['--shipped-bundles-only'] };
 const ALWAYS_IGNORED = ['.vscodeignore', '.gitignore', '**/node_modules/**', '**/.git/**', '**/*.map', '**/*.vsix'];
 // Dependencias que el paquete de la extension deja fuera.
 const PACKAGED = { git: ['@vscode/fs-copyfile'] };
@@ -32,9 +34,9 @@ const PARALLEL = 4;
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function run(script, cwd) {
+function run(script, cwd, args = []) {
 	return new Promise((done, fail) => {
-		const child = spawn('node', [script], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+		const child = spawn('node', [script, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 		let output = '';
 		child.stdout.on('data', data => output += data);
 		child.stderr.on('data', data => output += data);
@@ -69,7 +71,7 @@ async function build(name) {
 	const from = join(source, name);
 	const to = join(target, name);
 	for (const script of SCRIPTS.filter(script => existsSync(join(from, script)))) {
-		await run(script, from);
+		await run(script, from, SCRIPT_ARGS[name]);
 	}
 	rmSync(to, { recursive: true, force: true });
 	const packaged = packagedFilter(from);

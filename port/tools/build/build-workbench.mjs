@@ -63,6 +63,8 @@ const product = {
 	nameShort: 'Obsidium', nameLong: 'Obsidium', dataFolderName: '.obsidium', urlProtocol: 'obsidium',
 	version: json(join(src, 'package.json')).version,
 	enableTelemetry: false,
+	// Copilot Chat viene integrado: no se busca en la tienda, donde no esta.
+	builtInExtensionsEnabledWithAutoUpdates: ['GitHub.copilot-chat'],
 	extensionsGallery: {
 		serviceUrl: 'https://open-vsx.org/vscode/gallery',
 		itemUrl: 'https://open-vsx.org/vscode/item',
