@@ -20,6 +20,8 @@ const EXCLUDED = /^(copilot|microsoft-authentication|tunnel-forwarding|vscode-.*
 // `esbuild.browser.mts` es para el extension host web; aqui corren en Bun.
 const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', 'esbuild.markdownEditor.mts'];
 const ALWAYS_IGNORED = ['.vscodeignore', '.gitignore', '**/node_modules/**', '**/.git/**', '**/*.map', '**/*.vsix'];
+// Dependencias que el paquete de la extension deja fuera.
+const PACKAGED = { git: ['@vscode/fs-copyfile'] };
 const PARALLEL = 4;
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -71,6 +73,11 @@ async function build(name) {
 			mkdirSync(dirname(join(to, path)), { recursive: true });
 			cpSync(join(from, path), join(to, path));
 			bytes += statSync(join(to, path)).size;
+		}
+	}
+	for (const dependency of PACKAGED[name] ?? []) {
+		for (const path of ['lib', 'package.json']) {
+			cpSync(join(from, 'node_modules', dependency, path), join(to, 'node_modules', dependency, path), { recursive: true, dereference: true });
 		}
 	}
 	const { scripts, dependencies, devDependencies, ...manifest } = readJson(join(from, 'package.json'));
