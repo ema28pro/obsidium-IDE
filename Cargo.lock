@@ -5711,6 +5711,7 @@ dependencies = [
  "exthost",
  "getrandom 0.4.4",
  "notify 8.2.2",
+ "portable-pty",
  "serde_json",
  "sha1",
  "tempfile",

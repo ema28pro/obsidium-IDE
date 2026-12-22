@@ -154,7 +154,8 @@ impl Shared {
                 let headers = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"), ("Set-Cookie", &cookie), ("X-Frame-Options", "SAMEORIGIN")];
                 http::respond(out, "200 OK", &headers, self.html().as_bytes())
             }
-            "/vscode-remote-resource" => {
+            // Prefijo `calidad-commit` del producto, ver `getServerRootPath`.
+            "/vscode-remote-resource" | "/oss-dev/vscode-remote-resource" => {
                 let path = request.param("path").unwrap_or("");
                 let native = if cfg!(windows) { path.trim_start_matches('/') } else { path };
                 let path = PathBuf::from(native);
@@ -178,7 +179,6 @@ impl Shared {
             "enableWorkspaceTrust": true,
             "windowIndicator": { "label": "Obsidium", "tooltip": "Obsidium" },
             "configurationDefaults": {
-                "chat.disableAIFeatures": true,
                 "telemetry.telemetryLevel": "off",
                 "workbench.enableExperiments": false,
                 "extensions.autoCheckUpdates": false,

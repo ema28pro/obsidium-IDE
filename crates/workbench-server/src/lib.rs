@@ -9,6 +9,7 @@ pub mod fs_channel;
 pub mod http;
 pub mod protocol;
 pub mod server;
+pub mod terminal_channel;
 pub mod value;
 pub mod ws;
 
@@ -38,6 +39,7 @@ pub fn bind(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir: PathBuf, p
             let environment = Environment::new(authority, &root, &data_dir, &env_token);
             channels.insert("remoteextensionsenvironment".into(), Arc::new(environment));
             channels.insert("remoteFilesystem".into(), Arc::new(fs_channel::FsChannel::with_authority(authority)));
+            channels.insert("remoteterminal".into(), Arc::new(terminal_channel::TerminalChannel::new(authority)));
             let scanner = extensions_channel::ExtensionsScanner { builtin_dir: root.join("extensions"), user_dir: data_dir.join("extensions"), authority: authority.to_owned() };
             channels.insert("remoteExtensionsScanner".into(), Arc::new(scanner));
             let mut fixed = |name: &str, answers: &[(&'static str, Json)]| {

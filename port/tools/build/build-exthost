@@ -54,6 +54,11 @@ const result = await Bun.build({
 	packages: 'external',
 	outdir: 'out-exthost',
 	plugins: [{
+		name: 'spdlog',
+		setup(builder) {
+			builder.onResolve({ filter: /^@vscode\/spdlog$/ }, () => ({ path: resolve('port/tools/build/modules/spdlog.mjs') }));
+		},
+	}, {
 		name: 'unc-guarded-fs',
 		setup(builder) {
 			builder.onResolve({ filter: /^(node:)?fs(\/promises)?$/ }, args => args.importer === guard || args.namespace === 'unc-guarded-fs'
