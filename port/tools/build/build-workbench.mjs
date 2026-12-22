@@ -205,8 +205,8 @@ const meta = workerResult
 			lines.push(`  ${(bytes / 1048576).toFixed(3)} MB  ${key}`);
 		}
 	}
-	writeFileSync(join(repo, '.agent/peso-workbench.txt'), lines.join('\n'));
-	writeFileSync(join(repo, '.agent/meta-workbench.json'), JSON.stringify(meta));
+	if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/peso-workbench.txt'), lines.join('\n'));
+	if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/meta-workbench.json'), JSON.stringify(meta));
 
 	// Calcular carga inicial (workbench.js + imports estaticos) y chunks diferidos.
 	const wbMeta = wbResult.metafile;
@@ -356,7 +356,7 @@ const meta = workerResult
 				}
 			}
 		}
-		writeFileSync(join(repo, '.agent/import-chains.txt'), chainLines.join('\n'));
+		if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/import-chains.txt'), chainLines.join('\n'));
 	}
 }
 
