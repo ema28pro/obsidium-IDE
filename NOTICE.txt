@@ -17,6 +17,11 @@ sus licencias:
    - El bundle `out-exthost/` se construye del árbol de VS Code 1.151.0
      (`bootstrap-exthost`, `extensionHostProcess`, servicios del extension host).
    - Copyright (c) Microsoft Corporation. Véase ThirdPartyNotices del upstream.
+   - `out-workbench/` contiene el workbench web y las extensiones integradas del
+     mismo árbol, con el servidor de TypeScript (Apache-2.0).
+   - Iconos **Codicons** (https://github.com/microsoft/vscode-codicons),
+     Copyright (c) Microsoft Corporation — Creative Commons Attribution 4.0
+     (https://creativecommons.org/licenses/by/4.0/). Sin modificar.
 
 3. **CodeMirror** (MIT) — editor de la fase CodeMirror (rama legacy-codemirror).
 4. **Monaco Editor** (MIT) — el componente editor (código de VS Code).

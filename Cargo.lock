@@ -2998,6 +2998,7 @@ dependencies = [
  "ureq",
  "urlencoding",
  "vault",
+ "workbench-server",
  "zip",
 ]
 
@@ -5683,7 +5684,10 @@ dependencies = [
  "portable-pty",
  "serde_json",
  "sha1",
+ "sha2",
  "tempfile",
+ "ureq",
+ "zip",
 ]
 
 [[package]]

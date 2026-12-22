@@ -1,0 +1,108 @@
+// Empaqueta en out-workbench/extensions las extensiones integradas de VS Code que llevan codigo.
+// Usa los scripts `esbuild*.mts` de cada una, que escriben en su propio `dist/`, y copia lo que
+// su `.vscodeignore` deja pasar, como hace build/lib/extensions.ts.
+// Uso, tras build-workbench: bun port/tools/build/build-extensions.mjs [nombre...]
+import { spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '../../..');
+const source = join(resolve(root, process.env.VSCODE_SRC
+	?? readFileSync(join(root, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]), 'extensions');
+const target = join(root, 'out-workbench/extensions');
+// La version 3 exporta la propia funcion.
+const glob = createRequire(join(source, 'package.json'))('minimatch');
+const minimatch = glob.minimatch ?? glob;
+
+// Pruebas, servicios de Microsoft que no usamos, y Copilot (docs/PLAN.md).
+const EXCLUDED = /^(copilot|microsoft-authentication|tunnel-forwarding|vscode-.*)$/;
+// `esbuild.browser.mts` es para el extension host web; aqui corren en Bun.
+const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', 'esbuild.markdownEditor.mts'];
+const ALWAYS_IGNORED = ['.vscodeignore', '.gitignore', '**/node_modules/**', '**/.git/**', '**/*.map', '**/*.vsix'];
+const PARALLEL = 4;
+
+const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+
+function run(script, cwd) {
+	return new Promise((done, fail) => {
+		const child = spawn('node', [script], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+		let output = '';
+		child.stdout.on('data', data => output += data);
+		child.stderr.on('data', data => output += data);
+		child.on('error', fail);
+		child.on('exit', code => code === 0 ? done() : fail(new Error(`${script} en ${cwd}: codigo ${code}\n${output.slice(-1500)}`)));
+	});
+}
+
+// Misma semantica que `createVscodeignoreFilter`.
+function packagedFilter(dir) {
+	const file = join(dir, '.vscodeignore');
+	const patterns = existsSync(file) ? readFileSync(file, 'utf8').split(/[\r\n]/).map(line => line.trim()).filter(line => line && !line.startsWith('#')) : [];
+	const all = [...ALWAYS_IGNORED, ...patterns, ...patterns.filter(p => !/(^|\/)[^/]*\*[^/]*$/.test(p)).map(p => p.endsWith('/') ? `${p}**` : `${p}/**`)];
+	const matches = (path, pattern) => minimatch(path, pattern, { dot: true });
+	const ignored = all.filter(p => !p.startsWith('!'));
+	const kept = all.filter(p => p.startsWith('!')).map(p => p.slice(1));
+	return path => !ignored.some(p => matches(path, p)) || kept.some(p => matches(path, p));
+}
+
+function* walk(dir, prefix = '') {
+	for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
+		const path = prefix + entry.name;
+		if (entry.isDirectory() && entry.name !== 'node_modules') {
+			yield* walk(dir, `${path}/`);
+		} else if (entry.isFile()) {
+			yield path;
+		}
+	}
+}
+
+async function build(name) {
+	const from = join(source, name);
+	const to = join(target, name);
+	for (const script of SCRIPTS.filter(script => existsSync(join(from, script)))) {
+		await run(script, from);
+	}
+	rmSync(to, { recursive: true, force: true });
+	const packaged = packagedFilter(from);
+	let bytes = 0;
+	for (const path of walk(from)) {
+		if (packaged(path)) {
+			mkdirSync(dirname(join(to, path)), { recursive: true });
+			cpSync(join(from, path), join(to, path));
+			bytes += statSync(join(to, path)).size;
+		}
+	}
+	const { scripts, dependencies, devDependencies, ...manifest } = readJson(join(from, 'package.json'));
+	manifest.main &&= manifest.main.replace('/out/', '/dist/');
+	delete manifest.browser;
+	writeFileSync(join(to, 'package.json'), JSON.stringify(manifest));
+	const main = manifest.main && join(to, manifest.main);
+	if (main && !existsSync(main) && !existsSync(`${main}.js`)) {
+		throw new Error(`${name}: falta ${manifest.main}`);
+	}
+	return { extension: name, KB: Math.round(bytes / 1024) };
+}
+
+const requested = process.argv.slice(2);
+const names = readdirSync(source).filter(name => {
+	const manifest = join(source, name, 'package.json');
+	return !EXCLUDED.test(name) && existsSync(manifest) && (requested.length ? requested.includes(name) : readJson(manifest).main);
+});
+const results = [], errors = [], queue = [...names];
+await Promise.all(Array.from({ length: PARALLEL }, async () => {
+	for (let name; (name = queue.shift());) {
+		await build(name).then(result => results.push(result), error => errors.push(error));
+	}
+}));
+
+// El servidor de TypeScript; la extension lo busca en `../node_modules/typescript`.
+const typescript = join(target, 'node_modules/typescript');
+rmSync(typescript, { recursive: true, force: true });
+for (const path of ['lib', 'package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
+	cpSync(join(source, 'node_modules/typescript', path), join(typescript, path), { recursive: true, dereference: true });
+}
+
+console.table(results.sort((a, b) => a.extension.localeCompare(b.extension)));
+errors.forEach(error => console.error(error.message));
+process.exit(errors.length ? 1 : 0);

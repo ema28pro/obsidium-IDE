@@ -8,10 +8,14 @@ mod settings;
 mod state;
 mod terminal;
 mod watcher;
+mod workbench;
 
 use tauri::Emitter;
 
 pub fn run() {
+    if let Some(folder) = workbench::requested() {
+        return workbench::run(folder);
+    }
     tauri::Builder::default()
         .manage(state::AppState::default())
         // Barra de menú nativa (Archivo/Editar/Ver/Ayuda): los ítems emiten

@@ -30,6 +30,7 @@ urlencoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = { version = "2", features = ["json"] }
 portable-pty = "0.9"
+workbench-server = { path = "../crates/workbench-server" }
 exthost = { path = "../crates/rscode-exthost" }
 config = { path = "../crates/rscode-config" }
 files = { path = "../crates/rscode-files" }

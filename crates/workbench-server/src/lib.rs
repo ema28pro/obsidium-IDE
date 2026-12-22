@@ -4,6 +4,7 @@ pub mod channel;
 pub mod environment;
 #[cfg(windows)]
 pub mod exthost_relay;
+pub mod extension_management;
 pub mod extensions_channel;
 pub mod fs_channel;
 pub mod http;
@@ -42,6 +43,8 @@ pub fn bind(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir: PathBuf, p
             channels.insert("remoteterminal".into(), Arc::new(terminal_channel::TerminalChannel::new(authority)));
             let scanner = extensions_channel::ExtensionsScanner { builtin_dir: root.join("extensions"), user_dir: data_dir.join("extensions"), authority: authority.to_owned() };
             channels.insert("remoteExtensionsScanner".into(), Arc::new(scanner));
+            let management = extension_management::ExtensionManagement::new(&data_dir.join("extensions"), &root.join("extensions"), authority);
+            channels.insert("extensions".into(), Arc::new(management));
             let mut fixed = |name: &str, answers: &[(&'static str, Json)]| {
                 channels.insert(name.into(), Arc::new(Fixed(answers.iter().cloned().collect())));
             };
@@ -52,7 +55,6 @@ pub fn bind(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir: PathBuf, p
             fixed("mcpGalleryManifest", &[("setMcpGalleryManifest", none())]);
             fixed("userDataProfiles", &[]);
             fixed("extensionhostdebugservice", &[]);
-            fixed("extensions", &[("getInstalled", json!([])), ("getExtensionsControlManifest", json!({ "malicious": [], "deprecated": {}, "search": [] })), ("getTargetPlatform", json!("win32-x64")), ("cleanUp", none())]);
             fixed("mcpManagement", &[("getInstalled", json!([]))]);
             channels
         }),

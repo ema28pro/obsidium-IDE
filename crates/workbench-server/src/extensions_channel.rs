@@ -39,7 +39,7 @@ impl ExtensionsScanner {
         for (dir, builtin) in [(&self.builtin_dir, true), (&self.user_dir, false)] {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let (path, folder) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-                if folder.starts_with('.') || !path.is_dir() || (!builtin && obsolete.get(&folder) == Some(&Json::Bool(true))) {
+                if folder.starts_with('.') || folder == "node_modules" || !path.is_dir() || (!builtin && obsolete.get(&folder) == Some(&Json::Bool(true))) {
                     continue;
                 }
                 let Some((id, extension)) = self.read(&path, builtin, language) else {
