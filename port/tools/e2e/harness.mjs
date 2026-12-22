@@ -110,7 +110,7 @@ export function createScenarioContext(scenarioId) {
     console.log(`  [${scenarioId}] ${msg}`);
   };
 
-  async function startServer(folderArg = wsDir) {
+  async function startServer(folderArg = wsDir, { port } = {}) {
     if (srv) {
       killTree(srv.pid);
       srv = null;
@@ -121,6 +121,7 @@ export function createScenarioContext(scenarioId) {
       '--exthost', EXTHOST_ENTRY,
       '--data', dataDir,
     ];
+    if (port) args.push('--port', String(port));
     if (folderArg) args.push(folderArg);
     srv = spawn(SERVER_EXE, args, { env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     trackedPids.add(srv.pid);
