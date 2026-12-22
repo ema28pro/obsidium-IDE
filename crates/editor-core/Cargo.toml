@@ -1,8 +1,0 @@
-[package]
-name = "editor-core"
-version.workspace = true
-edition.workspace = true
-description = "Modelo de buffers del editor basado en ropey (semilla del nucleo del editor en Rust)"
-
-[dependencies]
-ropey = "1"

@@ -21,7 +21,6 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 vault = { workspace = true }
 search = { workspace = true }
-editor-core = { workspace = true }
 lsp-core = { workspace = true }
 rfd = "0.15"
 notify = "8"
