@@ -60,6 +60,40 @@
 	let startupPhase = 'Booting'; // Booting -> Ready | Error
 	let splashEl = null;
 	let splashTimer = null;
+	let splashLogo = null;
+
+	// Solo `opacity` y `transform`: las mueve el compositor, asi no dan tirones mientras carga el editor.
+	const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const animateLogoIn = () => {
+		if (calm || !splashLogo) {
+			return;
+		}
+		splashLogo.animate(
+			[{ opacity: 0, transform: 'scale(0.9)' }, { opacity: 1, transform: 'scale(1)' }],
+			{ duration: 380, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'backwards' }
+		);
+		splashLogo.animate(
+			[{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(0.96)', opacity: 0.6 }],
+			{ delay: 700, duration: 1000, easing: 'ease-in-out', direction: 'alternate', iterations: Infinity }
+		);
+	};
+
+	// El editor ya se puede usar: la pantalla deja pasar los clics desde el primer momento del fundido.
+	const fadeOutSplash = () => {
+		const el = splashEl;
+		splashEl = null;
+		if (!el) {
+			return;
+		}
+		el.removeAttribute('id');
+		el.style.pointerEvents = 'none';
+		if (!calm) {
+			splashLogo?.animate([{ opacity: 0, transform: 'scale(1.15)' }], { duration: 220, easing: 'ease-out', fill: 'forwards' });
+		}
+		const remove = () => el.remove();
+		el.animate([{ opacity: 0 }], { duration: calm ? 120 : 320, easing: 'ease-out', fill: 'forwards' }).finished.then(remove, remove);
+		setTimeout(remove, 1000);
+	};
 
 	const mountSplash = () => {
 		if (startupPhase !== 'Booting' || splashEl) {
@@ -81,15 +115,18 @@
 			img.height = 72;
 			img.alt = '';
 			img.draggable = false;
-			img.style.cssText = 'width:72px;height:72px;object-fit:contain;opacity:0.92;';
+			img.style.cssText = 'width:72px;height:72px;object-fit:contain;';
 			splashEl.appendChild(img);
+			splashLogo = img;
 		}
 		host.appendChild(splashEl);
+		animateLogoIn();
 		splashTimer = setTimeout(() => {
 			if (startupPhase !== 'Booting' || !splashEl) {
 				return;
 			}
 			startupPhase = 'Error';
+			splashLogo?.getAnimations().forEach((animation) => animation.cancel());
 			const fg = isLightHex(themeBg) ? '#1f1f1f' : '#e4e4e4';
 			const btnBg = isLightHex(themeBg) ? '#e5e5e5' : '#2f2f2f';
 			const btnBorder = isLightHex(themeBg) ? '#c4c4c4' : '#4a4a4a';
@@ -123,10 +160,7 @@
 			clearTimeout(splashTimer);
 			splashTimer = null;
 		}
-		requestAnimationFrame(() => requestAnimationFrame(() => {
-			splashEl?.remove();
-			splashEl = null;
-		}));
+		requestAnimationFrame(() => requestAnimationFrame(fadeOutSplash));
 		return true;
 	};
 
