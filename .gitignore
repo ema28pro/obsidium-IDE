@@ -13,3 +13,4 @@ out-exthost/
 out-workbench/
 
 vendor/
+.parity/
