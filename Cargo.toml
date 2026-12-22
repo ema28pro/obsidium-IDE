@@ -33,6 +33,14 @@ search = { path = "crates/search" }
 editor-core = { path = "crates/editor-core" }
 lsp-core = { path = "crates/lsp-core" }
 
+# Mantiene pequeno target/: trazas con linea en lo nuestro, nada en dependencias.
+# La compilacion incremental sigue activa: solo se recompila lo que cambia.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
