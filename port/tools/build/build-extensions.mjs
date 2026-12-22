@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { VSCODE_NAME } from './product-name.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const source = join(resolve(root, process.env.VSCODE_SRC
@@ -118,6 +119,14 @@ const typescript = join(target, 'node_modules/typescript');
 rmSync(typescript, { recursive: true, force: true });
 for (const path of ['lib', 'package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
 	cpSync(join(source, 'node_modules/typescript', path), join(typescript, path), { recursive: true, dereference: true });
+}
+
+// Los textos de las extensiones integradas, con nuestro nombre.
+for (const name of readdirSync(target)) {
+	const file = join(target, name, 'package.nls.json');
+	if (existsSync(file)) {
+		writeFileSync(file, readFileSync(file, 'utf8').replace(VSCODE_NAME, 'Obsidium'));
+	}
 }
 
 console.table(results.sort((a, b) => a.extension.localeCompare(b.extension)));

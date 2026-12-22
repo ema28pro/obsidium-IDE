@@ -77,6 +77,8 @@ for (const key of ['commit', 'quality', 'updateUrl', 'downloadUrl', 'releaseNote
 	delete product[key];
 }
 
+import { VSCODE_NAME } from './product-name.mjs';
+
 // --- Fuentes
 const workbenchEntry = 'vs/code/browser/workbench/workbench';
 const workerEntries = [
@@ -141,6 +143,15 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
 			}
 			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+		});
+		// Los textos de pantalla nombran a Obsidium. Se cambia al traducir, no en el codigo, donde `VS Code` tambien es identificador.
+		build.onLoad({ filter: /[\\/]src[\\/]vs[\\/]nls\.ts$/ }, args => {
+			const from = 'function _format(message: string, args: (string | number | boolean | undefined | null)[]): string {\n';
+			const text = readFileSync(args.path, 'utf8').replaceAll('\r\n', '\n');
+			if (!text.includes(from)) {
+				throw new Error('nls.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, () => from + `\tif (message.includes('V')) { message = message.replace(${VSCODE_NAME}, 'Obsidium'); }\n`), loader: 'ts' };
 		});
 		// En la version web todas las ventanas sin carpeta comparten identidad y heredan los paneles de la anterior.
 		// En el escritorio empiezan limpias: aqui, solo con el Explorador. Al recargar se conserva lo que hubiera.
