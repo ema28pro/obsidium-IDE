@@ -142,6 +142,28 @@ const createObsidiumPlugin = ({ handleWebMain }) => ({
 			}
 			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
 		});
+		// En la version web todas las ventanas sin carpeta comparten identidad y heredan los paneles de la anterior.
+		// En el escritorio empiezan limpias: aqui, solo con el Explorador. Al recargar se conserva lo que hubiera.
+		build.onLoad({ filter: /[\\/]workbench[\\/]browser[\\/]layout\.ts$/ }, args => {
+			const from = '\t\t// Apply legacy settings\n';
+			const text = readFileSync(args.path, 'utf8').replaceAll('\r\n', '\n');
+			if (text.split(from).length !== 2) {
+				throw new Error('layout.ts ya no contiene: ' + from);
+			}
+			const clean = `		const navigation = mainWindow.performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+		if (this.contextService.getWorkbenchState() === WorkbenchState.EMPTY && navigation?.type !== 'reload') {
+			this.stateCache.set(LayoutStateKeys.SIDEBAR_HIDDEN.name, false);
+			this.stateCache.set(LayoutStateKeys.AUXILIARYBAR_HIDDEN.name, true);
+			this.stateCache.set(LayoutStateKeys.PANEL_HIDDEN.name, true);
+			this.stateCache.set(LayoutStateKeys.EDITOR_HIDDEN.name, false);
+			for (const key of [SidebarPart.activeViewletSettingsKey, AuxiliaryBarPart.activeViewSettingsKey, PanelPart.activePanelSettingsKey]) {
+				this.storageService.remove(key, StorageScope.WORKSPACE);
+			}
+		}
+
+`;
+			return { contents: text.replace(from, () => clean + from), loader: 'ts' };
+		});
 		// Nuestro servidor aun no tiene el canal `agentHostProxy`: si se da por disponible, el chat espera esa conexion y no envia nada.
 		build.onLoad({ filter: /[\\/]webAgentHostEnablementService\.ts$/ }, args => {
 			const from = 'super(!!environmentService.remoteAuthority,';

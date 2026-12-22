@@ -148,10 +148,11 @@ fn save_theme(
     bg: String,
 ) -> Result<(), String> {
     ensure_workbench_window(&window)?;
-    let (r, g, b) = parse_hex_color(&bg).ok_or_else(|| "color de tema invalido".to_string())?;
+    parse_hex_color(&bg).ok_or_else(|| "color de tema invalido".to_string())?;
     let key = runtime.folder_for(&window);
+    // Solo se guarda, para la proxima apertura. `set_background_color` desde un comando repinta la ventana
+    // en el acto (UpdateWindow) y ese repintado espera un cerrojo que ya tiene este hilo: se congelaba.
     runtime.state.set_theme_bg(&key, &bg);
-    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
     Ok(())
 }
 
