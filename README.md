@@ -1,94 +1,144 @@
 # Obsidium
 
-**Editor de código ligero estilo VSCode / Zed, escrito en Rust** — con extras para notas Markdown al estilo Obsidian.
+Obsidium es un editor de código pensado para Windows. La interfaz es el
+workbench web de Visual Studio Code (MIT) con Monaco; los archivos, la búsqueda,
+el terminal y las extensiones los sirve un servidor escrito en Rust, y las
+extensiones se ejecutan en el extension host original sobre Bun o Node. El plan
+añade encima lo propio de Obsidium —vault, wikilinks, vista previa y grafo— como
+extensión integrada (fase 4 de [docs/PLAN.md](docs/PLAN.md)).
 
-La prioridad es el editor: abre cualquier carpeta de código y trabaja con tabs, búsqueda y resaltado de sintaxis. Las funciones de Obsidian son *opcionales* y se activan con los archivos `.md`.
+Obsidium no es Visual Studio Code y no está afiliado a Microsoft.
 
-- **Núcleo en Rust** (Tauri v2): indexado de carpetas, enlaces, backlinks, grafo, búsqueda con los motores de ripgrep y watcher de archivos.
-- **UI web** en WebView2 (como la Obsidian moderna): CodeMirror 6 para editar.
-- **Multi-crate**: `vault`, `search`, `editor-core`, `lsp-core`.
+## Cómo funciona
 
-## Funciones actuales (MVP)
+```
+Ventana de Tauri v2 (WebView2)
+  └─ workbench web de Visual Studio Code (TypeScript, incluye Monaco)
+        │ WebSocket en 127.0.0.1, con un token por arranque
+        ▼
+  Servidor en Rust: crates/workbench-server
+        ├─ archivos y watcher        crates/rscode-files
+        ├─ búsqueda                  crates/rscode-search
+        ├─ terminal                  portable-pty
+        ├─ extensiones y ajustes     crates/rscode-{exthost,config,storage}
+        └─ relevo del extension host: solo reenvía bytes
+              │ pipe
+              ▼
+        extension host de Visual Studio Code en Bun o Node
+```
 
-- ✅ Abrir cualquier carpeta (se recuerda entre sesiones) + "vault de notas" fijable con un clic
-- ✅ **Editor Monaco** — el componente real de VSCode (MIT): minimap, multi-cursor, resaltado para decenas de lenguajes
-- ✅ Tabs con **drag & drop** y **split view** (dos columnas) + breadcrumbs
-- ✅ Menú contextual del árbol (renombrar / eliminar / nueva nota aquí)
-- ✅ **Panel inferior** (Ctrl+J): Problemas / Output / **Terminal** (ConPTY + xterm.js)
-- ✅ Paleta de comandos Ctrl+Shift+P · búsqueda Ctrl+Shift+F (ripgrep) · Ctrl+P · Ctrl+S
-- ✅ **LSP nativo en Rust**: rust-analyzer, marksman, pyright, tsserver — diagnósticos en vivo, completado y hover
-- ✅ **Extension host para .vsix reales** (sidecar Bun/Node): comandos, diagnósticos, formateo (Shift+Alt+F), quick pick, temas contribuidos
-- ✅ **Funciones Obsidian**: wikilinks con autocompletado, embeds de imágenes, backlinks, grafo interactivo, notas faltantes
-- ✅ Escritura atómica de notas, watcher de cambios en disco
+- El workbench se empaqueta con esbuild en `out-workbench/`
+  (`port/tools/build/build-workbench.mjs`), con el producto renombrado y Open VSX
+  como tienda de extensiones.
+- El extension host se empaqueta en `out-exthost/` desde el mismo árbol, con los
+  parches de `port/patches/` (`port/tools/build/build-exthost`).
+- La ventana la crea `src-tauri/src/workbench.rs`: abre el workbench, sirve la
+  carpeta desde el servidor y manda los enlaces externos al navegador.
+- El servidor solo escucha en `127.0.0.1`, exige el token y valida el origen. El
+  puerto es 28549; si está ocupado, usa uno libre.
 
-## Arquitectura (opción A en curso)
+## Estado
 
-Obsidium **no compite** con los clones de VSCode (RSCode ya portó VS Code 1:1 a
-Rust/GPUI — Apache-2.0, y su ingeniería es nuestra referencia). Nuestro nicho:
-**vault de notas + editor de código liviano**, Windows-first.
+En desarrollo. Comprobado:
 
-- **Extension host real de VSCode**: el bundle `out-exthost/` (construido con
-  los parches de RSCode, Apache-2.0) corre el vscode.* auténtico sobre Bun/Node,
-  conectado por pipe + `PersistentProtocol` al núcleo Rust. Vendido de RSCode el
-  crate `exthost` (frame/pipe/rpc/session/main_thread) — atribución pendiente de
-  formalizar en NOTICE al distribuir.
-- El shim ligero (`src-tauri/ext-host/host.mjs`) queda como fallback mientras
-  el host real se integra.
-- El escáner de extensiones (`scripts/scan-extensions.mjs`, Open VSX) dirige qué
-  APIs se traducen por demanda real.
+- La ventana de Tauri abre el workbench con el servidor en Rust y una sola barra
+  de título. Al cerrarla no quedan procesos abiertos.
+- Se abre la carpeta indicada como argumento, se editan archivos y se ven los
+  cambios hechos desde fuera.
+- El terminal funciona con PowerShell; faltan cmd y Git Bash.
+- Git muestra la rama y TypeScript subraya los errores.
+- Las extensiones se buscan e instalan desde el panel (probado con Rainbow CSV).
+
+Falta probar, entre otras cosas, las extensiones de IA completas (Claude Code,
+Antigravity, OpenCode). La lista de riesgos y su estado está en
+[docs/LECCIONES.md](docs/LECCIONES.md), y las fases en [docs/PLAN.md](docs/PLAN.md).
+
+Mientras tanto la aplicación conserva dos entradas: `--workbench` abre el
+workbench; sin ese argumento se abre la interfaz anterior de `src/`, que se
+elimina en la fase 5.
+
+## Compilar y ejecutar en Windows
+
+Requisitos: Rust, Node.js, Bun, WebView2 (viene con Windows) y un árbol de
+Visual Studio Code 1.151.0. Los scripts leen la ruta de `VSCODE_SRC`;
+`build-workbench.mjs`, `build-extensions.mjs` y `extract-vendor.mjs` también de
+`.cargo/config.toml`.
+
+1. Empaquetar las piezas, en este orden:
+
+```bash
+bun port/tools/build/build-workbench.mjs
+bun port/tools/build/build-extensions.mjs
+bun port/tools/build/build-exthost
+```
+
+2. Abrir el workbench:
+
+```bash
+npm run workbench
+```
+
+Ese script ejecuta `cargo run -p obsidium -- --workbench`. Después del argumento
+`--workbench` se puede pasar la carpeta que se quiere abrir.
+
+3. La interfaz anterior y el instalador:
+
+```bash
+npm install
+npm run tauri dev     # interfaz de src/
+npm run tauri build   # instalador NSIS
+```
+
+`out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
+
+4. Opcional: `bun port/tools/build/extract-vendor.mjs [--check]` copia a
+   `vendor/vscode/` solo los archivos que necesitan los builds; requiere
+   `build-workbench` y `build-extensions` hechos.
 
 ## Estructura
 
 ```
-├── crates/
-│   ├── vault/        # escaneo del vault, wikilinks, backlinks, grafo
-│   ├── search/       # búsqueda full-text (grep-regex / grep-searcher)
-│   ├── editor-core/  # buffers con ropey (semilla del núcleo Zed-like)
-│   └── lsp-core/     # esqueleto fase 2 (LSP + host VSIX)
-├── src-tauri/        # app Tauri: comandos, watcher, settings
-└── src/              # frontend: CodeMirror, tree, paneles, grafo
+crates/
+  workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
+                     (entorno, archivos, terminal, extensiones)
+  rscode-exthost/    lado padre del extension host: PersistentProtocol, RPC
+                     y pipes con nombre de Windows
+  rscode-files/      servicio de archivos y watcher
+  rscode-search/     búsqueda full-text (grep-regex / grep-searcher)
+  rscode-config/     ajustes (settings.json de usuario y de espacio de trabajo)
+  rscode-storage/    almacenamiento (state.vscdb)
+  vault/             vault, wikilinks, backlinks y grafo (fase 4)
+  lsp-core/          cliente LSP de la interfaz anterior (se elimina en la fase 5)
+src-tauri/           aplicación Tauri: ventana del workbench e interfaz anterior
+src/                 interfaz web anterior, con Monaco y xterm.js (se elimina
+                     en la fase 5)
+port/                parches de Visual Studio Code, product.json y herramientas
+                     de build y de paridad
+docs/                PLAN.md, LECCIONES.md y EXTHOST-REAL.md
+out-workbench/       workbench empaquetado (generado, fuera de git)
+out-exthost/         extension host empaquetado (generado, fuera de git)
 ```
 
-## Desarrollo
+## Pruebas
 
-Requisitos: Rust, Node.js 18+, WebView2 (viene con Windows).
+`port/tools/parity` ejecuta la suite `vscode-api-tests` de Visual Studio Code en
+Visual Studio Code y en Obsidium, y compara los resultados:
 
 ```bash
-npm install        # dependencias del frontend
-npm run tauri dev  # compila Rust y abre la app en modo desarrollo
+bun port/tools/parity/run.mjs [--side vscode|obsidium|both] [--only prefijo,...] [--minutes N]
 ```
 
-Compilar instalador (NSIS):
+Por defecto corre los dos lados y da 5 minutos a cada uno. Compila la extensión
+de pruebas en `.parity/ext`, prepara un espacio de trabajo por lado, abre el
+Visual Studio Code instalado con `--extensionTestsPath` y, para Obsidium,
+arranca `target/debug/workbench-server.exe` y abre el workbench en Edge headless
+por CDP. La tabla sale por consola y en `.parity/report.md`: aprobadas por
+archivo, regresiones y fallos comunes.
 
-```bash
-npm run tauri build
-```
-
-Para probar: crea una carpeta con notas `.md`, ábrela como vault y enlaza notas
-con `[[Nombre de nota]]`.
-
-## Hoja de ruta
-
-**Estado actual (opción A en marcha):** el extension host REAL de VSCode corre
-validado sobre nuestro pipe (bundle + protocolo verificados con harness), y el
-crate `exthost` de RSCode está vendido; la integración en Tauri (`exthost_real.rs`,
-`impl MainThread`) está en curso.
-
-**Política anti-fallback:** un solo sistema por función. Cuando el host real
-esté validado, el shim ligero (`src-tauri/ext-host/host.mjs` + `ext_host.rs` +
-sus comandos) **se elimina** — no convive como modo alternativo. El historial
-git lo conserva; el repo no. Lo mismo aplicará a cualquier duplicado que
-aparezca (p. ej. `editor-core` dormido: se usa o se elimina).
-
-1. **Cerrar la opción A:** `exthost_real_start` con init_data del scan, `impl
-   MainThread` conectado a vault/Monaco, `$startExtensionHost` activando una
-   extensión real de Open VSX.
-2. **Núcleo del editor en Rust:** migrar el editing a `editor-core` (ropey) con
-   la UI como renderer, al estilo Zed — solo si el uso diario lo pide.
-3. **Extras Obsidian que sí piden datos:** incrustaciones `![[bloque]]`,
-   sincronización de scroll de la preview, propiedades YAML, `#tags` en el grafo.
-4. **Stabilización de uso diario:** instalador NSIS (`npm run tauri build`),
-   íconos, autoupdate, telemetría ninguna.
+Necesita el árbol de Visual Studio Code en `C:/dev/rscode-study/vscode`, Visual
+Studio Code instalado en `%LOCALAPPDATA%\Programs\Microsoft VS Code`, Edge, y el
+binario `workbench-server` compilado en modo debug dentro de `OBSIDIUM_ROOT` (por
+defecto, la ruta fijada en `run.mjs`).
 
 ## Agradecimientos
 
@@ -115,3 +165,9 @@ Para las notas: **Obsidian**, **Opensidian**, **Silica** y **Rustidian**.
 
 Obsidium es un proyecto independiente, sin relación con Microsoft ni con los
 proyectos citados.
+
+## Licencias
+
+Obsidium se distribuye bajo la licencia MIT ([LICENSE](LICENSE)). Incluye código
+derivado de RSCode (Apache-2.0) y de Visual Studio Code (MIT), además de los
+iconos Codicons (CC BY 4.0); el detalle está en [NOTICE.txt](NOTICE.txt).
