@@ -5,7 +5,7 @@ use crate::environment::remote_uri;
 use crate::value::Value;
 use serde_json::{Map, Value as Json, json};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -26,6 +26,13 @@ const MAX_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SHA256_BODY_BYTES: u64 = 4096;
 const MAX_REDIRECTS: usize = 10;
+
+const DEFAULT_PRODUCT_VERSION: &str = "1.151.0";
+const DEFAULT_GALLERY_URL: &str = "https://open-vsx.org/vscode/gallery";
+const PORT_PRODUCT_JSON: &str = include_str!("../../../port/product.json");
+const DEP_PACK_CONTEXT_KEY: &str = "dependecyOrPackExtensionInstall";
+// IncludeVersions | IncludeFiles | IncludeCategoryAndTags | IncludeVersionProperties | ExcludeNonValidated | IncludeAssetUri | IncludeStatistics
+const GALLERY_QUERY_FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x80 | 0x100;
 
 const EVENTS: &[&str] = &[
     "onInstallExtension",
@@ -82,20 +89,122 @@ impl Drop for TempDirGuard {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ProductVersion {
+    version: String,
+    date: Option<String>,
+}
+
+trait GalleryProvider: Send + Sync {
+    /// Consulta extensiones por id (`publisher.name`) en la galeria.
+    fn query_extensions(&self, ids: &[String]) -> Result<Vec<Json>, IpcError>;
+    /// Descarga el manifiesto remoto de una version cuando no viene `engine` en propiedades.
+    fn fetch_manifest(&self, url: &str) -> Result<Option<Json>, IpcError>;
+    /// Descarga un VSIX verificado dentro de `downloads_dir`.
+    fn download_vsix(&self, dl: &GalleryDownload, downloads_dir: &Path) -> Result<(PathBuf, TempFileGuard), IpcError>;
+}
+
+struct OpenVsxGallery {
+    query_url: String,
+}
+
+impl OpenVsxGallery {
+    fn new(base_url: &str) -> Self {
+        let base = base_url.trim_end_matches('/');
+        Self { query_url: format!("{base}/extensionquery") }
+    }
+}
+
+impl GalleryProvider for OpenVsxGallery {
+    fn query_extensions(&self, ids: &[String]) -> Result<Vec<Json>, IpcError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut criteria: Vec<Json> = ids
+            .iter()
+            .map(|id| json!({ "filterType": 7, "value": id }))
+            .collect();
+        criteria.push(json!({ "filterType": 8, "value": "Microsoft.VisualStudio.Code" }));
+        criteria.push(json!({ "filterType": 12, "value": "4096" }));
+        let body = json!({
+            "filters": [{
+                "criteria": criteria,
+                "pageNumber": 1,
+                "pageSize": ids.len().max(10),
+                "sortBy": 0,
+                "sortOrder": 0,
+            }],
+            "assetTypes": [],
+            "flags": GALLERY_QUERY_FLAGS,
+        })
+        .to_string();
+
+        let Some(resp) = open_https_post_json(&self.query_url, &body)? else {
+            return Ok(Vec::new());
+        };
+        let mut raw = Vec::new();
+        resp.into_reader()
+            .take(MAX_MANIFEST_BYTES)
+            .read_to_end(&mut raw)
+            .map_err(|e| IpcError::new("Gallery", e.to_string()))?;
+        let payload: Json = serde_json::from_slice(&raw)
+            .map_err(|e| IpcError::new("Gallery", format!("Respuesta de galeria invalida: {e}")))?;
+        Ok(payload
+            .get("results")
+            .and_then(Json::as_array)
+            .and_then(|r| r.first())
+            .and_then(|r| r.get("extensions"))
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn fetch_manifest(&self, url: &str) -> Result<Option<Json>, IpcError> {
+        let Ok(resp) = open_https_stream(url) else {
+            return Ok(None);
+        };
+        let mut raw = Vec::new();
+        if resp.into_reader().take(MAX_MANIFEST_BYTES).read_to_end(&mut raw).is_err() {
+            return Ok(None);
+        }
+        Ok(serde_json::from_slice(&raw).ok())
+    }
+
+    fn download_vsix(&self, dl: &GalleryDownload, downloads_dir: &Path) -> Result<(PathBuf, TempFileGuard), IpcError> {
+        download_verified_vsix_to_dir(dl, downloads_dir)
+    }
+}
+
 pub struct ExtensionManagement {
     user_dir: PathBuf,
     builtin_dir: PathBuf,
     authority: String,
+    product_version: ProductVersion,
+    gallery: Arc<dyn GalleryProvider>,
     op_lock: Mutex<()>,
     listeners: Arc<Mutex<Listeners>>,
 }
 
 impl ExtensionManagement {
     pub fn new(user_dir: &Path, builtin_dir: &Path, authority: &str) -> Self {
+        let (gallery_base_url, product_version) = load_product_config(builtin_dir);
+        let gallery = Arc::new(OpenVsxGallery::new(&gallery_base_url));
+        Self::with_dependencies(user_dir, builtin_dir, authority, gallery, product_version)
+    }
+
+    fn with_dependencies(
+        user_dir: &Path,
+        builtin_dir: &Path,
+        authority: &str,
+        gallery: Arc<dyn GalleryProvider>,
+        product_version: ProductVersion,
+    ) -> Self {
         let service = Self {
             user_dir: user_dir.to_path_buf(),
             builtin_dir: builtin_dir.to_path_buf(),
             authority: authority.to_owned(),
+            product_version,
+            gallery,
             op_lock: Mutex::new(()),
             listeners: Arc::new(Mutex::new(Listeners::default())),
         };
@@ -290,10 +399,7 @@ impl ExtensionManagement {
         let (publisher, name, _version) = validate_manifest_identity(&manifest)?;
         let id = format!("{}.{}", publisher.to_ascii_lowercase(), name.to_ascii_lowercase());
         let profile = self.profile_uri(options.and_then(|o| o.get("profileLocation")));
-        let app_scoped = options
-            .and_then(|o| o.get("isApplicationScoped"))
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
+        let app_scoped = options_is_app_scoped(options, Some(&manifest));
         let source = remote_uri(&self.authority, &path);
 
         self.emit(
@@ -306,18 +412,42 @@ impl ExtensionManagement {
             }),
         );
 
-        match self.install_from_local_vsix(&path, None, "undefined", None, options) {
-            Ok((local, operation)) => {
-                let result = build_install_result(
+        let installed_before = self.installed_ids();
+        match self.install_from_local_vsix_tx(&path, None, "undefined", None, options) {
+            Ok((local, operation, _tx)) => {
+                let root_result = build_install_result(
                     local["identifier"].clone(),
                     operation,
                     source,
                     Some(local.clone()),
                     None,
-                    profile,
+                    profile.clone(),
                     options,
                 );
-                self.emit("onDidInstallExtensions", Json::Array(vec![result]));
+                let mut results = vec![root_result];
+                if !donot_include_pack_and_deps(options) {
+                    let mut visited = HashSet::from([id]);
+                    let mut child_tx = Vec::new();
+                    let mut child_results = Vec::new();
+                    // Al instalar un VSIX, los fallos al preparar dependencias/paquetes se ignoran como en VS Code.
+                    if self
+                        .install_children_for_manifest(
+                            &local["manifest"],
+                            options,
+                            &profile,
+                            &installed_before,
+                            &mut visited,
+                            &mut child_tx,
+                            &mut child_results,
+                        )
+                        .is_ok()
+                    {
+                        results.extend(child_results);
+                    } else {
+                        let _ = self.rollback_installs(&child_tx);
+                    }
+                }
+                self.emit("onDidInstallExtensions", Json::Array(results));
                 Ok(local)
             }
             Err(err) => {
@@ -337,92 +467,336 @@ impl ExtensionManagement {
     }
 
     fn install_from_gallery(&self, gallery: &Json, options: Option<&Json>) -> Result<Json, IpcError> {
-        let result = self.install_gallery_one(gallery, options);
-        self.emit("onDidInstallExtensions", Json::Array(vec![result.event.clone()]));
-        result.outcome
+        let (results, mut outcomes) = self.install_gallery_batch(&[(gallery, options)]);
+        self.emit("onDidInstallExtensions", Json::Array(results));
+        outcomes
+            .pop()
+            .unwrap_or_else(|| Err(IpcError::new("Unknown", "Error desconocido instalando extension")))
     }
 
     fn install_gallery_extensions(&self, infos: &[Json]) -> Result<Json, IpcError> {
-        let mut results = Vec::with_capacity(infos.len());
+        let mut items = Vec::with_capacity(infos.len());
         for info in infos {
             let Some(gallery) = info.get("extension") else {
                 return Err(IpcError::new("Invalid", "Falta extension en installGalleryExtensions"));
             };
-            let options = info.get("options");
-            let single = self.install_gallery_one(gallery, options);
-            results.push(single.event);
+            items.push((gallery, info.get("options")));
         }
+        let (results, _) = self.install_gallery_batch(&items);
         self.emit("onDidInstallExtensions", Json::Array(results.clone()));
         Ok(Json::Array(results))
     }
 
-    fn install_gallery_one(&self, gallery: &Json, options: Option<&Json>) -> SingleInstall {
-        let profile = self.profile_uri(options.and_then(|o| o.get("profileLocation")));
-        let identifier = gallery_identifier_json(gallery);
-        let expected_id = gallery_extension_id(gallery);
-        let app_scoped = options
-            .and_then(|o| o.get("isApplicationScoped"))
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
+    fn install_gallery_batch(
+        &self,
+        items: &[(&Json, Option<&Json>)],
+    ) -> (Vec<Json>, Vec<Result<Json, IpcError>>) {
+        let installed_before = self.installed_ids();
+        let mut visited: HashSet<String> = items
+            .iter()
+            .filter_map(|(g, _)| gallery_extension_id(g))
+            .collect();
+        let mut all_results = Vec::with_capacity(items.len());
+        let mut outcomes = Vec::with_capacity(items.len());
 
-        self.emit(
-            "onInstallExtension",
-            json!({
-                "identifier": identifier,
-                "source": gallery,
-                "profileLocation": profile,
-                "applicationScoped": app_scoped,
-            }),
-        );
+        for &(gallery, options) in items {
+            let profile = self.profile_uri(options.and_then(|o| o.get("profileLocation")));
+            let identifier = gallery_identifier_json(gallery);
+            let expected_id = gallery_extension_id(gallery);
+            let app_scoped = options_is_app_scoped(options, None);
 
-        let run = || -> Result<(Json, i32), IpcError> {
-            let expected_id = expected_id
-                .as_deref()
-                .ok_or_else(|| IpcError::new("Invalid", "Falta identificador de extension"))?;
-            let dl = select_gallery_download(gallery, current_target_platform())?;
-            let (vsix_path, _cleanup_file) = self.download_verified_vsix(&dl)?;
-            self.install_from_local_vsix(
-                &vsix_path,
-                Some(expected_id),
-                &dl.target_platform,
-                Some(gallery),
-                options,
-            )
-        };
+            self.emit(
+                "onInstallExtension",
+                json!({
+                    "identifier": identifier,
+                    "source": gallery,
+                    "profileLocation": profile,
+                    "applicationScoped": app_scoped,
+                }),
+            );
 
-        match run() {
-            Ok((local, operation)) => {
-                let event = build_install_result(
-                    local["identifier"].clone(),
-                    operation,
-                    gallery.clone(),
-                    Some(local.clone()),
-                    None,
-                    profile,
+            let root_res = (|| -> Result<(Json, i32, InstallTxRecord), IpcError> {
+                let expected_id = expected_id
+                    .as_deref()
+                    .ok_or_else(|| IpcError::new("Invalid", "Falta identificador de extension"))?;
+                let dl = select_gallery_download(gallery, current_target_platform())?;
+                let (vsix_path, _cleanup_file) = self
+                    .gallery
+                    .download_vsix(&dl, &self.user_dir.join(".downloads"))?;
+                self.install_from_local_vsix_tx(
+                    &vsix_path,
+                    Some(expected_id),
+                    &dl.target_platform,
+                    Some(gallery),
                     options,
-                );
-                SingleInstall { outcome: Ok(local), event }
-            }
-            Err(err) => {
-                let event = build_install_result(
-                    identifier,
-                    OP_INSTALL,
-                    gallery.clone(),
-                    None,
-                    Some(&err),
-                    profile,
-                    options,
-                );
-                SingleInstall { outcome: Err(err), event }
+                )
+            })();
+
+            match root_res {
+                Ok((local, operation, root_tx)) => {
+                    if let Some(id) = expected_id.as_deref() {
+                        visited.insert(id.to_owned());
+                    }
+                    let root_event = build_install_result(
+                        local["identifier"].clone(),
+                        operation,
+                        gallery.clone(),
+                        Some(local.clone()),
+                        None,
+                        profile.clone(),
+                        options,
+                    );
+                    if donot_include_pack_and_deps(options) {
+                        all_results.push(root_event);
+                        outcomes.push(Ok(local));
+                        continue;
+                    }
+
+                    let mut child_tx = Vec::new();
+                    let mut child_results = Vec::new();
+                    match self.install_children_for_manifest(
+                        &local["manifest"],
+                        options,
+                        &profile,
+                        &installed_before,
+                        &mut visited,
+                        &mut child_tx,
+                        &mut child_results,
+                    ) {
+                        Ok(()) => {
+                            all_results.push(root_event);
+                            all_results.extend(child_results);
+                            outcomes.push(Ok(local));
+                        }
+                        Err(err) => {
+                            let mut rollback_list = vec![root_tx];
+                            rollback_list.extend(child_tx);
+                            let _ = self.rollback_installs(&rollback_list);
+                            let root_err_event = build_install_result(
+                                identifier,
+                                OP_INSTALL,
+                                gallery.clone(),
+                                None,
+                                Some(&err),
+                                profile.clone(),
+                                options,
+                            );
+                            all_results.push(root_err_event);
+                            for mut child_ev in child_results {
+                                if let Some(obj) = child_ev.as_object_mut() {
+                                    obj.remove("local");
+                                    obj.insert("operation".into(), Json::from(OP_INSTALL));
+                                    obj.insert(
+                                        "error".into(),
+                                        json!({ "name": err.name, "message": err.message }),
+                                    );
+                                }
+                                all_results.push(child_ev);
+                            }
+                            outcomes.push(Err(err));
+                        }
+                    }
+                }
+                Err(err) => {
+                    let event = build_install_result(
+                        identifier,
+                        OP_INSTALL,
+                        gallery.clone(),
+                        None,
+                        Some(&err),
+                        profile,
+                        options,
+                    );
+                    all_results.push(event);
+                    outcomes.push(Err(err));
+                }
             }
         }
+
+        (all_results, outcomes)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_children_for_manifest(
+        &self,
+        manifest: &Json,
+        parent_options: Option<&Json>,
+        profile: &Json,
+        installed_before: &HashSet<String>,
+        visited: &mut HashSet<String>,
+        tx_records: &mut Vec<InstallTxRecord>,
+        results: &mut Vec<Json>,
+    ) -> Result<(), IpcError> {
+        let deps = manifest_id_list(manifest, "extensionDependencies");
+        let packs = manifest_id_list(manifest, "extensionPack");
+
+        let mut to_query: Vec<(String, bool)> = Vec::new();
+        let mut seen_local: HashMap<String, usize> = HashMap::new();
+        for id in deps {
+            if installed_before.contains(&id) || visited.contains(&id) {
+                continue;
+            }
+            if !seen_local.contains_key(&id) {
+                seen_local.insert(id.clone(), to_query.len());
+                to_query.push((id, true));
+            }
+        }
+        for id in packs {
+            if installed_before.contains(&id) || visited.contains(&id) {
+                continue;
+            }
+            if !seen_local.contains_key(&id) {
+                seen_local.insert(id.clone(), to_query.len());
+                to_query.push((id, false));
+            }
+        }
+        if to_query.is_empty() {
+            return Ok(());
+        }
+
+        for (id, _) in &to_query {
+            visited.insert(id.clone());
+        }
+
+        let query_ids: Vec<String> = to_query.iter().map(|(id, _)| id.clone()).collect();
+        let raw_list = self.gallery.query_extensions(&query_ids)?;
+        let mut by_id: HashMap<String, Json> = HashMap::new();
+        for raw in raw_list {
+            if let Some(id) = gallery_extension_id(&raw) {
+                by_id.insert(id, raw);
+            }
+        }
+
+        let child_options = build_child_install_options(parent_options);
+        let install_pre = parent_options
+            .and_then(|o| o.get("installPreReleaseVersion"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        let (prod_version, prod_date) = self.effective_product_version(parent_options);
+        let preferred_tp = current_target_platform();
+
+        for (child_id, is_dependency) in &to_query {
+            let Some(raw_ext) = by_id.get(child_id) else {
+                // Igual que VS Code: si no existe en la galeria, se omite sin fallar.
+                continue;
+            };
+            let child_gallery = match resolve_compatible_gallery_version(
+                raw_ext,
+                preferred_tp,
+                install_pre,
+                &prod_version,
+                prod_date.as_deref(),
+                &*self.gallery,
+            ) {
+                Ok(g) => g,
+                Err(err) => {
+                    if !*is_dependency {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
+
+            let child_identifier = gallery_identifier_json(&child_gallery);
+            let child_app_scoped = options_is_app_scoped(Some(&child_options), None);
+            self.emit(
+                "onInstallExtension",
+                json!({
+                    "identifier": child_identifier.clone(),
+                    "source": child_gallery,
+                    "profileLocation": profile,
+                    "applicationScoped": child_app_scoped,
+                }),
+            );
+
+            let install_res = (|| -> Result<(Json, i32, InstallTxRecord), IpcError> {
+                let dl = select_gallery_download(&child_gallery, preferred_tp)?;
+                let (vsix_path, _cleanup_file) = self
+                    .gallery
+                    .download_vsix(&dl, &self.user_dir.join(".downloads"))?;
+                self.install_from_local_vsix_tx(
+                    &vsix_path,
+                    Some(child_id.as_str()),
+                    &dl.target_platform,
+                    Some(&child_gallery),
+                    Some(&child_options),
+                )
+            })();
+
+            match install_res {
+                Ok((child_local, child_op, child_tx)) => {
+                    tx_records.push(child_tx);
+                    results.push(build_install_result(
+                        child_local["identifier"].clone(),
+                        child_op,
+                        child_gallery,
+                        Some(child_local.clone()),
+                        None,
+                        profile.clone(),
+                        Some(&child_options),
+                    ));
+                    self.install_children_for_manifest(
+                        &child_local["manifest"],
+                        parent_options,
+                        profile,
+                        installed_before,
+                        visited,
+                        tx_records,
+                        results,
+                    )?;
+                }
+                Err(err) => {
+                    results.push(build_install_result(
+                        child_identifier,
+                        OP_INSTALL,
+                        child_gallery,
+                        None,
+                        Some(&err),
+                        profile.clone(),
+                        Some(&child_options),
+                    ));
+                    // Un miembro del paquete es opcional: su fallo no deshace la principal.
+                    if *is_dependency {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn installed_ids(&self) -> HashSet<String> {
+        self.get_installed(None, "en")
+            .into_iter()
+            .filter_map(|ext| local_id(&ext))
+            .collect()
+    }
+
+    fn effective_product_version(&self, options: Option<&Json>) -> (String, Option<String>) {
+        let pv = options.and_then(|o| o.get("productVersion"));
+        let version = pv
+            .and_then(|p| p.get("version"))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.product_version.version.clone());
+        let date = pv
+            .and_then(|p| p.get("date"))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.product_version.date.clone());
+        (version, date)
     }
 
     fn download_gallery(&self, gallery: &Json) -> Result<Json, IpcError> {
         let expected_id = gallery_extension_id(gallery)
             .ok_or_else(|| IpcError::new("Invalid", "Falta identificador de extension"))?;
         let dl = select_gallery_download(gallery, current_target_platform())?;
-        let (path, mut cleanup) = self.download_verified_vsix(&dl)?;
+        let (path, mut cleanup) = self
+            .gallery
+            .download_vsix(&dl, &self.user_dir.join(".downloads"))?;
         let manifest = read_vsix_manifest(&path)?;
         let (publisher, name, _) = validate_manifest_identity(&manifest)?;
         let actual_id = format!("{}.{}", publisher.to_ascii_lowercase(), name.to_ascii_lowercase());
@@ -436,38 +810,7 @@ impl ExtensionManagement {
         Ok(remote_uri(&self.authority, &path))
     }
 
-    fn download_verified_vsix(&self, dl: &GalleryDownload) -> Result<(PathBuf, TempFileGuard), IpcError> {
-        let downloads_dir = self.user_dir.join(".downloads");
-        fs::create_dir_all(&downloads_dir)
-            .map_err(|e| IpcError::new("DownloadFailedWriting", e.to_string()))?;
-        let dest = downloads_dir.join(format!("{}.vsix", random_hex(12)?));
-        let guard = TempFileGuard(Some(dest.clone()));
-
-        let expected_hex = match &dl.expected_sha256 {
-            Some(ExpectedSha256::Hex(h)) => Some(h.clone()),
-            Some(ExpectedSha256::Url(u)) => Some(fetch_sha256_text(u)?),
-            None => None,
-        };
-
-        let header_hash = match download_https_to_file(&dl.uri, &dest) {
-            Ok(h) => h,
-            Err(first_err) => {
-                let _ = fs::remove_file(&dest);
-                match dl.fallback_uri.as_deref().filter(|f| *f != dl.uri) {
-                    Some(fallback) => download_https_to_file(fallback, &dest).map_err(|_| first_err)?,
-                    None => return Err(first_err),
-                }
-            }
-        };
-
-        let expected = expected_hex.or(header_hash);
-        if let Some(expected) = expected {
-            verify_file_sha256(&dest, &expected)?;
-        }
-
-        Ok((dest, guard))
-    }
-
+    #[cfg(test)]
     fn install_from_local_vsix(
         &self,
         vsix_path: &Path,
@@ -476,6 +819,19 @@ impl ExtensionManagement {
         gallery: Option<&Json>,
         options: Option<&Json>,
     ) -> Result<(Json, i32), IpcError> {
+        let (local, op, _) =
+            self.install_from_local_vsix_tx(vsix_path, expected_id, target_platform, gallery, options)?;
+        Ok((local, op))
+    }
+
+    fn install_from_local_vsix_tx(
+        &self,
+        vsix_path: &Path,
+        expected_id: Option<&str>,
+        target_platform: &str,
+        gallery: Option<&Json>,
+        options: Option<&Json>,
+    ) -> Result<(Json, i32, InstallTxRecord), IpcError> {
         fs::create_dir_all(&self.user_dir)
             .map_err(|e| IpcError::new("Extract", e.to_string()))?;
 
@@ -505,6 +861,7 @@ impl ExtensionManagement {
             }
         }
 
+        let is_app_scoped_manifest = is_application_scoped_manifest(&Json::Object(manifest.clone()));
         let _lock = self.op_lock.lock().map_err(|_| IpcError::new("Internal", "Lock poisoned"))?;
 
         let existing_dirs = self.find_user_folders_by_id(&actual_id);
@@ -526,6 +883,7 @@ impl ExtensionManagement {
             options,
             existing_local.as_ref(),
             is_update,
+            is_app_scoped_manifest,
         );
         manifest.insert("__metadata".into(), Json::Object(metadata));
         write_json_pretty(&pkg_path, &Json::Object(manifest))?;
@@ -537,10 +895,12 @@ impl ExtensionManagement {
 
         // Quita la nueva carpeta de .obsolete y marca versiones previas distintas como obsoletas.
         let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
-        obsolete.remove(&folder_name);
+        let was_obsolete = obsolete.remove(&folder_name).is_some();
+        let mut newly_obsoleted = Vec::new();
         for (_, old_folder) in &existing_dirs {
-            if old_folder != &folder_name {
+            if old_folder != &folder_name && !obsolete.contains_key(old_folder) {
                 obsolete.insert(old_folder.clone(), Json::Bool(true));
+                newly_obsoleted.push(old_folder.clone());
             }
         }
         write_obsolete(&self.user_dir, &obsolete)?;
@@ -548,7 +908,35 @@ impl ExtensionManagement {
         let (_, local) = self
             .read_local_extension(&target_dir, false, "en")
             .ok_or_else(|| IpcError::new("ScanningExtension", "No se pudo leer la extension instalada"))?;
-        Ok((local, operation))
+        let existed = existing_dirs.iter().any(|(_, folder)| *folder == folder_name);
+        let tx = InstallTxRecord { folder_name, existed, was_obsolete, newly_obsoleted };
+        Ok((local, operation, tx))
+    }
+
+    fn rollback_installs(&self, records: &[InstallTxRecord]) -> Result<(), IpcError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.op_lock.lock().map_err(|_| IpcError::new("Internal", "Lock poisoned"))?;
+        let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+        for tx in records.iter().rev() {
+            // Ya estaba instalada: borrarla quitaria la extension que tenia el usuario.
+            if tx.existed {
+                continue;
+            }
+            if tx.was_obsolete {
+                obsolete.insert(tx.folder_name.clone(), Json::Bool(true));
+            } else {
+                let target = self.user_dir.join(&tx.folder_name);
+                if fs::remove_dir_all(&target).is_err() && target.exists() {
+                    obsolete.insert(tx.folder_name.clone(), Json::Bool(true));
+                }
+            }
+            for old in &tx.newly_obsoleted {
+                obsolete.remove(old);
+            }
+        }
+        write_obsolete(&self.user_dir, &obsolete)
     }
 
     fn find_user_folders_by_id(&self, target_id: &str) -> Vec<(PathBuf, String)> {
@@ -579,66 +967,173 @@ impl ExtensionManagement {
         matches
     }
 
-    fn uninstall(&self, local: &Json, options: Option<&Json>) -> Result<(), IpcError> {
-        let profile = self.profile_uri(options.and_then(|o| o.get("profileLocation")));
-        let identifier = local
-            .get("identifier")
-            .cloned()
-            .unwrap_or_else(|| json!({ "id": "" }));
-        let app_scoped = local
-            .get("isApplicationScoped")
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
+    fn uninstall_extensions(&self, items: &[(&Json, Option<&Json>)]) -> Result<(), IpcError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let installed = self.get_installed(Some(EXT_TYPE_USER), "en");
+        let mut tasks: Vec<UninstallTask> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
 
-        self.emit(
-            "onUninstallExtension",
-            json!({
-                "identifier": identifier,
-                "profileLocation": profile,
-                "applicationScoped": app_scoped,
-            }),
-        );
+        let make_task = |raw_local: &Json, options: Option<&Json>| -> UninstallTask {
+            let id = local_id(raw_local).unwrap_or_default();
+            // Si el cliente paso un objeto reducido, completamos con el manifiesto escaneado.
+            let local = if raw_local.get("manifest").is_some() {
+                raw_local.clone()
+            } else {
+                installed
+                    .iter()
+                    .find(|e| local_id(e).as_deref() == Some(id.as_str()))
+                    .cloned()
+                    .unwrap_or_else(|| raw_local.clone())
+            };
+            UninstallTask {
+                identifier: local
+                    .get("identifier")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "id": id })),
+                id,
+                profile: self.profile_uri(options.and_then(|o| o.get("profileLocation"))),
+                app_scoped: local
+                    .get("isApplicationScoped")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                donot_include_pack: options
+                    .and_then(|o| o.get("donotIncludePack"))
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                donot_check_dependents: options
+                    .and_then(|o| o.get("donotCheckDependents"))
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                local,
+            }
+        };
 
-        let res = self.mark_extension_obsolete(local);
-        match res {
-            Ok(()) => {
+        for &(local, options) in items {
+            let task = make_task(local, options);
+            if !task.id.is_empty() && !seen_ids.insert(task.id.clone()) {
+                continue;
+            }
+            self.emit(
+                "onUninstallExtension",
+                json!({
+                    "identifier": task.identifier,
+                    "profileLocation": task.profile,
+                    "applicationScoped": task.app_scoped,
+                }),
+            );
+            tasks.push(task);
+        }
+
+        let initial_count = tasks.len();
+        let mut checked = HashSet::new();
+        for i in 0..initial_count {
+            if tasks[i].donot_include_pack {
+                continue;
+            }
+            let packed = collect_pack_extensions_to_uninstall(&tasks[i].local, &installed, &mut checked);
+            let parent_profile = tasks[i].profile.clone();
+            let donot_include_pack = tasks[i].donot_include_pack;
+            let donot_check_dependents = tasks[i].donot_check_dependents;
+            for ext in packed {
+                let Some(pid) = local_id(&ext) else { continue };
+                if !seen_ids.insert(pid.clone()) {
+                    continue;
+                }
+                let identifier = ext
+                    .get("identifier")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "id": pid }));
+                let app_scoped = ext
+                    .get("isApplicationScoped")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false);
+                let ptask = UninstallTask {
+                    id: pid,
+                    identifier: identifier.clone(),
+                    local: ext,
+                    profile: parent_profile.clone(),
+                    app_scoped,
+                    donot_include_pack,
+                    donot_check_dependents,
+                };
+                self.emit(
+                    "onUninstallExtension",
+                    json!({
+                        "identifier": ptask.identifier,
+                        "profileLocation": ptask.profile,
+                        "applicationScoped": ptask.app_scoped,
+                    }),
+                );
+                tasks.push(ptask);
+            }
+        }
+
+        let emit_err = |err: &IpcError| {
+            for t in &tasks {
                 self.emit(
                     "onDidUninstallExtension",
                     json!({
-                        "identifier": identifier,
-                        "profileLocation": profile,
-                        "applicationScoped": app_scoped,
+                        "identifier": t.identifier,
+                        "error": err.message,
+                        "profileLocation": t.profile,
+                        "applicationScoped": t.app_scoped,
                     }),
                 );
+            }
+        };
+
+        for i in 0..initial_count {
+            if !tasks[i].donot_check_dependents {
+                if let Err(err) = check_for_dependents(&tasks, &installed, &tasks[i].local) {
+                    emit_err(&err);
+                    return Err(err);
+                }
+            }
+        }
+
+        let locals: Vec<Json> = tasks.iter().map(|t| t.local.clone()).collect();
+        match self.mark_extensions_obsolete(&locals) {
+            Ok(()) => {
+                for t in &tasks {
+                    self.emit(
+                        "onDidUninstallExtension",
+                        json!({
+                            "identifier": t.identifier,
+                            "profileLocation": t.profile,
+                            "applicationScoped": t.app_scoped,
+                        }),
+                    );
+                }
                 Ok(())
             }
             Err(err) => {
-                self.emit(
-                    "onDidUninstallExtension",
-                    json!({
-                        "identifier": identifier,
-                        "error": err.message,
-                        "profileLocation": profile,
-                        "applicationScoped": app_scoped,
-                    }),
-                );
+                emit_err(&err);
                 Err(err)
             }
         }
     }
 
-    fn mark_extension_obsolete(&self, local: &Json) -> Result<(), IpcError> {
-        if local.get("type").and_then(Json::as_i64) == Some(EXT_TYPE_SYSTEM)
-            || local.get("isBuiltin").and_then(Json::as_bool) == Some(true)
-        {
-            return Err(IpcError::new("Unsupported", "No se puede desinstalar una extension integrada"));
+    fn mark_extensions_obsolete(&self, locals: &[Json]) -> Result<(), IpcError> {
+        for local in locals {
+            if local.get("type").and_then(Json::as_i64) == Some(EXT_TYPE_SYSTEM)
+                || local.get("isBuiltin").and_then(Json::as_bool) == Some(true)
+            {
+                return Err(IpcError::new("Unsupported", "No se puede desinstalar una extension integrada"));
+            }
         }
 
         let _lock = self.op_lock.lock().map_err(|_| IpcError::new("Internal", "Lock poisoned"))?;
 
-        let folder = self.resolve_user_folder(local)?;
+        let mut folders = Vec::with_capacity(locals.len());
+        for local in locals {
+            folders.push(self.resolve_user_folder(local)?);
+        }
         let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
-        obsolete.insert(folder, Json::Bool(true));
+        for folder in folders {
+            obsolete.insert(folder, Json::Bool(true));
+        }
         write_obsolete(&self.user_dir, &obsolete)
     }
 
@@ -841,9 +1336,21 @@ impl ExtensionManagement {
     }
 }
 
-struct SingleInstall {
-    outcome: Result<Json, IpcError>,
-    event: Json,
+struct InstallTxRecord {
+    folder_name: String,
+    existed: bool,
+    was_obsolete: bool,
+    newly_obsoleted: Vec<String>,
+}
+
+struct UninstallTask {
+    id: String,
+    identifier: Json,
+    local: Json,
+    profile: Json,
+    app_scoped: bool,
+    donot_include_pack: bool,
+    donot_check_dependents: bool,
 }
 
 struct TempFileGuard(Option<PathBuf>);
@@ -914,7 +1421,7 @@ impl Channel for ExtensionManagement {
                     .and_then(Value::as_json)
                     .ok_or_else(|| IpcError::new("Invalid", "Falta extension local"))?;
                 let options = args.get(1).and_then(Value::as_json);
-                self.uninstall(local, options)?;
+                self.uninstall_extensions(&[(local, options)])?;
                 Ok(Value::Undefined)
             }
             "uninstallExtensions" => {
@@ -924,12 +1431,14 @@ impl Channel for ExtensionManagement {
                     .as_ref()
                     .and_then(Json::as_array)
                     .ok_or_else(|| IpcError::new("Invalid", "Se esperaba lista de extensiones"))?;
+                let mut items = Vec::with_capacity(list.len());
                 for item in list {
                     let local = item
                         .get("extension")
                         .ok_or_else(|| IpcError::new("Invalid", "Falta extension en uninstallExtensions"))?;
-                    self.uninstall(local, item.get("options"))?;
+                    items.push((local, item.get("options")));
                 }
+                self.uninstall_extensions(&items)?;
                 Ok(Value::Undefined)
             }
             "updateMetadata" => {
@@ -1047,6 +1556,7 @@ fn build_install_metadata(
     options: Option<&Json>,
     existing: Option<&Json>,
     is_update: bool,
+    is_app_scoped_manifest: bool,
 ) -> Map<String, Json> {
     let mut meta = Map::new();
     let now_ms = SystemTime::now()
@@ -1064,7 +1574,10 @@ fn build_install_metadata(
     let opt_bool = |k: &str| options.and_then(|o| o.get(k)).and_then(Json::as_bool);
     let old_bool = |k: &str| existing.and_then(|e| e.get(k)).and_then(Json::as_bool).unwrap_or(false);
 
-    if opt_bool("isApplicationScoped").unwrap_or(false) || old_bool("isApplicationScoped") {
+    if opt_bool("isApplicationScoped").unwrap_or(false)
+        || old_bool("isApplicationScoped")
+        || is_app_scoped_manifest
+    {
         meta.insert("isApplicationScoped".into(), Json::Bool(true));
     }
     if opt_bool("isMachineScoped").unwrap_or(false) || old_bool("isMachineScoped") {
@@ -1139,6 +1652,10 @@ fn build_install_result(
     obj.insert("operation".into(), Json::from(operation));
     obj.insert("source".into(), source);
     obj.insert("profileLocation".into(), profile_location);
+    let local_app_scoped = local
+        .as_ref()
+        .and_then(|l| l.get("isApplicationScoped"))
+        .and_then(Json::as_bool);
     if let Some(local) = local {
         obj.insert("local".into(), local);
     }
@@ -1148,10 +1665,215 @@ fn build_install_result(
     if let Some(ctx) = options.and_then(|o| o.get("context")).filter(|v| v.is_object()) {
         obj.insert("context".into(), ctx.clone());
     }
-    if let Some(app) = options.and_then(|o| o.get("isApplicationScoped")).and_then(Json::as_bool) {
+    if let Some(app) = local_app_scoped.or_else(|| options.and_then(|o| o.get("isApplicationScoped")).and_then(Json::as_bool)) {
         obj.insert("applicationScoped".into(), Json::Bool(app));
     }
     Json::Object(obj)
+}
+
+fn load_product_config(builtin_dir: &Path) -> (String, ProductVersion) {
+    let runtime = builtin_dir
+        .parent()
+        .map(|p| read_json_object(&p.join("product.json")))
+        .unwrap_or_default();
+    let port: Map<String, Json> = serde_json::from_str(PORT_PRODUCT_JSON).unwrap_or_default();
+    let gallery_url = extract_gallery_base_url(&runtime)
+        .or_else(|| extract_gallery_base_url(&port))
+        .unwrap_or_else(|| DEFAULT_GALLERY_URL.to_owned());
+    let version = runtime
+        .get("version")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PRODUCT_VERSION)
+        .to_owned();
+    let date = runtime
+        .get("date")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (gallery_url, ProductVersion { version, date })
+}
+
+fn extract_gallery_base_url(product: &Map<String, Json>) -> Option<String> {
+    product
+        .get("extensionsGallery")
+        .and_then(|g| g.get("serviceUrl"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_owned())
+        .or_else(|| {
+            product
+                .get("extensionStores")
+                .and_then(Json::as_array)?
+                .iter()
+                .find_map(|s| s.get("url").and_then(Json::as_str).filter(|u| !u.is_empty()))
+                .map(|s| s.trim_end_matches('/').to_owned())
+        })
+}
+
+fn donot_include_pack_and_deps(options: Option<&Json>) -> bool {
+    options
+        .and_then(|o| o.get("donotIncludePackAndDependencies"))
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+}
+
+fn is_application_scoped_manifest(manifest: &Json) -> bool {
+    manifest
+        .get("contributes")
+        .and_then(|c| c.get("localizations"))
+        .and_then(Json::as_array)
+        .is_some_and(|a| !a.is_empty())
+}
+
+fn options_is_app_scoped(options: Option<&Json>, manifest: Option<&Json>) -> bool {
+    options
+        .and_then(|o| o.get("isApplicationScoped"))
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+        || options
+            .and_then(|o| o.get("isBuiltin"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        || manifest.is_some_and(is_application_scoped_manifest)
+}
+
+fn build_child_install_options(parent_options: Option<&Json>) -> Json {
+    let mut obj = parent_options
+        .and_then(Json::as_object)
+        .cloned()
+        .unwrap_or_default();
+    obj.remove("operation");
+    obj.insert("pinned".into(), Json::Bool(false));
+    obj.insert("installGivenVersion".into(), Json::Bool(false));
+    let mut ctx = obj
+        .get("context")
+        .and_then(Json::as_object)
+        .cloned()
+        .unwrap_or_default();
+    ctx.insert(DEP_PACK_CONTEXT_KEY.into(), Json::Bool(true));
+    obj.insert("context".into(), Json::Object(ctx));
+    Json::Object(obj)
+}
+
+fn normalize_ext_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (pub_s, name_s) = trimmed.split_once('.')?;
+    if !is_valid_id_part(pub_s) || !is_valid_id_part(name_s) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn manifest_id_list(manifest: &Json, key: &str) -> Vec<String> {
+    manifest
+        .get(key)
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Json::as_str)
+                .filter_map(normalize_ext_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn local_id(local: &Json) -> Option<String> {
+    local
+        .get("identifier")
+        .and_then(|i| i.get("id"))
+        .and_then(Json::as_str)
+        .and_then(normalize_ext_id)
+        .or_else(|| {
+            let m = local.get("manifest")?;
+            let pub_s = m.get("publisher").and_then(Json::as_str)?;
+            let name_s = m.get("name").and_then(Json::as_str)?;
+            normalize_ext_id(&format!("{pub_s}.{name_s}"))
+        })
+}
+
+fn display_name_of(local: &Json) -> String {
+    local
+        .get("manifest")
+        .and_then(|m| m.get("displayName").or_else(|| m.get("name")))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| local.get("identifier").and_then(|i| i.get("id")).and_then(Json::as_str))
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn collect_pack_extensions_to_uninstall(
+    local: &Json,
+    installed: &[Json],
+    checked: &mut HashSet<String>,
+) -> Vec<Json> {
+    let Some(id) = local_id(local) else {
+        return Vec::new();
+    };
+    if !checked.insert(id) {
+        return Vec::new();
+    }
+    let Some(manifest) = local.get("manifest") else {
+        return Vec::new();
+    };
+    let pack_ids = manifest_id_list(manifest, "extensionPack");
+    if pack_ids.is_empty() {
+        return Vec::new();
+    }
+    let packed: Vec<Json> = installed
+        .iter()
+        .filter(|ext| {
+            ext.get("isBuiltin").and_then(Json::as_bool) != Some(true)
+                && ext.get("type").and_then(Json::as_i64) != Some(EXT_TYPE_SYSTEM)
+                && local_id(ext).is_some_and(|eid| pack_ids.iter().any(|p| p == &eid))
+        })
+        .cloned()
+        .collect();
+    let mut all = packed.clone();
+    for ext in &packed {
+        all.extend(collect_pack_extensions_to_uninstall(ext, installed, checked));
+    }
+    all
+}
+
+fn check_for_dependents(
+    to_uninstall: &[UninstallTask],
+    installed: &[Json],
+    root: &Json,
+) -> Result<(), IpcError> {
+    let uninstall_ids: HashSet<&str> = to_uninstall.iter().map(|t| t.id.as_str()).collect();
+    let root_id = local_id(root).unwrap_or_default();
+    let root_name = display_name_of(root);
+    for task in to_uninstall {
+        let dependents: Vec<&Json> = installed
+            .iter()
+            .filter(|ext| {
+                let Some(eid) = local_id(ext) else {
+                    return false;
+                };
+                if uninstall_ids.contains(eid.as_str()) {
+                    return false;
+                }
+                manifest_id_list(&ext["manifest"], "extensionDependencies")
+                    .iter()
+                    .any(|dep| dep == &task.id)
+            })
+            .collect();
+        if !dependents.is_empty() {
+            let dep_name = display_name_of(&task.local);
+            let other_name = display_name_of(dependents[0]);
+            let msg = if task.id == root_id {
+                format!("No se puede desinstalar '{root_name}': '{other_name}' depende de ella.")
+            } else {
+                format!(
+                    "No se puede desinstalar '{root_name}': incluye '{dep_name}' y '{other_name}' depende de ella."
+                )
+            };
+            return Err(IpcError::new("Error", msg));
+        }
+    }
+    Ok(())
 }
 
 fn atomic_install_dir(temp_dir: &Path, target_dir: &Path, user_dir: &Path) -> Result<(), IpcError> {
@@ -1416,8 +2138,15 @@ fn gallery_extension_id(gallery: &Json) -> Option<String> {
     {
         return Some(id.to_ascii_lowercase());
     }
-    let pub_s = gallery.get("publisher").and_then(Json::as_str).filter(|s| !s.is_empty())?;
-    let name_s = gallery.get("name").and_then(Json::as_str).filter(|s| !s.is_empty())?;
+    let pub_s = gallery
+        .get("publisher")
+        .and_then(|p| p.as_str().or_else(|| p.get("publisherName").and_then(Json::as_str)))
+        .filter(|s| !s.is_empty())?;
+    let name_s = gallery
+        .get("name")
+        .or_else(|| gallery.get("extensionName"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())?;
     Some(format!("{}.{}", pub_s.to_ascii_lowercase(), name_s.to_ascii_lowercase()))
 }
 
@@ -1535,6 +2264,21 @@ fn extract_download_urls(obj: &Json) -> Option<(String, Option<String>)> {
             }
         }
     }
+    if let Some(base) = obj
+        .get("fallbackAssetUri")
+        .or_else(|| obj.get("assetUri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let tp = version_target_platform(obj);
+        let q = if !tp.is_empty() && tp != "undefined" && tp != "universal" {
+            format!("?targetPlatform={tp}")
+        } else {
+            String::new()
+        };
+        let uri = format!("{base}/Microsoft.VisualStudio.Services.VSIXPackage{q}");
+        return Some((uri, None));
+    }
     None
 }
 
@@ -1568,7 +2312,443 @@ fn extract_expected_sha256(obj: &Json) -> Option<ExpectedSha256> {
             return Some(ExpectedSha256::Url(u.trim().to_owned()));
         }
     }
+    if let Some(val) = raw_version_prop(obj, "sha256") {
+        let trimmed = val.trim();
+        if is_sha256_hex(trimmed) {
+            return Some(ExpectedSha256::Hex(trimmed.to_ascii_lowercase()));
+        }
+        if trimmed.starts_with("https://") || trimmed.starts_with("HTTPS://") {
+            return Some(ExpectedSha256::Url(trimmed.to_owned()));
+        }
+    }
+    if let Some(arr) = obj.get("files").and_then(Json::as_array) {
+        for f in arr {
+            let asset_type = f.get("assetType").and_then(Json::as_str).unwrap_or("");
+            if asset_type.eq_ignore_ascii_case("sha256")
+                || asset_type.ends_with(".sha256")
+            {
+                if let Some(src) = f.get("source").and_then(Json::as_str).map(str::trim) {
+                    if src.starts_with("https://") || src.starts_with("HTTPS://") {
+                        return Some(ExpectedSha256::Url(src.to_owned()));
+                    }
+                }
+            }
+        }
+    }
     None
+}
+
+fn raw_version_prop<'a>(v: &'a Json, key: &str) -> Option<&'a str> {
+    if let Some(arr) = v.get("properties").and_then(Json::as_array) {
+        for p in arr {
+            if p.get("key").and_then(Json::as_str) == Some(key) {
+                if let Some(val) = p.get("value").and_then(Json::as_str) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn raw_version_is_pre_release(v: &Json) -> bool {
+    raw_version_prop(v, "Microsoft.VisualStudio.Code.PreRelease") == Some("true")
+        || v.get("properties")
+            .and_then(|p| p.get("isPreReleaseVersion"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+        || v.get("isPreReleaseVersion")
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+}
+
+fn is_blocked_flags_or_obj(flags: Option<&str>, blocking: Option<&Json>) -> bool {
+    if blocking.is_some_and(|b| !b.is_null()) {
+        return true;
+    }
+    flags.is_some_and(|f| {
+        f.split(',')
+            .any(|tok| tok.trim().eq_ignore_ascii_case("blocked"))
+    })
+}
+
+fn extract_manifest_url(v: &Json) -> Option<String> {
+    if let Some(uri) = v
+        .get("assets")
+        .and_then(|a| a.get("manifest"))
+        .and_then(|m| m.get("uri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(uri.to_owned());
+    }
+    if let Some(arr) = v.get("files").and_then(Json::as_array) {
+        for f in arr {
+            if f.get("assetType").and_then(Json::as_str)
+                == Some("Microsoft.VisualStudio.Code.Manifest")
+            {
+                if let Some(src) = f.get("source").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                    return Some(src.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_compatible_gallery_version(
+    raw_ext: &Json,
+    preferred_platform: &str,
+    install_pre_release: bool,
+    product_version: &str,
+    product_date: Option<&str>,
+    gallery: &dyn GalleryProvider,
+) -> Result<Json, IpcError> {
+    let ext_id = gallery_extension_id(raw_ext)
+        .ok_or_else(|| IpcError::new("Invalid", "Falta identificador en respuesta de galeria"))?;
+    if is_blocked_flags_or_obj(
+        raw_ext.get("flags").and_then(Json::as_str),
+        raw_ext.get("blocking"),
+    ) {
+        return Err(IpcError::new("NotAllowed", format!("Extension bloqueada: {ext_id}")));
+    }
+
+    let versions: Vec<&Json> = match raw_ext.get("versions").and_then(Json::as_array) {
+        Some(arr) => {
+            if arr.is_empty() {
+                return Err(IpcError::new("Incompatible", format!("Sin versiones para {ext_id}")));
+            }
+            arr.iter().collect()
+        }
+        None => vec![raw_ext],
+    };
+
+    let mut all_tps: Vec<String> = Vec::new();
+    for v in &versions {
+        let tp = version_target_platform(v);
+        let norm = if tp.is_empty() { "universal" } else { tp };
+        if !all_tps.iter().any(|p| p == norm) {
+            all_tps.push(norm.to_owned());
+        }
+    }
+
+    let mut candidates: Vec<(&Json, Json, &str, bool)> = Vec::new();
+    for v in &versions {
+        if is_blocked_flags_or_obj(v.get("flags").and_then(Json::as_str), v.get("blocking")) {
+            continue;
+        }
+        let is_pre = raw_version_is_pre_release(v);
+        if is_pre && !install_pre_release {
+            continue;
+        }
+        let tp = version_target_platform(v);
+        if !is_compatible_platform(tp, preferred_platform) {
+            continue;
+        }
+        if extract_download_urls(v).is_none() && extract_download_urls(raw_ext).is_none() {
+            continue;
+        }
+        let ver_json = v
+            .get("version")
+            .or_else(|| raw_ext.get("version"))
+            .cloned()
+            .unwrap_or_else(|| Json::String(String::new()));
+        if ver_json.as_str().unwrap_or_default().is_empty() {
+            continue;
+        }
+        candidates.push((*v, ver_json, tp, is_pre));
+    }
+
+    // Version mas nueva primero; a igualdad de version, plataforma exacta antes que universal.
+    candidates.sort_by(|a, b| {
+        compare_versions(&b.1, &a.1).then_with(|| {
+            let a_exact = a.2 == preferred_platform;
+            let b_exact = b.2 == preferred_platform;
+            b_exact.cmp(&a_exact)
+        })
+    });
+
+    for (chosen, ver_json, tp, is_pre) in candidates {
+        let mut engine = raw_version_prop(chosen, "Microsoft.VisualStudio.Code.Engine")
+            .or_else(|| {
+                chosen
+                    .get("engines")
+                    .and_then(|e| e.get("vscode"))
+                    .and_then(Json::as_str)
+            })
+            .or_else(|| {
+                chosen
+                    .get("properties")
+                    .and_then(|p| p.get("engine"))
+                    .and_then(Json::as_str)
+            })
+            .map(str::to_owned);
+        if engine.is_none() {
+            if let Some(manifest_url) = extract_manifest_url(chosen) {
+                if let Ok(Some(remote_manifest)) = gallery.fetch_manifest(&manifest_url) {
+                    engine = remote_manifest
+                        .get("engines")
+                        .and_then(|e| e.get("vscode"))
+                        .and_then(Json::as_str)
+                        .map(str::to_owned);
+                }
+            }
+        }
+        if let Some(ref eng) = engine {
+            if !is_engine_valid(eng, product_version, product_date) {
+                continue;
+            }
+        }
+
+        let (dl_uri, dl_fallback) = extract_download_urls(chosen)
+            .or_else(|| extract_download_urls(raw_ext))
+            .ok_or_else(|| IpcError::new("Download", "Falta URL de descarga en galeria"))?;
+        let mut download_obj = json!({ "uri": dl_uri });
+        if let Some(fb) = dl_fallback {
+            download_obj["fallbackUri"] = Json::String(fb);
+        }
+        match extract_expected_sha256(chosen).or_else(|| extract_expected_sha256(raw_ext)) {
+            Some(ExpectedSha256::Hex(h)) => {
+                download_obj["sha256"] = Json::String(h);
+            }
+            Some(ExpectedSha256::Url(u)) => {
+                download_obj["sha256"] = Json::String(u);
+            }
+            None => {}
+        }
+
+        let tp_norm = if tp.is_empty() { "universal" } else { tp };
+        let has_pre = versions.iter().any(|v| raw_version_is_pre_release(v))
+            || raw_ext
+                .get("hasPreReleaseVersion")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+        let is_private = raw_version_prop(chosen, "PrivateMarketplace") == Some("true")
+            || raw_ext.get("private").and_then(Json::as_bool).unwrap_or(false);
+
+        let uuid = raw_ext
+            .get("extensionId")
+            .or_else(|| raw_ext.get("identifier").and_then(|i| i.get("uuid")))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        let publisher = raw_ext
+            .get("publisher")
+            .and_then(|p| p.as_str().or_else(|| p.get("publisherName").and_then(Json::as_str)))
+            .unwrap_or("");
+        let publisher_id = raw_ext
+            .get("publisherId")
+            .or_else(|| raw_ext.get("publisher").and_then(|p| p.get("publisherId")))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        let publisher_display = raw_ext
+            .get("publisherDisplayName")
+            .or_else(|| raw_ext.get("publisher").and_then(|p| p.get("displayName")))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        let ext_name = raw_ext
+            .get("extensionName")
+            .or_else(|| raw_ext.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        let display_name = raw_ext
+            .get("displayName")
+            .and_then(Json::as_str)
+            .unwrap_or(ext_name);
+
+        let mut identifier = Map::new();
+        identifier.insert("id".into(), Json::String(ext_id));
+        if !uuid.is_empty() {
+            identifier.insert("uuid".into(), Json::String(uuid.to_owned()));
+        }
+
+        return Ok(json!({
+            "type": "gallery",
+            "identifier": Json::Object(identifier),
+            "name": ext_name,
+            "version": ver_json,
+            "displayName": display_name,
+            "publisherId": publisher_id,
+            "publisher": publisher,
+            "publisherDisplayName": publisher_display,
+            "allTargetPlatforms": all_tps,
+            "hasPreReleaseVersion": has_pre,
+            "hasReleaseVersion": true,
+            "private": is_private,
+            "assets": { "download": download_obj },
+            "properties": {
+                "targetPlatform": tp_norm,
+                "isPreReleaseVersion": is_pre,
+                "engine": engine.unwrap_or_default(),
+            }
+        }));
+    }
+
+    Err(IpcError::new(
+        "Incompatible",
+        format!("Ninguna version compatible de {ext_id} para {preferred_platform} y Code {product_version}"),
+    ))
+}
+
+#[derive(Clone, Copy)]
+struct ParsedEngineVersion {
+    has_caret: bool,
+    has_ge: bool,
+    major: u64,
+    major_eq: bool,
+    minor: u64,
+    minor_eq: bool,
+    patch: u64,
+    patch_eq: bool,
+    not_before: Option<(u32, u8, u8, u8, u8)>,
+}
+
+fn parse_engine_version(raw: &str) -> Option<ParsedEngineVersion> {
+    let s = raw.trim();
+    if s == "*" {
+        return Some(ParsedEngineVersion {
+            has_caret: false,
+            has_ge: false,
+            major: 0,
+            major_eq: false,
+            minor: 0,
+            minor_eq: false,
+            patch: 0,
+            patch_eq: false,
+            not_before: None,
+        });
+    }
+    let (has_caret, has_ge, rest) = if let Some(r) = s.strip_prefix('^') {
+        (true, false, r)
+    } else if let Some(r) = s.strip_prefix(">=") {
+        (false, true, r)
+    } else {
+        (false, false, s)
+    };
+    let (nums, pre) = rest.split_once('-').map_or((rest, None), |(a, b)| (a, Some(b)));
+    let mut parts = nums.split('.');
+    let parse_part = |p: &str| -> Option<(u64, bool)> {
+        if p == "x" {
+            Some((0, false))
+        } else if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+            p.parse::<u64>().ok().map(|n| (n, true))
+        } else {
+            None
+        }
+    };
+    let (major, major_eq) = parse_part(parts.next()?)?;
+    let (minor, minor_eq) = parse_part(parts.next()?)?;
+    let (patch, patch_eq) = parse_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let not_before = pre.and_then(parse_not_before_tag);
+    Some(ParsedEngineVersion {
+        has_caret,
+        has_ge,
+        major,
+        major_eq,
+        minor,
+        minor_eq,
+        patch,
+        patch_eq,
+        not_before,
+    })
+}
+
+fn parse_not_before_tag(pre: &str) -> Option<(u32, u8, u8, u8, u8)> {
+    if !matches!(pre.len(), 8 | 10 | 12) || !pre.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y: u32 = pre[0..4].parse().ok()?;
+    let m: u8 = pre[4..6].parse().ok()?;
+    let d: u8 = pre[6..8].parse().ok()?;
+    let hh: u8 = if pre.len() >= 10 { pre[8..10].parse().ok()? } else { 0 };
+    let mm: u8 = if pre.len() == 12 { pre[10..12].parse().ok()? } else { 0 };
+    Some((y, m, d, hh, mm))
+}
+
+fn parse_iso_date_tuple(date: &str) -> Option<(u32, u8, u8, u8, u8)> {
+    let bytes = date.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: u32 = date[0..4].parse().ok()?;
+    let m: u8 = date[5..7].parse().ok()?;
+    let d: u8 = date[8..10].parse().ok()?;
+    let (hh, mm) = if bytes.len() >= 16 && (bytes[10] == b'T' || bytes[10] == b' ') && bytes[13] == b':' {
+        (date[11..13].parse().ok()?, date[14..16].parse().ok()?)
+    } else {
+        (0, 0)
+    };
+    Some((y, m, d, hh, mm))
+}
+
+/// Comprueba compatibilidad de `engines.vscode` igual que `isEngineValid` en `extensionValidator.ts`.
+fn is_engine_valid(engine: &str, product_version: &str, product_date: Option<&str>) -> bool {
+    if engine.trim() == "*" {
+        return true;
+    }
+    let Some(current) = parse_engine_version(product_version) else {
+        return false;
+    };
+    let Some(mut desired) = parse_engine_version(engine) else {
+        return false;
+    };
+    if desired.has_caret {
+        if desired.major == 0 {
+            desired.patch_eq = false;
+        } else {
+            desired.minor_eq = false;
+            desired.patch_eq = false;
+        }
+    }
+    if desired.major == 0 {
+        if !desired.major_eq || !desired.minor_eq {
+            return false;
+        }
+    } else if !desired.major_eq {
+        return false;
+    }
+
+    let prod_ts = product_date.and_then(parse_iso_date_tuple);
+    let not_before = desired.not_before;
+    let date_ok = || match (prod_ts, not_before) {
+        (Some(p), Some(nb)) => p >= nb,
+        _ => true,
+    };
+
+    if desired.has_ge {
+        if current.major != desired.major {
+            return current.major > desired.major;
+        }
+        if current.minor != desired.minor {
+            return current.minor > desired.minor;
+        }
+        if !date_ok() {
+            return false;
+        }
+        return current.patch >= desired.patch;
+    }
+
+    if current.major == 1 && desired.major == 0 && (!desired.major_eq || !desired.minor_eq || !desired.patch_eq) {
+        desired.major = 1;
+        desired.minor = 0;
+        desired.patch = 0;
+        desired.major_eq = true;
+        desired.minor_eq = false;
+        desired.patch_eq = false;
+    }
+
+    if current.major != desired.major {
+        return current.major > desired.major && !desired.major_eq;
+    }
+    if current.minor != desired.minor {
+        return current.minor > desired.minor && !desired.minor_eq;
+    }
+    if current.patch != desired.patch {
+        return current.patch > desired.patch && !desired.patch_eq;
+    }
+    date_ok()
 }
 
 fn is_sha256_hex(s: &str) -> bool {
@@ -1634,8 +2814,9 @@ fn resolve_https_redirect(current: &str, location: &str) -> Result<String, IpcEr
     Ok(next)
 }
 
-fn open_https_stream(initial_url: &str) -> Result<ureq::Response, IpcError> {
+fn open_https_request(initial_url: &str, post_json: Option<&str>) -> Result<Option<ureq::Response>, IpcError> {
     validate_initial_gallery_url(initial_url)?;
+    let err_code = if post_json.is_some() { "Gallery" } else { "Download" };
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(30))
@@ -1643,24 +2824,78 @@ fn open_https_stream(initial_url: &str) -> Result<ureq::Response, IpcError> {
         .build();
     let mut url = initial_url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        let resp = agent
-            .get(&url)
-            .call()
-            .map_err(|e| IpcError::new("Download", format!("Error descargando {url}: {e}")))?;
+        let call = match post_json {
+            Some(body) => agent
+                .post(&url)
+                .set("Content-Type", "application/json")
+                .set("Accept", "application/json;api-version=3.0-preview.1")
+                .send_string(body),
+            None => agent.get(&url).call(),
+        };
+        let resp = match call {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(code, _)) if post_json.is_some() && (400..500).contains(&code) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(IpcError::new(err_code, format!("Error HTTP en {url}: {e}"))),
+        };
         let status = resp.status();
         if (300..400).contains(&status) {
             let loc = resp
                 .header("location")
-                .ok_or_else(|| IpcError::new("Download", "Redireccion sin cabecera Location"))?;
+                .ok_or_else(|| IpcError::new(err_code, "Redireccion sin cabecera Location"))?;
             url = resolve_https_redirect(&url, loc)?;
             continue;
         }
         if status != 200 {
-            return Err(IpcError::new("Download", format!("HTTP {status} al descargar")));
+            return Err(IpcError::new(err_code, format!("HTTP {status}")));
         }
-        return Ok(resp);
+        return Ok(Some(resp));
     }
-    Err(IpcError::new("Download", "Demasiadas redirecciones al descargar"))
+    Err(IpcError::new(err_code, "Demasiadas redirecciones"))
+}
+
+fn open_https_stream(initial_url: &str) -> Result<ureq::Response, IpcError> {
+    open_https_request(initial_url, None)?
+        .ok_or_else(|| IpcError::new("Download", "Respuesta vacia al descargar"))
+}
+
+fn open_https_post_json(initial_url: &str, body: &str) -> Result<Option<ureq::Response>, IpcError> {
+    open_https_request(initial_url, Some(body))
+}
+
+fn download_verified_vsix_to_dir(
+    dl: &GalleryDownload,
+    downloads_dir: &Path,
+) -> Result<(PathBuf, TempFileGuard), IpcError> {
+    fs::create_dir_all(downloads_dir)
+        .map_err(|e| IpcError::new("DownloadFailedWriting", e.to_string()))?;
+    let dest = downloads_dir.join(format!("{}.vsix", random_hex(12)?));
+    let guard = TempFileGuard(Some(dest.clone()));
+
+    let expected_hex = match &dl.expected_sha256 {
+        Some(ExpectedSha256::Hex(h)) => Some(h.clone()),
+        Some(ExpectedSha256::Url(u)) => Some(fetch_sha256_text(u)?),
+        None => None,
+    };
+
+    let header_hash = match download_https_to_file(&dl.uri, &dest) {
+        Ok(h) => h,
+        Err(first_err) => {
+            let _ = fs::remove_file(&dest);
+            match dl.fallback_uri.as_deref().filter(|f| *f != dl.uri) {
+                Some(fallback) => download_https_to_file(fallback, &dest).map_err(|_| first_err)?,
+                None => return Err(first_err),
+            }
+        }
+    };
+
+    let expected = expected_hex.or(header_hash);
+    if let Some(expected) = expected {
+        verify_file_sha256(&dest, &expected)?;
+    }
+
+    Ok((dest, guard))
 }
 
 fn download_https_to_file(initial_url: &str, dest: &Path) -> Result<Option<String>, IpcError> {
@@ -2230,5 +3465,518 @@ mod tests {
         assert!(ctrl["malicious"].as_array().unwrap().is_empty());
         assert!(ctrl["deprecated"].as_object().unwrap().is_empty());
         assert!(ctrl["search"].as_array().unwrap().is_empty());
+    }
+
+    #[derive(Default)]
+    struct MockGallery {
+        entries: HashMap<String, Json>,
+        vsix_files: HashMap<String, PathBuf>,
+        manifests: HashMap<String, Json>,
+        queried_batches: StdMutex<Vec<Vec<String>>>,
+        downloaded_uris: StdMutex<Vec<String>>,
+    }
+
+    impl MockGallery {
+        fn add_raw_extension(&mut self, publisher: &str, name: &str, versions: Vec<Json>) {
+            let id = format!("{}.{}", publisher.to_ascii_lowercase(), name.to_ascii_lowercase());
+            self.entries.insert(
+                id.clone(),
+                json!({
+                    "extensionId": format!("uuid-{id}"),
+                    "extensionName": name,
+                    "displayName": format!("{publisher}.{name}"),
+                    "publisher": {
+                        "publisherId": format!("pid-{publisher}"),
+                        "publisherName": publisher,
+                        "displayName": publisher,
+                    },
+                    "flags": "validated",
+                    "versions": versions,
+                }),
+            );
+        }
+
+        fn add_vsix_version(
+            &mut self,
+            root: &Path,
+            publisher: &str,
+            name: &str,
+            version: &str,
+            tp: &str,
+            is_pre: bool,
+            engine: &str,
+            deps: &[&str],
+            pack: &[&str],
+        ) -> String {
+            let uri = format!("https://open-vsx.org/mock/{publisher}.{name}-{version}-{tp}.vsix");
+            let file_path = root.join(format!("mock-{publisher}.{name}-{version}-{tp}.vsix"));
+            let mut pkg = json!({
+                "publisher": publisher,
+                "name": name,
+                "version": version,
+                "engines": { "vscode": engine },
+            });
+            if !deps.is_empty() {
+                pkg["extensionDependencies"] = json!(deps);
+            }
+            if !pack.is_empty() {
+                pkg["extensionPack"] = json!(pack);
+            }
+            build_vsix(&file_path, &[("extension/package.json", pkg.to_string().as_bytes(), None)]);
+            self.vsix_files.insert(uri.clone(), file_path);
+
+            let mut props = vec![json!({ "key": "Microsoft.VisualStudio.Code.Engine", "value": engine })];
+            if is_pre {
+                props.push(json!({ "key": "Microsoft.VisualStudio.Code.PreRelease", "value": "true" }));
+            }
+            let ver_json = json!({
+                "version": version,
+                "targetPlatform": tp,
+                "files": [{ "assetType": "Microsoft.VisualStudio.Services.VSIXPackage", "source": uri }],
+                "properties": props,
+            });
+            let id = format!("{}.{}", publisher.to_ascii_lowercase(), name.to_ascii_lowercase());
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry["versions"].as_array_mut().unwrap().push(ver_json);
+            } else {
+                self.add_raw_extension(publisher, name, vec![ver_json]);
+            }
+            uri
+        }
+    }
+
+    impl GalleryProvider for MockGallery {
+        fn query_extensions(&self, ids: &[String]) -> Result<Vec<Json>, IpcError> {
+            self.queried_batches.lock().unwrap().push(ids.to_vec());
+            Ok(ids
+                .iter()
+                .filter_map(|id| self.entries.get(&id.to_ascii_lowercase()).cloned())
+                .collect())
+        }
+
+        fn fetch_manifest(&self, url: &str) -> Result<Option<Json>, IpcError> {
+            Ok(self.manifests.get(url).cloned())
+        }
+
+        fn download_vsix(&self, dl: &GalleryDownload, downloads_dir: &Path) -> Result<(PathBuf, TempFileGuard), IpcError> {
+            self.downloaded_uris.lock().unwrap().push(dl.uri.clone());
+            let src = self
+                .vsix_files
+                .get(&dl.uri)
+                .ok_or_else(|| IpcError::new("Download", format!("Mock VSIX no encontrado: {}", dl.uri)))?;
+            fs::create_dir_all(downloads_dir).unwrap();
+            let dest = downloads_dir.join(format!("{}.vsix", random_hex(8)?));
+            fs::copy(src, &dest).map_err(|e| IpcError::new("DownloadFailedWriting", e.to_string()))?;
+            if let Some(ExpectedSha256::Hex(h)) = &dl.expected_sha256 {
+                verify_file_sha256(&dest, h)?;
+            }
+            Ok((dest.clone(), TempFileGuard(Some(dest))))
+        }
+    }
+
+    fn gallery_arg(publisher: &str, name: &str, version: &str, uri: &str) -> Json {
+        let id = format!("{}.{}", publisher.to_ascii_lowercase(), name.to_ascii_lowercase());
+        json!({
+            "type": "gallery",
+            "identifier": { "id": id, "uuid": format!("uuid-{id}") },
+            "publisher": publisher,
+            "name": name,
+            "version": version,
+            "publisherId": format!("pid-{publisher}"),
+            "publisherDisplayName": publisher,
+            "properties": { "targetPlatform": "universal", "isPreReleaseVersion": false },
+            "allTargetPlatforms": ["universal"],
+            "assets": { "download": { "uri": uri } },
+        })
+    }
+
+    fn mock_manager(root: &Path, gallery: Arc<MockGallery>) -> ExtensionManagement {
+        ExtensionManagement::with_dependencies(
+            &root.join("user"),
+            &root.join("builtin"),
+            "127.0.0.1:4242",
+            gallery,
+            ProductVersion { version: "1.151.0".into(), date: None },
+        )
+    }
+
+    #[test]
+    fn instala_paquete_y_dependencias_recursivas_en_galeria_y_vsix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let root_uri = g.add_vsix_version(root.path(), "ms-python", "python", "2025.0.0", "universal", false, "^1.80.0", &["ms-python.vscode-python-envs"], &["ms-python.debugpy"]);
+        g.add_vsix_version(root.path(), "ms-python", "debugpy", "2025.1.0", "universal", false, "^1.80.0", &["pub.shared"], &[]);
+        g.add_vsix_version(root.path(), "ms-python", "vscode-python-envs", "1.0.0", "universal", false, "^1.80.0", &["pub.shared"], &[]);
+        g.add_vsix_version(root.path(), "pub", "shared", "0.9.0", "universal", false, "^1.80.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "shared", "1.0.0-pre", "universal", true, "^1.80.0", &[], &[]);
+
+        let gallery = Arc::new(g);
+        let mgr = mock_manager(root.path(), gallery.clone());
+        let (on_install, _s1) = capture_events(&mgr, "onInstallExtension");
+        let (on_did_install, _s2) = capture_events(&mgr, "onDidInstallExtensions");
+
+        let opts = json!({
+            "pinned": true,
+            "installGivenVersion": true,
+            "isApplicationScoped": true,
+            "installPreReleaseVersion": true,
+            "context": { "origen": "test" }
+        });
+        let main = mgr
+            .call(
+                "installFromGallery",
+                Value::Array(vec![Value::Json(gallery_arg("ms-python", "python", "2025.0.0", &root_uri)), Value::Json(opts)]),
+            )
+            .unwrap()
+            .into_json();
+        assert_eq!(main["identifier"]["id"], "ms-python.python");
+
+        let installed = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        let arr = installed.as_array().unwrap();
+        assert_eq!(arr.len(), 4);
+        let by_id: HashMap<&str, &Json> = arr
+            .iter()
+            .map(|e| (e["identifier"]["id"].as_str().unwrap(), e))
+            .collect();
+        assert_eq!(by_id["ms-python.python"]["pinned"], true);
+        assert_eq!(by_id["ms-python.debugpy"]["pinned"], false);
+        assert_eq!(by_id["ms-python.debugpy"]["isApplicationScoped"], true);
+        assert_eq!(by_id["ms-python.debugpy"]["preRelease"], true);
+        assert_eq!(by_id["pub.shared"]["manifest"]["version"], "1.0.0-pre");
+        assert_eq!(by_id["pub.shared"]["isPreReleaseVersion"], true);
+        assert_eq!(by_id["pub.shared"]["pinned"], false);
+
+        // Eventos: un onInstallExtension por cada una (principal primero) y un unico onDidInstallExtensions.
+        let installs = on_install.lock().unwrap();
+        assert_eq!(installs.len(), 4);
+        assert_eq!(installs[0]["identifier"]["id"], "ms-python.python");
+        let did_batches = on_did_install.lock().unwrap();
+        assert_eq!(did_batches.len(), 1);
+        let did_list = did_batches[0].as_array().unwrap();
+        assert_eq!(did_list.len(), 4);
+        assert_eq!(did_list[0]["identifier"]["id"], "ms-python.python");
+        assert!(did_list[1..].iter().all(|r| r["context"][DEP_PACK_CONTEXT_KEY] == true && r["context"]["origen"] == "test"));
+
+        // Tambien funciona en install (VSIX) e installGalleryExtensions.
+        let root2 = tempfile::tempdir().unwrap();
+        let mgr2 = mock_manager(root2.path(), gallery.clone());
+        let vsix_path = root2.path().join("local-pack.vsix");
+        let pkg = json!({
+            "publisher": "acme",
+            "name": "pack",
+            "version": "1.0.0",
+            "engines": { "vscode": "^1.80.0" },
+            "extensionPack": ["ms-python.debugpy"],
+        });
+        build_vsix(&vsix_path, &[("extension/package.json", pkg.to_string().as_bytes(), None)]);
+        let local_main = mgr2
+            .call("install", Value::Array(vec![Value::Json(file_uri(&vsix_path))]))
+            .unwrap()
+            .into_json();
+        assert_eq!(local_main["identifier"]["id"], "acme.pack");
+        let installed2 = mgr2.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(installed2.as_array().unwrap().len(), 3);
+
+        let root3 = tempfile::tempdir().unwrap();
+        let mgr3 = mock_manager(root3.path(), gallery);
+        let batch_res = mgr3
+            .call(
+                "installGalleryExtensions",
+                Value::Array(vec![Value::Array(vec![Value::Json(json!({
+                    "extension": gallery_arg("ms-python", "python", "2025.0.0", &root_uri),
+                    "options": {}
+                }))])]),
+            )
+            .unwrap()
+            .into_json();
+        assert_eq!(batch_res.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn paquete_con_miembro_y_dependencia_ausentes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let root_uri = g.add_vsix_version(
+            root.path(),
+            "ms-python",
+            "python",
+            "2025.0.0",
+            "universal",
+            false,
+            "^1.80.0",
+            &["missing.dep"],
+            &["ms-python.debugpy", "ms-python.vscode-pylance"],
+        );
+        g.add_vsix_version(root.path(), "ms-python", "debugpy", "2025.1.0", "universal", false, "^1.80.0", &[], &[]);
+        // Miembro de paquete incompatible se omite sin hacer fallar el paquete.
+        g.add_vsix_version(root.path(), "pub", "badpack", "1.0.0", "universal", false, "^99.0.0", &[], &[]);
+        let pack_uri = g.add_vsix_version(
+            root.path(),
+            "pub",
+            "withbadpack",
+            "1.0.0",
+            "universal",
+            false,
+            "^1.80.0",
+            &[],
+            &["pub.badpack", "ms-python.debugpy"],
+        );
+        // Dependencia incompatible en galeria si hace fallar y revierte la principal.
+        let bad_dep_parent = g.add_vsix_version(
+            root.path(),
+            "pub",
+            "needsbad",
+            "1.0.0",
+            "universal",
+            false,
+            "^1.80.0",
+            &["pub.badpack"],
+            &[],
+        );
+
+        let mgr = mock_manager(root.path(), Arc::new(g));
+        let main = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("ms-python", "python", "2025.0.0", &root_uri))]))
+            .unwrap()
+            .into_json();
+        assert_eq!(main["identifier"]["id"], "ms-python.python");
+        let installed = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(installed.as_array().unwrap().len(), 2);
+
+        let ok_pack = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "withbadpack", "1.0.0", &pack_uri))]))
+            .unwrap()
+            .into_json();
+        assert_eq!(ok_pack["identifier"]["id"], "pub.withbadpack");
+
+        assert!(mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "needsbad", "1.0.0", &bad_dep_parent))]))
+            .is_err());
+        let after_fail = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert!(!after_fail.as_array().unwrap().iter().any(|e| e["identifier"]["id"] == "pub.needsbad"));
+    }
+
+    #[test]
+    fn ciclo_entre_dependencias_y_paquetes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let uri_a = g.add_vsix_version(root.path(), "Pub", "A", "1.0.0", "universal", false, "^1.80.0", &["Pub.B"], &[]);
+        g.add_vsix_version(root.path(), "Pub", "B", "1.0.0", "universal", false, "^1.80.0", &[], &["pub.a"]);
+
+        let gallery = Arc::new(g);
+        let mgr = mock_manager(root.path(), gallery.clone());
+        mgr.call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("Pub", "A", "1.0.0", &uri_a))]))
+            .unwrap();
+
+        let installed = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(installed.as_array().unwrap().len(), 2);
+        // Solo consulto `pub.b` una vez; nunca reconsulto `pub.a`.
+        let queries = gallery.queried_batches.lock().unwrap();
+        assert_eq!(queries.as_slice(), &[vec!["pub.b".to_owned()]]);
+    }
+
+    #[test]
+    fn no_reinstala_hija_ya_instalada_ni_integrada() {
+        let root = tempfile::tempdir().unwrap();
+        let builtin_dir = root.path().join("builtin");
+        fs::create_dir_all(builtin_dir.join("vscode.base")).unwrap();
+        fs::write(
+            builtin_dir.join("vscode.base/package.json"),
+            json!({ "publisher": "vscode", "name": "base", "version": "1.0.0", "engines": { "vscode": "*" } }).to_string(),
+        )
+        .unwrap();
+
+        let mut g = MockGallery::default();
+        g.add_vsix_version(root.path(), "vscode", "base", "2.0.0", "universal", false, "^1.80.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "already", "2.0.0", "universal", false, "^1.80.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "fresh", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        let parent_uri = g.add_vsix_version(
+            root.path(),
+            "pub",
+            "parent",
+            "1.0.0",
+            "universal",
+            false,
+            "^1.80.0",
+            &["vscode.base", "PUB.ALREADY"],
+            &["pub.fresh"],
+        );
+
+        let gallery = Arc::new(g);
+        let mgr = mock_manager(root.path(), gallery.clone());
+        // Preinstala `pub.already` v1.0.0 por VSIX.
+        let pre_vsix = root.path().join("already-1.0.0.vsix");
+        standard_vsix(&pre_vsix, "pub", "already", "1.0.0");
+        mgr.call("install", Value::Array(vec![Value::Json(file_uri(&pre_vsix))])).unwrap();
+
+        mgr.call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "parent", "1.0.0", &parent_uri))]))
+            .unwrap();
+
+        let user_exts = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        let versions: HashMap<&str, &str> = user_exts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["identifier"]["id"].as_str().unwrap(), e["manifest"]["version"].as_str().unwrap()))
+            .collect();
+        assert_eq!(versions.get("pub.already"), Some(&"1.0.0"));
+        assert_eq!(versions.get("pub.fresh"), Some(&"1.0.0"));
+        assert!(!versions.contains_key("vscode.base"));
+
+        let queries = gallery.queried_batches.lock().unwrap();
+        assert_eq!(queries.as_slice(), &[vec!["pub.fresh".to_owned()]]);
+        let downloads = gallery.downloaded_uris.lock().unwrap();
+        assert!(!downloads.iter().any(|u| u.contains("already") || u.contains("base")));
+    }
+
+    #[test]
+    fn respeta_donot_include_pack_and_dependencies() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let uri = g.add_vsix_version(root.path(), "pub", "pack", "1.0.0", "universal", false, "^1.80.0", &["pub.dep"], &["pub.mem"]);
+        g.add_vsix_version(root.path(), "pub", "dep", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "mem", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+
+        let gallery = Arc::new(g);
+        let mgr = mock_manager(root.path(), gallery.clone());
+        let opts = json!({ "donotIncludePackAndDependencies": true });
+        mgr.call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "pack", "1.0.0", &uri)), Value::Json(opts.clone())]))
+            .unwrap();
+
+        let installed = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(installed.as_array().unwrap().len(), 1);
+        assert!(gallery.queried_batches.lock().unwrap().is_empty());
+
+        // Tambien en install (VSIX).
+        let vsix = root.path().join("pack-vsix.vsix");
+        let pkg = json!({ "publisher": "pub", "name": "vsixpack", "version": "1.0.0", "engines": { "vscode": "^1.80.0" }, "extensionDependencies": ["pub.dep"] });
+        build_vsix(&vsix, &[("extension/package.json", pkg.to_string().as_bytes(), None)]);
+        mgr.call("install", Value::Array(vec![Value::Json(file_uri(&vsix)), Value::Json(opts)])).unwrap();
+        let installed_after = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(installed_after.as_array().unwrap().len(), 2);
+        assert!(gallery.queried_batches.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn seleccion_de_version_por_plataforma_engines_prerelease_y_config() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let tp = current_target_platform();
+        g.add_vsix_version(root.path(), "pub", "ext", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        let u_exact = g.add_vsix_version(root.path(), "pub", "ext", "1.2.0", tp, false, "^1.90.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "ext", "1.2.0", "universal", false, "^1.90.0", &[], &[]);
+        let u_pre = g.add_vsix_version(root.path(), "pub", "ext", "1.3.0-pre", tp, true, "^1.90.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "ext", "2.0.0", tp, false, "^1.200.0", &[], &[]);
+
+        let raw = g.entries.get("pub.ext").unwrap();
+        let release = resolve_compatible_gallery_version(raw, tp, false, "1.151.0", None, &g).unwrap();
+        assert_eq!(release["version"], "1.2.0");
+        assert_eq!(release["properties"]["targetPlatform"], tp);
+        assert_eq!(release["assets"]["download"]["uri"], u_exact);
+
+        let pre = resolve_compatible_gallery_version(raw, tp, true, "1.151.0", None, &g).unwrap();
+        assert_eq!(pre["version"], "1.3.0-pre");
+        assert_eq!(pre["properties"]["isPreReleaseVersion"], true);
+        assert_eq!(pre["assets"]["download"]["uri"], u_pre);
+
+        // Reglas de engines.vscode.
+        assert!(is_engine_valid("*", "1.151.0", None));
+        assert!(is_engine_valid("^1.80.0", "1.151.0", None));
+        assert!(is_engine_valid(">=1.151.0", "1.151.0", None));
+        assert!(is_engine_valid("1.151.x", "1.151.4", None));
+        assert!(!is_engine_valid("^1.152.0", "1.151.0", None));
+        assert!(!is_engine_valid("^2.0.0", "1.151.0", None));
+        assert!(!is_engine_valid("1.150.x", "1.151.0", None));
+
+        // Configuracion desde product.json junto a builtin_dir y respaldo port/product.json.
+        let wb_dir = root.path().join("wb");
+        let builtin_dir = wb_dir.join("extensions");
+        fs::create_dir_all(&builtin_dir).unwrap();
+        let (port_url, _) = load_product_config(&builtin_dir);
+        assert_eq!(port_url, "https://open-vsx.org/vscode/gallery");
+
+        fs::write(
+            wb_dir.join("product.json"),
+            json!({
+                "version": "1.160.0",
+                "extensionsGallery": { "serviceUrl": "https://sub.open-vsx.org/vscode/gallery/" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (cfg_url, cfg_pv) = load_product_config(&builtin_dir);
+        assert_eq!(cfg_url, "https://sub.open-vsx.org/vscode/gallery");
+        assert_eq!(cfg_pv.version, "1.160.0");
+    }
+
+    #[test]
+    fn desinstalar_paquete_conserva_hija_con_dependiente() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        let pack_uri = g.add_vsix_version(root.path(), "pub", "pack", "1.0.0", "universal", false, "^1.80.0", &[], &["pub.c1", "pub.c2"]);
+        g.add_vsix_version(root.path(), "pub", "c1", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        g.add_vsix_version(root.path(), "pub", "c2", "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        let other_uri = g.add_vsix_version(root.path(), "pub", "other", "1.0.0", "universal", false, "^1.80.0", &["pub.c1"], &[]);
+
+        let mgr = mock_manager(root.path(), Arc::new(g));
+        let pack_local = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "pack", "1.0.0", &pack_uri))]))
+            .unwrap()
+            .into_json();
+        let other_local = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "other", "1.0.0", &other_uri))]))
+            .unwrap()
+            .into_json();
+
+        // Como `pub.other` depende de `pub.c1`, desinstalar `pub.pack` falla y conserva la hija.
+        assert!(mgr.call("uninstall", Value::Array(vec![Value::Json(pack_local.clone())])).is_err());
+        let after_blocked = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(after_blocked.as_array().unwrap().len(), 4);
+
+        // Con `donotIncludePack: true` desinstala solo el paquete y deja las hijas intactas.
+        mgr.call(
+            "uninstall",
+            Value::Array(vec![Value::Json(pack_local.clone()), Value::Json(json!({ "donotIncludePack": true }))]),
+        )
+        .unwrap();
+        let after_no_pack = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        let ids_no_pack: HashSet<&str> = after_no_pack
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["identifier"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids_no_pack, HashSet::from(["pub.c1", "pub.c2", "pub.other"]));
+
+        // Reinstala el paquete y desinstala junto al dependiente en `uninstallExtensions`: quita todo el paquete y `other`.
+        let pack_local2 = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "pack", "1.0.0", &pack_uri))]))
+            .unwrap()
+            .into_json();
+        mgr.call(
+            "uninstallExtensions",
+            Value::Array(vec![Value::Array(vec![
+                Value::Json(json!({ "extension": pack_local2 })),
+                Value::Json(json!({ "extension": other_local })),
+            ])]),
+        )
+        .unwrap();
+        let after_all = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert!(after_all.as_array().unwrap().is_empty());
+
+        // Con `donotCheckDependents: true` permite desinstalar aunque exista dependiente.
+        let pack_local3 = mgr
+            .call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "pack", "1.0.0", &pack_uri))]))
+            .unwrap()
+            .into_json();
+        mgr.call("installFromGallery", Value::Array(vec![Value::Json(gallery_arg("pub", "other", "1.0.0", &other_uri))])).unwrap();
+        mgr.call(
+            "uninstall",
+            Value::Array(vec![Value::Json(pack_local3), Value::Json(json!({ "donotCheckDependents": true }))]),
+        )
+        .unwrap();
+        let after_force = mgr.call("getInstalled", Value::Array(vec![Value::Int(1)])).unwrap().into_json();
+        assert_eq!(after_force.as_array().unwrap().len(), 1);
+        assert_eq!(after_force[0]["identifier"]["id"], "pub.other");
     }
 }
