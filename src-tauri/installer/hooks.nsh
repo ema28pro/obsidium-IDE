@@ -40,8 +40,8 @@ Var CtlMermaid
   LangString OBS_MOTOR_LABEL ${LANG_ENGLISH} "Extension runtime:"
   LangString OBS_MOTOR_BUN ${LANG_SPANISH} "Bun, incluido y recomendado"
   LangString OBS_MOTOR_BUN ${LANG_ENGLISH} "Bun, included and recommended"
-  LangString OBS_MOTOR_NODE ${LANG_SPANISH} "Node.js, se descarga al instalar"
-  LangString OBS_MOTOR_NODE ${LANG_ENGLISH} "Node.js, downloaded during install"
+  LangString OBS_MOTOR_NODE ${LANG_SPANISH} "Node.js, se descarga al instalar (90 MB)"
+  LangString OBS_MOTOR_NODE ${LANG_ENGLISH} "Node.js, downloaded during install (90 MB)"
   LangString OBS_EXTRA_LABEL ${LANG_SPANISH} "Componentes opcionales:"
   LangString OBS_EXTRA_LABEL ${LANG_ENGLISH} "Optional components:"
   LangString OBS_COPILOT ${LANG_SPANISH} "Chat de Copilot (40 MB)"
@@ -197,8 +197,14 @@ Var CtlMermaid
       FileWrite $2 'param([string]$$dst)$\r$\n'
       FileWrite $2 '$$ErrorActionPreference = "Stop"$\r$\n'
       FileWrite $2 '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12$\r$\n'
+      FileWrite $2 'try {$\r$\n'
       FileWrite $2 '(New-Object Net.WebClient).DownloadFile("${NODE_URL}", $$dst)$\r$\n'
-      FileWrite $2 'if ((Get-FileHash -LiteralPath $$dst -Algorithm SHA256).Hash -ne "${NODE_SHA256}") { exit 2 }$\r$\n'
+      ; Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
+      FileWrite $2 '$$file = [IO.File]::OpenRead($$dst)$\r$\n'
+      FileWrite $2 '$$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($$file)) -replace "-"$\r$\n'
+      FileWrite $2 '$$file.Close()$\r$\n'
+      FileWrite $2 'if ($$hash -ne "${NODE_SHA256}") { throw "SHA-256 $$hash" }$\r$\n'
+      FileWrite $2 '} catch { [IO.File]::WriteAllText("$$env:TEMP\obsidium-node.log", "$$_"); exit 2 }$\r$\n'
       FileClose $2
       nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\get-node.ps1" "$PLUGINSDIR\node.exe"'
       Pop $0

@@ -22,7 +22,11 @@ function Test-Instalacion {
     if ($run.ExitCode) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $($run.ExitCode)" }
 
     foreach ($file in $Presentes) {
-        if (-not (Test-Path "$dir\$file")) { throw "Falta $file en $dir" }
+        if (-not (Test-Path "$dir\$file")) {
+            $motivo = Get-Content "$env:TEMP\obsidium-node.log" -Raw -ErrorAction SilentlyContinue
+            $opciones = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue | Select-Object Motor, Copilot, Mermaid
+            throw "Falta $file en $dir. Opciones: $opciones. Descarga de Node: $motivo"
+        }
     }
     foreach ($file in $Ausentes) {
         if (Test-Path "$dir\$file") { throw "No deberia estar $file en $dir" }
