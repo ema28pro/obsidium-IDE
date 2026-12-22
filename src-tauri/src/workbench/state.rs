@@ -152,6 +152,12 @@ pub struct StateFile {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_theme_bg: Option<String>,
+    /// Claves de lo que estaba abierto (`folder_key_from_url`), para volver a abrirlo.
+    #[serde(default)]
+    pub open: Vec<String>,
+    /// Donde estaba el selector al abrir la ultima carpeta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dir: Option<String>,
     #[serde(default)]
     pub windows: BTreeMap<String, WindowEntry>,
 }
@@ -203,6 +209,28 @@ pub fn folder_key_from_url(url: &tauri::Url) -> String {
         }
     }
     String::new()
+}
+
+/// Que abrir al arrancar: lo de la ultima vez que siga existiendo, sin repetir. Vacio: una ventana sin carpeta.
+pub fn restorable(open: &[String], exists: impl Fn(&str, bool) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in open {
+        let (path, is_workspace) = key.strip_prefix("ws:").map_or((key.as_str(), false), |path| (path, true));
+        if !path.is_empty() && !out.contains(key) && exists(path, is_workspace) {
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
+/// Anade a la URL base la carpeta o el area de trabajo de `key`.
+pub fn url_for_key(base: &tauri::Url, key: &str) -> tauri::Url {
+    let mut url = base.clone();
+    let (name, path) = key.strip_prefix("ws:").map_or(("folder", key), |path| ("workspace", path));
+    if !path.is_empty() {
+        url.query_pairs_mut().append_pair(name, path);
+    }
+    url
 }
 
 pub struct StateStore {
@@ -257,6 +285,37 @@ impl StateStore {
             }
             entry.theme_bg = Some(normalized.clone());
             guard.last_theme_bg = Some(normalized);
+            guard.clone()
+        };
+        if let Err(error) = write_atomic(&self.path, &snapshot) {
+            eprintln!("[workbench] no se pudo guardar window-state.json: {error}");
+        }
+    }
+
+    pub fn open(&self) -> Vec<String> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).open.clone()
+    }
+
+    pub fn set_open(&self, open: Vec<String>) {
+        self.update(|data| data.open = open);
+    }
+
+    pub fn last_dir(&self) -> Option<String> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).last_dir.clone()
+    }
+
+    pub fn set_last_dir(&self, dir: String) {
+        self.update(|data| data.last_dir = Some(dir));
+    }
+
+    fn update(&self, f: impl FnOnce(&mut StateFile)) {
+        let snapshot = {
+            let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let before = guard.clone();
+            f(&mut guard);
+            if *guard == before {
+                return;
+            }
             guard.clone()
         };
         if let Err(error) = write_atomic(&self.path, &snapshot) {
@@ -355,6 +414,27 @@ mod tests {
         fs::write(&path, "{invalido").unwrap();
         let fallback = StateStore::load(path);
         assert_eq!(fallback.get("/c:/uno").zoom, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recuerda_lo_abierto_y_descarta_lo_borrado() {
+        let dir = std::env::temp_dir().join(format!("obsidium-open-test-{}", std::process::id()));
+        let path = dir.join("window-state.json");
+        let store = StateStore::load(path.clone());
+        assert!(store.open().is_empty() && store.last_dir().is_none());
+        let keys: Vec<String> = ["/c:/a b/ñ", "", "/c:/borrada", "ws:/c:/x.code-workspace", "/c:/a b/ñ"].map(String::from).into();
+        store.set_open(keys);
+        store.set_last_dir("/c:/a b".into());
+        let store = StateStore::load(path);
+        assert_eq!(store.last_dir().as_deref(), Some("/c:/a b"));
+        let kept = restorable(&store.open(), |path, is_workspace| path != "/c:/borrada" && is_workspace == path.ends_with("workspace"));
+        assert_eq!(kept, ["/c:/a b/ñ", "ws:/c:/x.code-workspace"]);
+        let base: tauri::Url = "http://127.0.0.1:28549/?tkn=abc".parse().unwrap();
+        for key in kept {
+            assert_eq!(folder_key_from_url(&url_for_key(&base, &key)), key);
+        }
+        assert_eq!(url_for_key(&base, ""), base);
         let _ = fs::remove_dir_all(&dir);
     }
 

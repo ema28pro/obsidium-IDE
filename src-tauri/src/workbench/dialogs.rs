@@ -1,7 +1,7 @@
 //! Dialogos nativos de Windows para Abrir Carpeta, Abrir Archivo y Guardar Como.
 //! Reutiliza `rfd` (ya usado en `commands.rs`) con el patron de SideX/Veyra Studio.
 
-use crate::workbench::ensure_workbench_window;
+use crate::workbench::{WorkbenchRuntime, ensure_workbench_window};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
@@ -30,6 +30,9 @@ pub struct OpenDialogArgs {
     pub multiple: bool,
     #[serde(default)]
     pub default_dir: Option<String>,
+    /// Abrir donde se eligio la ultima vez, tambien tras cerrar el programa.
+    #[serde(default)]
+    pub remember: bool,
     #[serde(default)]
     pub filters: Vec<DialogFilter>,
 }
@@ -140,6 +143,7 @@ pub fn sanitize_filters(filters: &[DialogFilter]) -> Vec<(String, Vec<String>)> 
 #[tauri::command]
 pub async fn pick_open(
     window: WebviewWindow,
+    runtime: tauri::State<'_, WorkbenchRuntime>,
     args: OpenDialogArgs,
 ) -> Result<Option<Vec<String>>, String> {
     ensure_workbench_window(&window)?;
@@ -147,7 +151,8 @@ pub async fn pick_open(
     if let Some(title) = sanitize_title(args.title.as_deref()) {
         dialog = dialog.set_title(title);
     }
-    if let Some(dir) = existing_directory(args.default_dir.as_deref()) {
+    let last = args.remember.then(|| runtime.state.last_dir()).flatten();
+    if let Some(dir) = existing_directory(last.as_deref()).or_else(|| existing_directory(args.default_dir.as_deref())) {
         dialog = dialog.set_directory(dir);
     }
     if !args.directory {
@@ -162,6 +167,11 @@ pub async fn pick_open(
         (false, true) => dialog.pick_files().await,
         (false, false) => dialog.pick_file().await.map(|h| vec![h]),
     };
+    if args.remember {
+        if let Some(parent) = picked.iter().flatten().next().and_then(|h| h.path().parent()) {
+            runtime.state.set_last_dir(native_path_to_uri_path(parent));
+        }
+    }
     Ok(picked.map(|handles| {
         handles
             .into_iter()

@@ -56,6 +56,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		title?: string;
 		directory: boolean;
 		multiple: boolean;
+		remember?: boolean;
 		defaultUri?: URI;
 		filters?: FileFilter[];
 	}): Promise<URI[] | undefined> {
@@ -68,6 +69,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 				title: args.title,
 				directory: args.directory,
 				multiple: args.multiple,
+				remember: args.remember ?? false,
 				defaultDir: args.defaultUri?.path,
 				filters: serializeFilters(args.filters),
 			},
@@ -159,6 +161,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 
 	async pickFolderAndOpen(options: IPickAndOpenOptions): Promise<void> {
 		const schema = this.getFileSystemSchema(options);
+		const remember = !options.defaultUri;
 		if (!options.defaultUri) {
 			options.defaultUri = await this.defaultFolderPath(schema);
 		}
@@ -169,6 +172,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 			title: localize('openFolder.title', 'Open Folder'),
 			directory: true,
 			multiple: false,
+			remember,
 			defaultUri: options.defaultUri,
 		});
 		const uri = uris?.[0];

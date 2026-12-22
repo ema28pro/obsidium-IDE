@@ -9,13 +9,13 @@ pub(crate) mod state;
 
 use state::{
     MIN_HEIGHT, MIN_WIDTH, MonitorRect, StateStore, WindowBounds, clamp_bounds_to_monitors,
-    clamp_zoom, encode_base64, folder_key_from_url, parse_hex_color, zoom_factor,
+    clamp_zoom, encode_base64, folder_key_from_url, parse_hex_color, restorable, url_for_key, zoom_factor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// Fijo porque los ajustes y la confianza se guardan por origen, y el puerto forma parte de el.
@@ -34,11 +34,13 @@ fn icon_data_url() -> &'static str {
     })
 }
 
-struct WorkbenchRuntime {
+pub(crate) struct WorkbenchRuntime {
     state: Arc<StateStore>,
     origin: String,
     token: String,
     next_window: AtomicUsize,
+    /// Solo la primera instancia recuerda lo abierto: las dos escribirian el mismo archivo.
+    remembers: bool,
     /// Carpeta abierta actualmente en cada etiqueta de ventana.
     folders: Mutex<HashMap<String, String>>,
     /// Ultima geometria normal (no maximizada ni minimizada) de cada ventana, sin escribir en disco al redimensionar.
@@ -61,6 +63,17 @@ impl WorkbenchRuntime {
             .get(window.label())
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Guarda lo abierto ahora. Al cerrar la ultima ventana se guarda antes de quitarla.
+    fn save_open(&self) {
+        if !self.remembers {
+            return;
+        }
+        let folders = self.folders.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut open: Vec<_> = folders.into_iter().collect();
+        open.sort();
+        self.state.set_open(open.into_iter().map(|(_, key)| key).collect());
     }
 
     fn next_label(&self) -> String {
@@ -267,6 +280,19 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         .initialization_script(include_str!("snap.js"))
         // Arrastrar archivos lo gestiona el propio workbench.
         .disable_drag_drop_handler()
+        // Abrir otra carpeta en la misma ventana es navegar: la URL llega en el evento, sin preguntar a WebView2.
+        .on_page_load(|window, payload| {
+            let runtime = window.state::<WorkbenchRuntime>();
+            let url = payload.url();
+            if payload.event() == PageLoadEvent::Finished && url.origin().ascii_serialization() == runtime.origin {
+                runtime
+                    .folders
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(window.label().to_owned(), folder_key_from_url(url));
+                runtime.save_open();
+            }
+        })
         .on_new_window(move |url, _| {
             if url.origin().ascii_serialization() == origin {
                 if let Ok(validated) = prepare_same_origin_url(url.as_str(), &origin, &token) {
@@ -362,10 +388,17 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&tracked_label);
-            rt.folders
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&tracked_label);
+            let last = {
+                let mut folders = rt.folders.lock().unwrap_or_else(|e| e.into_inner());
+                if folders.len() > 1 {
+                    folders.remove(&tracked_label);
+                }
+                folders.len() == 1 && folders.contains_key(&tracked_label)
+            };
+            rt.save_open();
+            if last {
+                rt.folders.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
         }
         _ => {}
     });
@@ -405,8 +438,18 @@ pub fn run(folder: Option<PathBuf>) {
 
             let bind = |port| workbench_server::bind(root.join("out-workbench"), root.join("out-exthost/bootstrap-exthost.js"), data.clone(), port);
             // Con otra instancia abierta el puerto esta ocupado: vale uno libre.
-            let server = bind(PORT).or_else(|_| bind(0))?;
+            // En depuracion se puede cambiar, para probar sin chocar con el Obsidium de diario.
+            let port = std::env::var("OBSIDIUM_PORT").ok().filter(|_| cfg!(debug_assertions)).and_then(|p| p.parse().ok()).unwrap_or(PORT);
+            let (server, remembers) = bind(port).map(|server| (server, true)).or_else(|_| bind(0).map(|server| (server, false)))?;
             let url: tauri::Url = server.url(folder.as_deref().map(workbench_server::environment::uri_path).as_deref()).parse()?;
+            // Sin carpeta pedida se vuelve a donde se estaba.
+            let restored = if folder.is_none() && remembers {
+                restorable(&state.open(), |path, is_workspace| {
+                    dialogs::uri_path_to_native_path(path).is_some_and(|path| if is_workspace { path.is_file() } else { path.is_dir() })
+                })
+            } else {
+                Vec::new()
+            };
             let origin = url.origin().ascii_serialization();
             let token = url
                 .query_pairs()
@@ -419,11 +462,18 @@ pub fn run(folder: Option<PathBuf>) {
                 origin,
                 token,
                 next_window: AtomicUsize::new(0),
+                remembers,
                 folders: Mutex::new(HashMap::new()),
                 normal_bounds: Mutex::new(HashMap::new()),
             });
 
-            create_workbench_window(app.handle(), url)?;
+            if restored.is_empty() {
+                create_workbench_window(app.handle(), url)?;
+            } else {
+                for key in restored {
+                    create_workbench_window(app.handle(), url_for_key(&url, &key))?;
+                }
+            }
             Ok(())
         })
         .run(context)
