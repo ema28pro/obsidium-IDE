@@ -96,24 +96,38 @@ function Desinstalar-Y-Comprobar {
         Start-Sleep -Milliseconds 250
     }
     $quedan = $restos | Where-Object { Test-Path $_ }
-    if ($quedan) { throw "Quedaron restos tras desinstalar: $($quedan -join ', ')" }
+    if ($quedan) {
+        $archivos = Get-ChildItem $dir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { $_.FullName.Substring($dir.Length) }
+        throw "Quedaron restos tras desinstalar: $($quedan -join ', '). Dentro: $($archivos -join ', ')"
+    }
     'Desinstalacion en silencio limpia'
 }
 
-Test-Instalacion `
+# Cada paso se prueba aunque falle el anterior; los fallos salen como avisos de GitHub.
+$script:fallos = 0
+function Probar([string]$Nombre, [scriptblock]$Paso) {
+    try { & $Paso } catch {
+        $script:fallos++
+        "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
+    }
+}
+
+Probar 'Instalacion normal' { Test-Instalacion `
     -InstallerArgs @('/S') `
     -Motor 'bun.exe' `
     -Presentes @('obsidium.exe', 'bun.exe', 'out-workbench\product.json', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
     -Ausentes @('node.exe') `
     -Registro @{ Motor = 'bun'; Copilot = '1'; Mermaid = '1' } `
-    -Captura 'entrega/captura.png'
+    -Captura 'entrega/captura.png' }
 
-Desinstalar-Y-Comprobar
+Probar 'Desinstalacion' { Desinstalar-Y-Comprobar }
 
-Test-Instalacion `
+Probar 'Instalacion con Node' { Test-Instalacion `
     -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0') `
     -Motor 'node.exe' `
     -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
     -Ausentes @('bun.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
     -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0' } `
-    -Captura 'entrega/captura-node.png'
+    -Captura 'entrega/captura-node.png' }
+
+if ($script:fallos) { exit 1 }

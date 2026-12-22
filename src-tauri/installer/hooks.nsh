@@ -236,6 +236,10 @@ Var CtlMermaid
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Son carpetas nuestras: se quitan enteras para no dejar restos ni mezclar versiones al actualizar.
+  RMDir /r "$INSTDIR\out-workbench"
+  RMDir /r "$INSTDIR\out-exthost"
+  RMDir /r "$INSTDIR\licencias"
   ; Al actualizar se desinstala la version anterior: el menu, el comando y las opciones se quedan.
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\node.exe"
