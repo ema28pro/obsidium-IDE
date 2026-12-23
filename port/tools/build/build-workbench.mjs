@@ -10,7 +10,7 @@ import { createNls } from './nls-plugin.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
-	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]);
+	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)[1]);
 
 // Valor por defecto de OBSIDIUM_DEFER (vacio = bundle original sin diferir nada).
 const DEFER_DEFAULT = '';

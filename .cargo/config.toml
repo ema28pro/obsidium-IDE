@@ -1,3 +1,4 @@
 
 [env]
-VSCODE_SRC = "C:/dev/rscode-study/vscode"
+# Junto a este repositorio. La variable de entorno VSCODE_SRC, si existe, tiene prioridad.
+VSCODE_SRC = { value = "../vscode", relative = true }

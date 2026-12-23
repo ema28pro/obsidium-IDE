@@ -205,10 +205,15 @@ Ventana de Tauri v2 (WebView2)
 
 ## Compilar
 
-Necesitas Rust, Node.js, Bun, WebView2 (viene con Windows) y el código de Visual Studio Code 1.151.0, con su ruta en
-`VSCODE_SRC` o en `.cargo/config.toml`.
+Necesitas Rust, Node.js, Bun, pnpm y WebView2 (viene con Windows).
+
+El código de Visual Studio Code no está en este repositorio: son unos 380 MB. Descarga la versión 1.151.0 en una
+carpeta `vscode` al lado de esta. Si la tienes en otro sitio, pon su ruta en la variable de entorno `VSCODE_SRC`.
 
 ```bash
+git clone --depth 1 --branch 1.151.0 https://github.com/microsoft/vscode ../vscode
+(cd ../vscode && pnpm install --frozen-lockfile --ignore-scripts)
+
 npm install
 bun port/tools/build/build-workbench.mjs
 bun port/tools/build/build-extensions.mjs
