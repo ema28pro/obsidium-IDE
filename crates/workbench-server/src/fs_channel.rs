@@ -3,6 +3,7 @@
 //! Implementación del canal `remoteFilesystem` de VS Code (`DiskFileSystemProviderServer`).
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
+use crate::path_identity::path_identity;
 use crate::value::Value;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -444,7 +445,11 @@ fn fs_path_to_uri_json(path: &Path) -> JsonValue {
 
 fn normalize_path_for_comparison(path: &Path) -> String {
     let cleaned = strip_verbatim_prefix(path);
+    #[cfg(windows)]
     let mut s = cleaned.to_string_lossy().replace('\\', "/");
+    // Fuera de Windows la barra invertida es un caracter mas del nombre.
+    #[cfg(not(windows))]
+    let mut s = cleaned.to_string_lossy().into_owned();
     // Strip redundant trailing slash unless it's root ("/" or "c:/")
     while s.len() > 1 && s.ends_with('/') {
         #[cfg(windows)]
@@ -852,6 +857,7 @@ impl PendingChanges {
 
 struct WatchRoot {
     path: PathBuf,
+    identity: Option<(u64, u64)>,
     recursive: bool,
     count: usize,
 }
@@ -921,6 +927,8 @@ impl WatcherCtl {
         let mut absorbed = 0usize;
         for k in covered {
             if let Some(root) = self.roots.remove(&k) {
+                // En Linux la raiz madre reutiliza el descriptor de la hija: soltarla la dejaria ciega.
+                #[cfg(windows)]
                 if let Some(w) = self.watcher.as_mut() {
                     let _ = w.unwatch(&root.path);
                 }
@@ -928,6 +936,61 @@ impl WatcherCtl {
             }
         }
         absorbed
+    }
+
+    /// Vigila en el sistema; si falla no deja nada a medias.
+    fn watch_native(&mut self, path: &Path, recursive: bool) -> Result<(), IpcError> {
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        let Some(w) = self.watcher.as_mut() else {
+            return Ok(());
+        };
+        if let Err(e) = w.watch(path, mode) {
+            let _ = w.unwatch(path);
+            // En Linux lo anterior tambien suelta las raices que ya habia debajo.
+            #[cfg(not(windows))]
+            if recursive {
+                let prefix = child_prefix(&path_lock_key(path));
+                for (_, root) in self
+                    .roots
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                {
+                    let mode = if root.recursive {
+                        RecursiveMode::Recursive
+                    } else {
+                        RecursiveMode::NonRecursive
+                    };
+                    let _ = w.watch(&root.path, mode);
+                }
+            }
+            return Err(fs_error(FsErrorCode::Unknown, e.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Suma una peticion a una raiz que ya existe. Si su carpeta se borro y se creo otra vez,
+    /// notify ya la solto y hay que engancharla de nuevo; si sigue siendo la misma no se toca.
+    fn reuse_root(&mut self, key: &str) -> Result<(), IpcError> {
+        let Some(root) = self.roots.get(key) else {
+            return Ok(());
+        };
+        let (path, recursive) = (root.path.clone(), root.recursive);
+        let identity = path_identity(&path);
+        if identity != root.identity {
+            if let Some(w) = self.watcher.as_mut() {
+                let _ = w.unwatch(&path);
+            }
+            self.watch_native(&path, recursive)?;
+        }
+        if let Some(root) = self.roots.get_mut(key) {
+            root.identity = identity;
+            root.count += 1;
+        }
+        Ok(())
     }
 
     fn acquire_root(&mut self, canonical: &Path, want_recursive: bool) -> Result<(), IpcError> {
@@ -944,51 +1007,31 @@ impl WatcherCtl {
             };
             if idx == 0 {
                 if existing.recursive || !want_recursive {
-                    // Si la carpeta se borro y se creo otra vez, notify ya la solto: se engancha de nuevo.
-                    if !existing.recursive {
-                        if let Some(w) = self.watcher.as_mut() {
-                            let _ = w.unwatch(&existing.path);
-                            let _ = w.watch(canonical, RecursiveMode::NonRecursive);
-                        }
-                    }
-                    if let Some(root) = self.roots.get_mut(&anc_key) {
-                        root.count += 1;
-                    }
-                    return Ok(());
+                    return self.reuse_root(&anc_key);
                 }
                 // Sustituir raiz no recursiva en la misma ruta; unwatch antes para evitar conflictos en notify.
                 let old_path = existing.path.clone();
                 if let Some(w) = self.watcher.as_mut() {
                     let _ = w.unwatch(&old_path);
-                    if let Err(e) = w.watch(canonical, RecursiveMode::Recursive) {
-                        let _ = w.watch(&old_path, RecursiveMode::NonRecursive);
-                        return Err(fs_error(FsErrorCode::Unknown, e.to_string()));
-                    }
+                }
+                if let Err(e) = self.watch_native(canonical, true) {
+                    let _ = self.watch_native(&old_path, false);
+                    return Err(e);
                 }
                 let absorbed = self.absorb_covered(&key);
                 if let Some(root) = self.roots.get_mut(&key) {
                     root.path = canonical.to_path_buf();
+                    root.identity = path_identity(canonical);
                     root.recursive = true;
                     root.count += 1 + absorbed;
                 }
                 return Ok(());
             } else if existing.recursive {
-                if let Some(root) = self.roots.get_mut(&anc_key) {
-                    root.count += 1;
-                }
-                return Ok(());
+                return self.reuse_root(&anc_key);
             }
         }
 
-        let mode = if want_recursive {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
-        if let Some(w) = self.watcher.as_mut() {
-            w.watch(canonical, mode)
-                .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
-        }
+        self.watch_native(canonical, want_recursive)?;
         let absorbed = if want_recursive {
             self.absorb_covered(&key)
         } else {
@@ -998,6 +1041,7 @@ impl WatcherCtl {
             key,
             WatchRoot {
                 path: canonical.to_path_buf(),
+                identity: path_identity(canonical),
                 recursive: want_recursive,
                 count: 1 + absorbed,
             },
@@ -1046,6 +1090,8 @@ fn start_watcher(
             return;
         }
         let mut collected = Vec::new();
+        // Varias peticiones pueden cubrir el mismo archivo: cada cambio se entrega una sola vez.
+        let mut seen = HashSet::new();
         {
             let subs_guard = subs.lock().unwrap_or_else(|e| e.into_inner());
             if !subs_guard.by_path.is_empty() {
@@ -1067,11 +1113,10 @@ fn start_watcher(
                                 } else {
                                     entry.requested_path.join(rel)
                                 };
-                                collected.push((
-                                    change_type,
-                                    reported,
-                                    entry.filter.correlation_id,
-                                ));
+                                let c_id = entry.filter.correlation_id;
+                                if seen.insert((change_type, path_lock_key(&reported), c_id)) {
+                                    collected.push((change_type, reported, c_id));
+                                }
                             }
                         }
                     }
@@ -3929,5 +3974,95 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ch.session_root_count(&session_id), 0);
+    }
+
+    fn watch_req(ch: &FsChannel, sess: &str, req: &str, path: &Path, recursive: bool) {
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(sess.to_string()),
+                Value::String(req.to_string()),
+                uri_for(path),
+                Value::Json(json!({ "recursive": recursive })),
+            ]),
+        )
+        .unwrap();
+    }
+
+    fn collect_for(
+        rx: &mpsc::Receiver<Vec<(i32, String, Option<i64>)>>,
+        suffix: &str,
+        total: Duration,
+        stop_at: Option<i32>,
+    ) -> Vec<i32> {
+        let deadline = Instant::now() + total;
+        let mut types = Vec::new();
+        while Instant::now() < deadline {
+            if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                types.extend(
+                    batch
+                        .into_iter()
+                        .filter(|(_, p, _)| p.to_lowercase().ends_with(suffix))
+                        .map(|(ty, _, _)| ty),
+                );
+            }
+            if stop_at.is_some_and(|ty| types.contains(&ty)) {
+                break;
+            }
+        }
+        types
+    }
+
+    #[test]
+    fn watch_recreated_root_is_attached_again() {
+        for recursive in [true, false] {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let root = tmp.path().join("ws");
+            fs::create_dir(&root).unwrap();
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+            watch_req(&ch, "s", "a", &root, recursive);
+
+            fs::remove_dir_all(&root).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while fs::create_dir(&root).is_err() {
+                assert!(Instant::now() < deadline, "could not recreate the folder");
+                thread::sleep(Duration::from_millis(50));
+            }
+            thread::sleep(Duration::from_millis(200));
+            watch_req(&ch, "s", "b", &root, recursive);
+            assert_eq!(ch.session_root_count("s"), 1);
+
+            fs::write(root.join("new.txt"), b"x").unwrap();
+            let types = collect_for(&rx, "/ws/new.txt", Duration::from_secs(5), Some(FILE_CHANGE_ADDED));
+            assert!(types.contains(&FILE_CHANGE_ADDED), "recursive={recursive}: {types:?}");
+        }
+    }
+
+    #[test]
+    fn watch_overlapping_requests_do_not_invent_changes() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let root = tmp.path().join("ws");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+        watch_req(&ch, "s", "a", &root, true);
+        watch_req(&ch, "s", "b", &sub, false);
+        thread::sleep(Duration::from_millis(100));
+
+        let file = sub.join("brief.txt");
+        fs::write(&file, b"x").unwrap();
+        fs::remove_file(&file).unwrap();
+        let types = collect_for(&rx, "/sub/brief.txt", Duration::from_secs(1), None);
+        let added = types.iter().filter(|t| **t == FILE_CHANGE_ADDED).count();
+        let deleted = types.iter().filter(|t| **t == FILE_CHANGE_DELETED).count();
+        assert!(deleted <= added, "false DELETED: {types:?}");
     }
 }
