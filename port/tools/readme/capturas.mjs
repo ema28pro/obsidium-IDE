@@ -1,10 +1,12 @@
 // Capturas del README al doble de resolucion, con un perfil vacio y una copia de este proyecto. No toca el Obsidium del usuario.
-// Uso: OBSIDIUM_ROOT=<carpeta con out-workbench, out-exthost y target/debug> bun port/tools/readme/capturas.mjs
+// Uso: OBSIDIUM_ROOT=<carpeta con out-workbench, out-exthost y target/debug> bun port/tools/readme/capturas.mjs [inicio]
 import fs from 'node:fs';
 import path from 'node:path';
 import { WORKTREE, createScenarioContext, sleep } from '../e2e/harness.mjs';
 
-const ctx = createScenarioContext('capturas', { edgeArgs: ['--force-device-scale-factor=2', '--window-size=1440,980'] });
+// La portada va en una ventana mas pequena: en grande y sin nada abierto se ve vacia.
+const inicio = process.argv[2] === 'inicio';
+const ctx = createScenarioContext('capturas', { edgeArgs: ['--force-device-scale-factor=2', `--window-size=${inicio ? '980,720' : '1440,980'}`] });
 const folder = path.join(ctx.baseDir, 'obsidium');
 const out = path.join(WORKTREE, 'docs/readme');
 const git = (...args) => ctx.git(['-c', 'user.name=Obsidium', '-c', 'user.email=obsidium@example.invalid', ...args], folder);
@@ -25,8 +27,14 @@ try {
   git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'Obsidium');
   fs.appendFileSync(path.join(folder, 'docs/PLAN.md'), '\nCambio de ejemplo.\n');
   await ctx.launch({ folderArg: folder });
-  await ctx.runCommand('Preferences: Toggle between Light/Dark Themes');
   if (await ctx.ev(`!!document.querySelector('.part.auxiliarybar')?.offsetWidth`)) await ctx.runCommand('View: Toggle Secondary Side Bar Visibility');
+  if (inicio) {
+    await ctx.runCommand('View: Toggle Primary Side Bar Visibility');
+    await shot('inicio.webp');
+    await ctx.cleanup();
+    process.exit();
+  }
+  await ctx.runCommand('Preferences: Toggle between Light/Dark Themes');
 
   await ctx.quickOpen('channel.rs');
   await ctx.quickOpen('protocol.rs');
