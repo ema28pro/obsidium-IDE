@@ -1,8 +1,8 @@
 name: Etiquetas
 
-# `pull_request_target` puede etiquetar tambien los PR de forks. Usa las reglas de main y nunca descarga el codigo del PR.
+# Con `pull_request`: GitHub bloquea `pull_request_target` en los repos publicos. Los PR de forks no tienen permiso para etiquetar.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 permissions:
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   etiquetar:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@v7

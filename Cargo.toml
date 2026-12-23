@@ -20,8 +20,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 ignore = "0.4"
-vault = { path = "crates/vault" }
-search = { path = "crates/rscode-search", package = "rscode-search" }
 
 # Mantiene pequeno target/: trazas con linea en lo nuestro, nada en dependencias.
 # La compilacion incremental sigue activa: solo se recompila lo que cambia.

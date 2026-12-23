@@ -5502,12 +5502,14 @@ dependencies = [
  "getrandom 0.4.4",
  "notify 8.2.2",
  "portable-pty",
+ "rusqlite",
  "serde_json",
  "sha1",
  "sha2",
  "tempfile",
  "ureq",
  "windows-sys 0.61.2",
+ "winreg 0.56.0",
  "zip",
 ]
 

@@ -12,10 +12,60 @@
 Var OptMotor
 Var OptCopilot
 Var OptMermaid
+Var OptImportar
+Var OptImpAjustes
+Var OptImpExtensiones
 Var CtlBun
 Var CtlNode
 Var CtlCopilot
 Var CtlMermaid
+Var CtlImportar
+Var CtlImpAjustes
+Var CtlImpExtensiones
+Var ImpCount
+
+; Tabla unica de editores (id, nombre, carpeta en %APPDATA%, carpeta en %USERPROFILE%).
+!macro OBS_EDITOR_TABLE OP
+  !insertmacro ${OP} "Code" "VS Code" "Code" ".vscode"
+  !insertmacro ${OP} "Insiders" "VS Code Insiders" "Code - Insiders" ".vscode-insiders"
+  !insertmacro ${OP} "VSCodium" "VSCodium" "VSCodium" ".vscode-oss"
+  !insertmacro ${OP} "Cursor" "Cursor" "Cursor" ".cursor"
+  !insertmacro ${OP} "Windsurf" "Windsurf" "Windsurf" ".windsurf"
+  !insertmacro ${OP} "Antigravity" "Antigravity" "Antigravity" ".antigravity"
+  !insertmacro ${OP} "AntigravityIDE" "Antigravity IDE" "Antigravity IDE" ".antigravity-ide"
+  !insertmacro ${OP} "Trae" "Trae" "Trae" ".trae"
+  !insertmacro ${OP} "Kiro" "Kiro" "Kiro" ".kiro"
+  !insertmacro ${OP} "Positron" "Positron" "Positron" ".positron"
+!macroend
+
+!macro OBS_DETECT_EDITOR ID NAME APPDATA_DIR PROFILE_DIR
+  ${If} ${FileExists} "$APPDATA\${APPDATA_DIR}\User\settings.json"
+  ${OrIf} ${FileExists} "$PROFILE\${PROFILE_DIR}\extensions\extensions.json"
+    IntOp $ImpCount $ImpCount + 1
+  ${EndIf}
+!macroend
+
+!macro OBS_ADD_EDITOR ID NAME APPDATA_DIR PROFILE_DIR
+  ${If} ${FileExists} "$APPDATA\${APPDATA_DIR}\User\settings.json"
+  ${OrIf} ${FileExists} "$PROFILE\${PROFILE_DIR}\extensions\extensions.json"
+    ${NSD_CB_AddString} $CtlImportar "${NAME}"
+    ${If} $OptImportar == "${ID}"
+      ${NSD_CB_SelectString} $CtlImportar "${NAME}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro OBS_MATCH_NAME ID NAME APPDATA_DIR PROFILE_DIR
+  ${If} $1 == "${NAME}"
+    StrCpy $OptImportar "${ID}"
+  ${EndIf}
+!macroend
+
+!macro OBS_MATCH_ID ID NAME APPDATA_DIR PROFILE_DIR
+  ${If} $0 == "${ID}"
+    StrCpy $OptImportar "${ID}"
+  ${EndIf}
+!macroend
 
 !macro OBSIDIUM_MENU KEY ARG
   WriteRegStr HKCU "Software\Classes\${KEY}\shell\Obsidium" "" "Abrir con Obsidium"
@@ -25,6 +75,10 @@ Var CtlMermaid
 
 !macro NSIS_HOOK_OPTIONSPAGE
   Page custom PageOpciones PageLeaveOpciones
+!macroend
+
+!macro NSIS_HOOK_IMPORTPAGE
+  Page custom PageImportar PageLeaveImportar
 !macroend
 
 !macro NSIS_HOOK_ONINIT
@@ -52,11 +106,30 @@ Var CtlMermaid
   LangString OBS_NODE_DL ${LANG_ENGLISH} "Downloading Node.js v24.22.3..."
   LangString OBS_NODE_FAIL ${LANG_SPANISH} "No se pudo descargar o comprobar Node.js (SHA-256). Se dejara Bun y la instalacion seguira."
   LangString OBS_NODE_FAIL ${LANG_ENGLISH} "Could not download or verify Node.js (SHA-256). Bun will be kept and installation will continue."
+  LangString OBS_IMP_TITLE ${LANG_SPANISH} "Importar configuracion"
+  LangString OBS_IMP_TITLE ${LANG_ENGLISH} "Import settings"
+  LangString OBS_IMP_SUBTITLE ${LANG_SPANISH} "Trae tus ajustes y extensiones desde otro editor compatible."
+  LangString OBS_IMP_SUBTITLE ${LANG_ENGLISH} "Bring your settings and extensions from another compatible editor."
+  LangString OBS_IMP_LABEL ${LANG_SPANISH} "Editor detectado:"
+  LangString OBS_IMP_LABEL ${LANG_ENGLISH} "Detected editor:"
+  LangString OBS_IMP_NONE ${LANG_SPANISH} "No importar"
+  LangString OBS_IMP_NONE ${LANG_ENGLISH} "Do not import"
+  LangString OBS_IMP_SETTINGS ${LANG_SPANISH} "Ajustes, atajos y fragmentos"
+  LangString OBS_IMP_SETTINGS ${LANG_ENGLISH} "Settings, keybindings, and snippets"
+  LangString OBS_IMP_EXTS ${LANG_SPANISH} "Extensiones"
+  LangString OBS_IMP_EXTS ${LANG_ENGLISH} "Extensions"
+  LangString OBS_IMP_NOTE ${LANG_SPANISH} "No se copian cuentas ni contrasenas."
+  LangString OBS_IMP_NOTE ${LANG_ENGLISH} "Accounts and passwords are not copied."
 
   Function InitOpciones
     StrCpy $OptMotor "bun"
     StrCpy $OptCopilot "1"
     StrCpy $OptMermaid "1"
+    StrCpy $OptImportar ""
+    StrCpy $OptImpAjustes "1"
+    StrCpy $OptImpExtensiones "1"
+    StrCpy $ImpCount 0
+    !insertmacro OBS_EDITOR_TABLE OBS_DETECT_EDITOR
 
     ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "Motor"
     ${If} $0 == "node"
@@ -94,6 +167,16 @@ Var CtlMermaid
       ${If} $0 == "0"
       ${OrIf} $0 == "1"
         StrCpy $OptMermaid $0
+      ${EndIf}
+    ${EndIf}
+    ${GetOptions} $InstallerArgs "/IMPORTAR=" $0
+    ${IfNot} ${Errors}
+      ${If} $0 != ""
+        !insertmacro OBS_EDITOR_TABLE OBS_MATCH_ID
+        ${If} $OptImportar != ""
+          StrCpy $OptImpAjustes "1"
+          StrCpy $OptImpExtensiones "1"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   FunctionEnd
@@ -168,6 +251,86 @@ Var CtlMermaid
       StrCpy $OptMermaid "0"
     ${EndIf}
   FunctionEnd
+
+  Function SyncImportarControles
+    ${NSD_GetText} $CtlImportar $1
+    StrCpy $OptImportar ""
+    !insertmacro OBS_EDITOR_TABLE OBS_MATCH_NAME
+    ${If} $OptImportar == ""
+      EnableWindow $CtlImpAjustes 0
+      EnableWindow $CtlImpExtensiones 0
+    ${Else}
+      EnableWindow $CtlImpAjustes 1
+      EnableWindow $CtlImpExtensiones 1
+    ${EndIf}
+  FunctionEnd
+
+  Function OnImportarChange
+    Pop $0
+    Call SyncImportarControles
+  FunctionEnd
+
+  Function PageImportar
+    ${If} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+    ${OrIf} ${Silent}
+    ${OrIf} $ImpCount = 0
+      Abort
+    ${EndIf}
+
+    !insertmacro MUI_HEADER_TEXT "$(OBS_IMP_TITLE)" "$(OBS_IMP_SUBTITLE)"
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+      Abort
+    ${EndIf}
+
+    ${NSD_CreateLabel} 0u 0u 100% 12u "$(OBS_IMP_LABEL)"
+    Pop $0
+
+    ${NSD_CreateDropList} 10u 16u 220u 120u ""
+    Pop $CtlImportar
+    ${NSD_CB_AddString} $CtlImportar "$(OBS_IMP_NONE)"
+    ${NSD_CB_SelectString} $CtlImportar "$(OBS_IMP_NONE)"
+    !insertmacro OBS_EDITOR_TABLE OBS_ADD_EDITOR
+    ${NSD_OnChange} $CtlImportar OnImportarChange
+
+    ${NSD_CreateCheckbox} 10u 42u 280u 12u "$(OBS_IMP_SETTINGS)"
+    Pop $CtlImpAjustes
+    ${NSD_AddStyle} $CtlImpAjustes ${WS_GROUP}
+    ${If} $OptImpAjustes == "1"
+      ${NSD_Check} $CtlImpAjustes
+    ${EndIf}
+
+    ${NSD_CreateCheckbox} 10u 58u 280u 12u "$(OBS_IMP_EXTS)"
+    Pop $CtlImpExtensiones
+    ${If} $OptImpExtensiones == "1"
+      ${NSD_Check} $CtlImpExtensiones
+    ${EndIf}
+
+    ${NSD_CreateLabel} 0u 84u 100% 12u "$(OBS_IMP_NOTE)"
+    Pop $0
+
+    Call SyncImportarControles
+    nsDialogs::Show
+  FunctionEnd
+
+  Function PageLeaveImportar
+    Call SyncImportarControles
+    ${NSD_GetState} $CtlImpAjustes $0
+    ${If} $0 == ${BST_CHECKED}
+      StrCpy $OptImpAjustes "1"
+    ${Else}
+      StrCpy $OptImpAjustes "0"
+    ${EndIf}
+
+    ${NSD_GetState} $CtlImpExtensiones $0
+    ${If} $0 == ${BST_CHECKED}
+      StrCpy $OptImpExtensiones "1"
+    ${Else}
+      StrCpy $OptImpExtensiones "0"
+    ${EndIf}
+  FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -239,6 +402,9 @@ Var CtlMermaid
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Motor" "$OptMotor"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Copilot" "$OptCopilot"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Mermaid" "$OptMermaid"
+  ${If} $OptImportar != ""
+    WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Importar" "$OptImportar|$OptImpAjustes|$OptImpExtensiones"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

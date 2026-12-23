@@ -500,10 +500,10 @@ fn un_segundo_socket_reemplaza_al_primero_de_una_sesion_viva() {
 
 // --- Endpoint de la clave de secretos ---
 
-fn http(port: u16, method: &str, host: Option<&str>, cookie: Option<&str>, origin: Option<&str>, extra: &str) -> (u16, Vec<u8>) {
+fn http_path(port: u16, method: &str, path: &str, host: Option<&str>, cookie: Option<&str>, origin: Option<&str>, extra: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut request = format!("{method} {SECRET_KEY_PATH} HTTP/1.1\r\nHost: {}\r\n", host.unwrap_or(&format!("127.0.0.1:{port}")));
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\n", host.unwrap_or(&format!("127.0.0.1:{port}")));
     if let Some(cookie) = cookie {
         request.push_str(&format!("Cookie: {cookie}\r\n"));
     }
@@ -535,6 +535,10 @@ fn http(port: u16, method: &str, host: Option<&str>, cookie: Option<&str>, origi
             Err(error) => panic!("error leyendo la respuesta: {error}"),
         }
     }
+}
+
+fn http(port: u16, method: &str, host: Option<&str>, cookie: Option<&str>, origin: Option<&str>, extra: &str) -> (u16, Vec<u8>) {
+    http_path(port, method, SECRET_KEY_PATH, host, cookie, origin, extra)
 }
 
 #[test]
@@ -592,4 +596,25 @@ fn la_clave_es_la_misma_tras_reiniciar_con_la_misma_carpeta_de_datos() {
 
     let other = tempfile::tempdir().unwrap();
     assert_ne!(first, fetch(&Harness::start(other.path(), Duration::from_secs(20))));
+}
+
+#[test]
+fn rutas_importar_exigen_token_y_rechazan_id_desconocido() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::start(dir.path(), Duration::from_secs(20));
+    let port = h.port;
+    let cookie = format!("{}={TOKEN}", h.shared.cookie_name());
+
+    assert_eq!(http_path(port, "GET", "/importar", None, None, None, "").0, 403);
+    assert_eq!(http_path(port, "GET", "/importar/Code", None, None, None, "").0, 403);
+    assert_eq!(http_path(port, "DELETE", "/importar", None, None, None, "").0, 403);
+
+    let (status, body) = http_path(port, "GET", "/importar", None, Some(&cookie), None, "");
+    assert_eq!(status, 200);
+    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(parsed["editores"].is_array());
+    assert!(parsed.get("pendiente").is_some());
+
+    assert_eq!(http_path(port, "GET", "/importar/Desconocido", None, Some(&cookie), None, "").0, 404);
+    assert_eq!(http_path(port, "GET", "/importar/../Code", None, Some(&cookie), None, "").0, 404);
 }
