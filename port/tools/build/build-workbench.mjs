@@ -2,6 +2,7 @@
 // Uso: bun port/tools/build/build-workbench.mjs   (lee VSCODE_SRC y OBSIDIUM_DEFER)
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, globSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
@@ -163,6 +164,21 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
 			}
 			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+		});
+		// El servidor de Antigravity solo deja que lo incrusten `localhost` y 127.0.0.1, no `<id>.localhost`. Solo su panel cambia de
+		// origen: los de las demas extensiones siguen aislados entre si.
+		build.onLoad({ filter: /[\\/]webview[\\/]browser[\\/]webviewElement\.ts$/ }, args => {
+			const from = `webviewExternalEndpoint.replace('{{uuid}}', encodedWebviewOrigin)`;
+			const text = readFileSync(args.path, 'utf8');
+			if (!text.includes(from) || !text.includes('protected webviewContentEndpoint(')) {
+				throw new Error('webviewElement.ts ya no contiene la direccion de las webviews');
+			}
+			return {
+				contents: text
+					.replace(from, `(this._plainLocalhost ??= this.extension?.id.value.toLowerCase() === 'google.google-antigravity') ? webviewExternalEndpoint.replace('{{uuid}}.', '') : ${from}`)
+					.replace('protected webviewContentEndpoint(', 'private _plainLocalhost: boolean | undefined;\n\n\t$&'),
+				loader: 'ts',
+			};
 		});
 		// Los textos de pantalla nombran a Obsidium. Se cambia al traducir, no en el codigo, donde `VS Code` tambien es identificador.
 		build.onLoad({ filter: /[\\/]src[\\/]vs[\\/]nls\.ts$/ }, args => {
@@ -553,6 +569,19 @@ for (const pattern of [
 	for (const file of globSync(pattern, { cwd: join(src, 'src') })) {
 		copy(join(src, 'src', file), join(out, file));
 	}
+}
+// Las webviews comprueban su propia direccion: se admite tambien `localhost` (ver webviewElement.ts), solo desde nuestra ventana.
+// La pagina autoriza su script por huella, asi que hay que recalcularla.
+{
+	const page = join(out, 'vs/workbench/contrib/webview/browser/pre/index.html');
+	const html = readFileSync(page, 'utf8').replaceAll('\r\n', '\n');
+	const check = 'if (hostname === parentOriginHash ||';
+	const hash = text => `sha256-${createHash('sha256').update(text.match(/<script async type="module">(.*?)<\/script>/s)?.[1] ?? '').digest('base64')}`;
+	if (!html.includes(check) || !html.includes(hash(html))) {
+		throw new Error('webview/browser/pre/index.html ha cambiado');
+	}
+	const patched = html.replace(check, "if ((hostname === 'localhost' && parentOrigin === `http://127.0.0.1:${location.port}`) || hostname === parentOriginHash ||");
+	writeFileSync(page, patched.replace(hash(html), () => hash(patched)));
 }
 for (const file of [
 	'vscode-oniguruma/release', 'vscode-textmate/release', '@vscode/iconv-lite-umd/lib', '@vscode/diff/dist',

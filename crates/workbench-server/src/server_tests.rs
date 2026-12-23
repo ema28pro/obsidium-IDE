@@ -618,3 +618,17 @@ fn rutas_importar_exigen_token_y_rechazan_id_desconocido() {
     assert_eq!(http_path(port, "GET", "/importar/Desconocido", None, Some(&cookie), None, "").0, 404);
     assert_eq!(http_path(port, "GET", "/importar/../Code", None, Some(&cookie), None, "").0, 404);
 }
+
+#[test]
+fn localhost_solo_sirve_estaticos() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::start(dir.path(), Duration::from_secs(20));
+    let cookie = format!("{}={TOKEN}", h.shared.cookie_name());
+    for host in [format!("localhost:{}", h.port), format!("abc.localhost:{}", h.port)] {
+        assert_eq!(http_path(h.port, "GET", "/static/no-existe.js", Some(&host), None, None, "").0, 404, "{host}");
+        // Ni con el token: desde el origen de una webview no se llega a nada mas.
+        assert_eq!(http_path(h.port, "GET", "/", Some(&host), Some(&cookie), None, "").0, 403, "{host}");
+    }
+    let ajeno = format!("maliciosolocalhost:{}", h.port);
+    assert_eq!(http_path(h.port, "GET", "/static/no-existe.js", Some(&ajeno), None, None, "").0, 403);
+}
