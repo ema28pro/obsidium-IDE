@@ -146,6 +146,8 @@ jobs:
           $informe = Join-Path $env:BENCH_OUT 'informe.md'
           & node "$env:GITHUB_WORKSPACE\repo\port\tools\bench\informe.mjs" $json $informe --notices
           if ($LASTEXITCODE -ne 0) { throw 'Fallo informe.mjs' }
+          & node "$env:GITHUB_WORKSPACE\repo\port\tools\bench\grafico.mjs" $json $env:BENCH_OUT
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo grafico.mjs' }
           Get-Content $informe -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@v5

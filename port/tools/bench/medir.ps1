@@ -22,12 +22,30 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -and -not $EnMiPC) {
     throw 'Por seguridad este script solo se ejecuta en GitHub Actions o con -EnMiPC.'
 }
-if ($EnMiPC -and $Perfil -eq 'con-extensiones') {
-    throw 'Por seguridad -Perfil con-extensiones no se permite con -EnMiPC.'
-}
 
 $ObsidiumExe = (Resolve-Path $ObsidiumExe).Path
 $VSCodeExe = (Resolve-Path $VSCodeExe).Path
+
+# En una PC con dueno, cada editor estrena perfil: una copia de Obsidium con otro identificador (misma longitud) guarda sus datos aparte.
+$ObsidiumId = 'com.fixerr.obsidium'
+$casaVSCode = ''
+if ($EnMiPC) {
+    if (Get-Process obsidium, Code -ErrorAction SilentlyContinue) { throw 'Cierra Obsidium y VS Code antes de medir.' }
+    $latin = [System.Text.Encoding]::Latin1
+    $texto = $latin.GetString([System.IO.File]::ReadAllBytes($ObsidiumExe))
+    if ([regex]::Matches($texto, 'com\.fixerr\.obsidium').Count -ne 1) { throw 'Se esperaba el identificador una sola vez en obsidium.exe' }
+    $ObsidiumId = 'com.fixerr.medicion'
+    $copia = Join-Path (Split-Path $ObsidiumExe -Parent) 'obsidium-medicion.exe'
+    [System.IO.File]::WriteAllBytes($copia, $latin.GetBytes($texto.Replace('com.fixerr.obsidium', $ObsidiumId)))
+    $ObsidiumExe = $copia
+    foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) {
+        if (Test-Path (Join-Path $base $ObsidiumId)) { throw "Ya existe $(Join-Path $base $ObsidiumId): borralo para empezar con un perfil nuevo" }
+    }
+    # VS Code guarda datos compartidos en la carpeta del usuario aunque se le de otro perfil.
+    $casaVSCode = Join-Path $env:TEMP "bench-casa-$PID"
+    New-Item -ItemType Directory -Force $casaVSCode | Out-Null
+}
+$ObsidiumNombre = Split-Path $ObsidiumExe -Leaf
 $Carpeta = (Resolve-Path $Carpeta).Path
 New-Item -ItemType Directory -Force $SalidaDir | Out-Null
 $SalidaDir = (Resolve-Path $SalidaDir).Path
@@ -399,6 +417,7 @@ function Start-AppProcess {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($a in $LaunchArgs) { [void]$psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
+    if ($casaVSCode -and $Exe -eq $VSCodeExe) { $psi.Environment['USERPROFILE'] = $casaVSCode }
     return [System.Diagnostics.Process]::Start($psi)
 }
 
@@ -444,8 +463,9 @@ function Invoke-Warmup {
     try {
         if ($Programa -eq 'obsidium') {
             try {
+                if ($EnMiPC) { throw 'En una PC con dueno no se tocan las politicas' }
                 New-Item -Force $policyPath | Out-Null
-                Set-ItemProperty $policyPath 'obsidium.exe' "--remote-debugging-port=$CdpPort"
+                Set-ItemProperty $policyPath $ObsidiumNombre "--remote-debugging-port=$CdpPort"
             } catch {
                 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CdpPort"
                 $usedEnvPolicy = $true
@@ -481,7 +501,7 @@ function Invoke-Warmup {
                 Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
             } else {
                 if ($policyExisted) {
-                    Remove-ItemProperty $policyPath 'obsidium.exe' -ErrorAction SilentlyContinue
+                    Remove-ItemProperty $policyPath $ObsidiumNombre -ErrorAction SilentlyContinue
                 } else {
                     Remove-Item $policyPath -Recurse -ErrorAction SilentlyContinue
                 }
@@ -944,7 +964,7 @@ $vsBaseData = Join-Path $env:TEMP "bench-vscode-$PID"
 $vsUserData = Join-Path $vsBaseData 'user-data'
 $vsExtDir = Join-Path $vsBaseData 'extensions'
 $vsixDir = Join-Path $env:TEMP "bench-vsix-$PID"
-$obsExtDir = Join-Path $env:APPDATA 'com.fixerr.obsidium\workbench\extensions'
+$obsExtDir = Join-Path $env:APPDATA "$ObsidiumId\workbench\extensions"
 if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
 if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null
@@ -987,12 +1007,16 @@ try {
 
         $vsCodeCmd = Join-Path (Split-Path $VSCodeExe -Parent) 'bin\code.cmd'
         if (-not (Test-Path $vsCodeCmd)) { throw "No se encontro $vsCodeCmd" }
+        $casaReal = $env:USERPROFILE
+        if ($casaVSCode) { $env:USERPROFILE = $casaVSCode }
         foreach ($ext in $extRes.orden) {
             & $vsCodeCmd --install-extension $ext.vsixPath --user-data-dir $vsUserData --extensions-dir $vsExtDir --do-not-include-pack-dependencies --force
             if ($LASTEXITCODE -ne 0) {
                 throw "Fallo al instalar $($ext.id) en VS Code (codigo $LASTEXITCODE)"
             }
         }
+
+        $env:USERPROFILE = $casaReal
 
         New-Item -ItemType Directory -Force $obsExtDir | Out-Null
         foreach ($ext in $extRes.orden) {
@@ -1057,6 +1081,10 @@ try {
 } finally {
     if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($casaVSCode) {
+        Remove-Item $casaVSCode -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) { Remove-Item (Join-Path $base $ObsidiumId) -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 $cpuInfo = Get-CimInstance Win32_Processor | Select-Object -First 1
