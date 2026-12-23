@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 const checkOnly = process.argv.includes('--check');
 const repo = resolve(import.meta.dirname, '../../..');
 const configured = process.env.VSCODE_SRC
-	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)?.[1];
+	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)?.[1];
 if (!configured) {
 	throw new Error('No se encontro VSCODE_SRC en el entorno ni en .cargo/config.toml');
 }
