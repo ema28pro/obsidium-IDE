@@ -341,7 +341,8 @@ export function createScenarioContext(scenarioId, { edgeArgs = [] } = {}) {
 
     const clickedBadge = await click(`[...document.querySelectorAll('.statusbar-item a')].find(e => /Restricted Mode/i.test(e.textContent))`, 4000);
     if (!clickedBadge) return false;
-    const clickedTrust = await click(btnExpr('/^Trust/i'), 5000);
+    // En una ventana pequena el boton queda fuera de la vista: se pulsa por codigo.
+    const clickedTrust = await until(`(() => { const b = ${btnExpr('/^Trust/i')}; b?.click(); return !!b; })()`, 5000);
     if (!clickedTrust) return false;
     await sleep(1200);
     await cdp('Page.reload');
