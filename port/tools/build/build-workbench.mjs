@@ -136,9 +136,9 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		if (handleWebMain) {
 			build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
 				const text = readFileSync(args.path, 'utf8');
-				const zoomPath = join(portWorkbench, 'zoomActions.ts').replaceAll('\\', '/');
-				const importPath = join(portWorkbench, 'importActions.ts').replaceAll('\\', '/');
-				return { contents: `${text}\nimport ${JSON.stringify(zoomPath)};\nimport ${JSON.stringify(importPath)};\n`, loader: 'ts' };
+				const own = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts']
+					.map(name => `import ${JSON.stringify(join(portWorkbench, name).replaceAll('\\', '/'))};\n`);
+				return { contents: `${text}\n${own.join('')}`, loader: 'ts' };
 			});
 		}
 		build.onLoad({ filter: /[\\/]workbench[\\/]services[\\/]dialogs[\\/]browser[\\/]fileDialogService\.ts$/ }, () => ({
