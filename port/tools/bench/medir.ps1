@@ -675,7 +675,8 @@ if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null
 
 $obsArgs = @($Carpeta)
-$vsArgs = @('--user-data-dir', $vsUserData, '--extensions-dir', $vsExtDir, '--disable-updates', $Carpeta)
+# La bienvenida del primer uso tapa la pregunta de confianza: sin ninguna de las dos, la carpeta queda de confianza como en Obsidium.
+$vsArgs = @('--user-data-dir', $vsUserData, '--extensions-dir', $vsExtDir, '--disable-updates', '--skip-welcome', '--disable-workspace-trust', $Carpeta)
 
 $muestrasObs = [System.Collections.Generic.List[object]]::new()
 $muestrasVs = [System.Collections.Generic.List[object]]::new()
