@@ -14,6 +14,7 @@ param(
     [string]$Perfil = 'sin-extensiones',
     [int]$Vueltas = 5,
     [string]$JsExe = '',
+    [switch]$SinAhorro,
     [switch]$EnMiPC
 )
 
@@ -373,6 +374,11 @@ namespace BenchWin {
             return PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         }
 
+        // WM_SYSCOMMAND con SC_MINIMIZE o SC_RESTORE, como el boton de la ventana.
+        public static bool PostMinimize(IntPtr hWnd, bool minimize) {
+            return PostMessageW(hWnd, 0x0112, (IntPtr)(minimize ? 0xF020 : 0xF120), IntPtr.Zero);
+        }
+
         public void KillRemaining() {
             foreach (var kv in new Dictionary<uint, long>(_active)) {
                 IntPtr h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, kv.Key);
@@ -539,6 +545,8 @@ function Invoke-Sample {
     $picoMb = 0.0
     $reposoPct = $null
     $reposoTardePct = $null
+    $memAntesMin = $null
+    $memMin = $null
     $cierreS = $null
 
     try {
@@ -662,6 +670,15 @@ function Invoke-Sample {
                     $t90 = $curTime
                 } elseif (($null -ne $cpu90) -and ($null -eq $reposoTardePct) -and ($curTime -ge 105.0)) {
                     $reposoTardePct = (($curCpu - $cpu90) / ($curTime - $t90)) * 100.0
+                    # Memoria justo antes de minimizar y 30 s despues.
+                    $memAntesMin = Get-WorkingSetPrivateMB $tracker.ActivePids()
+                    $ventana = $tracker.FindMainWindow()
+                    [void][BenchWin.TreeTracker]::PostMinimize($ventana, $true)
+                    Start-Sleep -Seconds 30
+                    $tracker.Sample()
+                    $memMin = Get-WorkingSetPrivateMB $tracker.ActivePids()
+                    [void][BenchWin.TreeTracker]::PostMinimize($ventana, $false)
+                    Start-Sleep -Seconds 3
                 }
 
                 $prevCpu = $curCpu
@@ -704,6 +721,8 @@ function Invoke-Sample {
         pico_mb = if ($picoMb -gt 0) { [Math]::Round($picoMb, 2) } else { $null }
         reposo_pct = if ($null -ne $reposoPct) { [Math]::Round($reposoPct, 2) } else { $null }
         reposo_tarde_pct = if ($null -ne $reposoTardePct) { [Math]::Round($reposoTardePct, 2) } else { $null }
+        antes_minimizar_mb = if ($null -ne $memAntesMin) { [Math]::Round($memAntesMin, 2) } else { $null }
+        minimizada_mb = if ($null -ne $memMin) { [Math]::Round($memMin, 2) } else { $null }
         cierre_s = if ($null -ne $cierreS) { [Math]::Round($cierreS, 3) } else { $null }
     }
 }
@@ -989,6 +1008,11 @@ $vsUserData = Join-Path $vsBaseData 'user-data'
 $vsExtDir = Join-Path $vsBaseData 'extensions'
 $vsixDir = Join-Path $env:TEMP "bench-vsix-$PID"
 $obsExtDir = Join-Path $env:APPDATA "$ObsidiumId\workbench\extensions"
+if ($SinAhorro) {
+    $obsUser = Join-Path $env:APPDATA "$ObsidiumId\workbench\User"
+    New-Item -ItemType Directory -Force $obsUser | Out-Null
+    '{"obsidium.performance.reduceMemoryWhenMinimized": false}' | Set-Content (Join-Path $obsUser 'settings.json') -Encoding utf8
+}
 if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
 if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null

@@ -23,7 +23,9 @@ permissions:
   contents: read
 
 env:
-  VSCODE_COMMIT: b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97
+  # Mediano: con el repositorio de VS Code, el analizador de VS Code se queda sin memoria y no termina.
+  PROYECTO: microsoft/TypeScript
+  PROYECTO_REF: v5.9.3
   OBSIDIUM_VERSION: ${{ inputs.obsidium }}
   VSCODE_VERSION: ${{ inputs.vscode || '1.151.1' }}
 
@@ -51,10 +53,13 @@ jobs:
       # Carpeta comun que abren los dos programas en una ruta aparte.
       - uses: actions/checkout@v5
         with:
-          repository: microsoft/vscode
-          ref: ${{ env.VSCODE_COMMIT }}
+          repository: ${{ env.PROYECTO }}
+          ref: ${{ env.PROYECTO_REF }}
           path: carpeta
           fetch-depth: 1
+
+      # El perfil con extensiones abre tambien un archivo de Python.
+      - run: "'import math', 'print(math.hypot(3.0, 4.0))' | Set-Content carpeta/ejemplo.py -Encoding utf8"
 
       - name: Descargar Obsidium y VS Code
         env:
@@ -131,7 +136,7 @@ jobs:
             -VSCodeArchivo $env:VS_ARCHIVE `
             -ObsidiumVersion $env:OBS_VER `
             -VSCodeVersion $env:VS_VER `
-            -CarpetaEtiqueta "microsoft/vscode@$env:VSCODE_COMMIT" `
+            -CarpetaEtiqueta "$env:PROYECTO@$env:PROYECTO_REF" `
             -Perfil $env:PERFIL
 
       - name: Generar informe y avisos

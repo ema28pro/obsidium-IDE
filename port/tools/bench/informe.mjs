@@ -76,6 +76,20 @@ const metricas = [
 		def: 'Lo mismo entre los segundos 90 y 105, cuando ya no queda nada del arranque.',
 	},
 	{
+		campo: 'antes_minimizar_mb',
+		nombre: 'Memoria antes de minimizar',
+		unidad: 'MB',
+		dec: 1,
+		def: 'Conjunto de trabajo privado a los 105 s, justo antes de minimizar la ventana.',
+	},
+	{
+		campo: 'minimizada_mb',
+		nombre: 'Memoria minimizada',
+		unidad: 'MB',
+		dec: 1,
+		def: 'Lo mismo tras 30 s con la ventana minimizada.',
+	},
+	{
 		campo: 'cierre_s',
 		nombre: 'Cierre',
 		unidad: 's',
