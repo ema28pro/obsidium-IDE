@@ -2396,6 +2396,101 @@ fn extract_manifest_url(v: &Json) -> Option<String> {
     None
 }
 
+/// El resto de campos de `toExtension` de VS Code. La lista de extensiones los da por presentes:
+/// sin `tags`, por ejemplo, falla a mitad de dibujar la fila.
+fn add_gallery_details(out: &mut Json, raw_ext: &Json, version: &Json) {
+    let text = |key: &str| raw_ext.get(key).and_then(Json::as_str);
+    let list = |key: &str| raw_ext.get(key).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
+    let statistic = |name: &str| {
+        raw_ext
+            .get("statistics")
+            .and_then(Json::as_array)
+            .and_then(|all| all.iter().find(|s| s["statisticName"] == name))
+            .and_then(|s| s.get("value").cloned())
+            .unwrap_or_else(|| json!(0))
+    };
+    out["description"] = json!(text("shortDescription").unwrap_or_default());
+    out["installCount"] = statistic("install");
+    out["rating"] = statistic("averagerating");
+    out["ratingCount"] = statistic("ratingcount");
+    out["categories"] = list("categories");
+    out["tags"] = list("tags");
+    out["releaseDate"] = json!(text("releaseDate").and_then(iso_to_millis));
+    out["lastUpdated"] = json!(text("lastUpdated").and_then(iso_to_millis));
+    out["preview"] = json!(text("flags").is_some_and(|flags| flags.contains("preview")));
+    if let Some(domain) = raw_ext["publisher"]["domain"].as_str().filter(|d| !d.is_empty()) {
+        let verified = raw_ext["publisher"]["isDomainVerified"].as_bool().unwrap_or(false);
+        out["publisherDomain"] = json!({ "link": domain, "verified": verified });
+    }
+    for (field, key) in [
+        ("publisherSponsorLink", "Microsoft.VisualStudio.Code.SponsorLink"),
+        ("supportLink", "Microsoft.VisualStudio.Services.Links.Support"),
+    ] {
+        if let Some(link) = raw_version_prop(version, key).filter(|l| !l.is_empty()) {
+            out[field] = json!(link);
+        }
+    }
+
+    let platform = version
+        .get("targetPlatform")
+        .and_then(Json::as_str)
+        .map(|tp| format!("?targetPlatform={tp}"))
+        .unwrap_or_default();
+    let files = version.get("files").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default();
+    let asset = |kind: &str| -> Json {
+        if !files.iter().any(|f| f["assetType"] == kind) {
+            return Json::Null;
+        }
+        let Some(base) = version.get("assetUri").and_then(Json::as_str) else { return Json::Null };
+        let fallback = version.get("fallbackAssetUri").and_then(Json::as_str).unwrap_or(base);
+        json!({ "uri": format!("{base}/{kind}{platform}"), "fallbackUri": format!("{fallback}/{kind}{platform}") })
+    };
+    for (field, kind) in [
+        ("manifest", "Microsoft.VisualStudio.Code.Manifest"),
+        ("readme", "Microsoft.VisualStudio.Services.Content.Details"),
+        ("changelog", "Microsoft.VisualStudio.Services.Content.Changelog"),
+        ("license", "Microsoft.VisualStudio.Services.Content.License"),
+        ("icon", "Microsoft.VisualStudio.Services.Icons.Default"),
+        ("signature", "Microsoft.VisualStudio.Services.VsixSignature"),
+    ] {
+        out["assets"][field] = asset(kind);
+    }
+    out["isSigned"] = json!(!out["assets"]["signature"].is_null());
+    out["assets"]["repository"] = raw_version_prop(version, "Microsoft.VisualStudio.Services.Links.Source")
+        .filter(|uri| uri.contains(".git"))
+        .map_or(Json::Null, |uri| json!({ "uri": uri, "fallbackUri": uri }));
+    let translation = "Microsoft.VisualStudio.Code.Translation.";
+    out["assets"]["coreTranslations"] = files
+        .iter()
+        .filter_map(|f| f["assetType"].as_str())
+        .filter_map(|kind| kind.strip_prefix(translation).map(|lang| json!([lang, asset(kind)])))
+        .collect();
+
+    for (field, key) in [
+        ("dependencies", "Microsoft.VisualStudio.Code.ExtensionDependencies"),
+        ("extensionPack", "Microsoft.VisualStudio.Code.ExtensionPack"),
+        ("enabledApiProposals", "Microsoft.VisualStudio.Code.EnabledApiProposals"),
+        ("localizedLanguages", "Microsoft.VisualStudio.Code.LocalizedLanguages"),
+    ] {
+        let value = raw_version_prop(version, key).unwrap_or_default();
+        out["properties"][field] = value.split(',').filter(|v| !v.is_empty()).collect();
+    }
+    if let Some(value) = raw_version_prop(version, "Microsoft.VisualStudio.Code.ExecutesCode") {
+        out["properties"]["executesCode"] = json!(value == "true");
+    }
+}
+
+/// `2025-09-01T12:34:56.789Z` a milisegundos desde 1970, como `Date.parse`.
+fn iso_to_millis(date: &str) -> Option<i64> {
+    let number = |range: std::ops::Range<usize>| date.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let seconds = number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
+    // Dias desde 1970 con el anio contado desde marzo, para que el dia bisiesto quede al final.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + day - 719_469;
+    Some((days * 86_400 + seconds) * 1000)
+}
+
 fn resolve_compatible_gallery_version(
     raw_ext: &Json,
     preferred_platform: &str,
@@ -2561,7 +2656,7 @@ fn resolve_compatible_gallery_version(
             identifier.insert("uuid".into(), Json::String(uuid.to_owned()));
         }
 
-        return Ok(json!({
+        let mut gallery_ext = json!({
             "type": "gallery",
             "identifier": Json::Object(identifier),
             "name": ext_name,
@@ -2580,7 +2675,9 @@ fn resolve_compatible_gallery_version(
                 "isPreReleaseVersion": is_pre,
                 "engine": engine.unwrap_or_default(),
             }
-        }));
+        });
+        add_gallery_details(&mut gallery_ext, raw_ext, chosen);
+        return Ok(gallery_ext);
     }
 
     Err(IpcError::new(
@@ -3465,6 +3562,40 @@ mod tests {
         assert!(ctrl["malicious"].as_array().unwrap().is_empty());
         assert!(ctrl["deprecated"].as_object().unwrap().is_empty());
         assert!(ctrl["search"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn la_ficha_de_un_acompanante_trae_todo_lo_que_dibuja_la_lista() {
+        let raw = json!({
+            "extensionId": "u", "extensionName": "tags", "displayName": "Cell Tags",
+            "shortDescription": "Etiquetas", "flags": "public, preview",
+            "publisher": { "publisherName": "ms", "displayName": "Microsoft", "publisherId": "p" },
+            "categories": ["Notebooks"], "lastUpdated": "2024-02-29T12:00:01.5Z",
+            "statistics": [{ "statisticName": "install", "value": 7 }],
+            "versions": [{
+                "version": "1.0.0", "assetUri": "https://x/a", "fallbackAssetUri": "https://x/b",
+                "files": [
+                    { "assetType": "Microsoft.VisualStudio.Services.Icons.Default", "source": "https://x/i" },
+                    { "assetType": "Microsoft.VisualStudio.Services.VSIXPackage", "source": "https://x/v" }
+                ],
+                "properties": [
+                    { "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.50.0" },
+                    { "key": "Microsoft.VisualStudio.Code.ExtensionDependencies", "value": "a.b,c.d" }
+                ]
+            }]
+        });
+        let g = resolve_compatible_gallery_version(&raw, "win32-x64", false, "1.100.0", None, &MockGallery::default()).unwrap();
+        assert_eq!(g["description"], "Etiquetas");
+        assert_eq!(g["categories"], json!(["Notebooks"]));
+        assert_eq!(g["tags"], json!([]));
+        assert_eq!(g["installCount"], 7);
+        assert_eq!(g["preview"], true);
+        assert_eq!(g["lastUpdated"], 1_709_208_001_000i64);
+        assert_eq!(g["assets"]["icon"]["uri"], "https://x/a/Microsoft.VisualStudio.Services.Icons.Default");
+        assert_eq!(g["assets"]["readme"], Json::Null);
+        assert_eq!(g["properties"]["dependencies"], json!(["a.b", "c.d"]));
+        assert_eq!(g["properties"]["extensionPack"], json!([]));
+        assert_eq!(g["isSigned"], false);
     }
 
     #[derive(Default)]

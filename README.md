@@ -80,6 +80,13 @@ cargo run -p obsidium -- C:/ruta/de/la/carpeta
 ([instalador.yml](.github/workflows/instalador.yml)), con todo lo que necesita
 para funcionar en otra PC: lo instala en una máquina limpia y comprueba que abre.
 
+### Publicar una versión
+
+Cada cambio va en una rama con su PR a `main`. GitHub lo compila y lo prueba, y deja
+el instalador en la ejecución. Al fusionarlo publica el
+[release](https://github.com/ema28pro/obsidium-IDE/releases) si la versión es nueva.
+Para subirla: `npm version 0.1.2 --no-git-tag-version`.
+
 `out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
 
 4. Opcional: `bun port/tools/build/extract-vendor.mjs [--check]` copia a
