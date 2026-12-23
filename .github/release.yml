@@ -1,0 +1,9 @@
+# Apartados de las notas del release, segun las etiquetas de cada PR.
+changelog:
+  categories:
+    - title: Novedades
+      labels: [enhancement]
+    - title: Arreglos
+      labels: [bug]
+    - title: Otros cambios
+      labels: ['*']
