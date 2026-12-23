@@ -131,14 +131,13 @@ const openQuickOpenFile = async (relPath) => {
 		return r.width > 0 && r.height > 0;
 	})()`);
 
-	for (let attempt = 0; attempt < 2; attempt++) {
-		await clickExpr(`document.querySelector('.monaco-workbench')`, 3);
-		await sleep(150);
-		await pressKey('p', 'KeyP', 80, 2);
-		const opened = await until('Quick Open', 4, isQuickOpenVisible, 150).catch(() => false);
-		if (opened) { break; }
-		if (attempt === 1) { throw new Error(`No se abrio Quick Open para ${relPath}`); }
-	}
+	// Alterna Ctrl+P con el buscador de la barra de titulo por si una de las dos vias se pierde.
+	let attempt = 0;
+	await until(`Quick Open para ${relPath}`, 40, async () => {
+		if (attempt++ % 2 === 0) { await pressKey('p', 'KeyP', 80, 2); }
+		else { await clickExpr(`document.querySelector('.command-center .command-center-center')`, 1); }
+		return until('Quick Open', 3, isQuickOpenVisible, 150);
+	});
 
 	const currentVal = await ev(`document.querySelector(${JSON.stringify(quickInputSelector)})?.value || ''`);
 	if (currentVal) {
@@ -209,36 +208,24 @@ try {
 		return false;
 	})()`), 250).catch(() => 'none');
 
-	let trusted = trigger === 'none';
-	if (trigger === 'modal') {
-		trusted = await clickExpr(
-			`[...document.querySelectorAll('.monaco-button, a.monaco-text-button')].find(e => /Yes, I trust|Si, confio/i.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0)`,
-			5
-		);
-		await sleep(1500);
+	// En la pantalla pequena de GitHub el boton queda fuera de la vista: se pulsa por codigo, no por posicion.
+	const button = (re) => `[...document.querySelectorAll('.monaco-button, a.monaco-text-button, a.action-label')].find(e => ${re}.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0)`;
+	const restricted = `[...document.querySelectorAll('.statusbar-item a')].find(e => /Restricted Mode|Modo restringido/i.test(e.textContent) && e.getBoundingClientRect().width > 0)`;
+	const modal = `document.querySelector('.monaco-modal-editor-block')?.getBoundingClientRect().width > 0`;
+	if (trigger !== 'none') {
+		await until('salida de modo restringido', 45, async () => {
+			await ev(`(${button('/Yes, I trust|S[ií], conf[ií]o/i')} || ${button('/^(Trust|Confiar)$/i')} || (${modal} ? null : ${restricted}))?.click()`);
+			await sleep(1500);
+			return ev(`!${restricted} && !${button('/Yes, I trust|S[ií], conf[ií]o/i')}`);
+		});
+		await until('cierre del editor de confianza', 15, async () => {
+			if (!await ev(modal)) { return true; }
+			await pressKey('Escape', 'Escape', 27);
+			await sleep(500);
+			return !await ev(modal);
+		});
 	}
-
-	// Si sigue en modo restringido (o entro directo por la barra de estado), confia desde el editor de confianza.
-	const stillRestricted = await ev(
-		`[...document.querySelectorAll('.statusbar-item')].some(e => /Restricted Mode|Modo restringido/i.test(e.textContent) && e.getBoundingClientRect().width > 0)`
-	);
-	if (stillRestricted) {
-		const opened = await clickExpr(
-			`[...document.querySelectorAll('.statusbar-item a, .statusbar-item')].find(e => /Restricted Mode|Modo restringido/i.test(e.textContent) && e.getBoundingClientRect().width > 0)`,
-			5
-		);
-		if (opened) {
-			await sleep(800);
-			trusted = await clickExpr(
-				`[...document.querySelectorAll('.monaco-button, a.monaco-text-button, a.action-label')].find(e => /^Trust$|^Confiar$/i.test(e.textContent.trim()) && e.getBoundingClientRect().width > 0)`,
-				6
-			);
-		}
-	}
-
-	await until('salida de modo restringido', 15, () => ev(
-		`![...document.querySelectorAll('.statusbar-item')].some(e => /Restricted Mode|Modo restringido/i.test(e.textContent) && e.getBoundingClientRect().width > 0)`
-	));
+	const trusted = true;
 
 	// Espera a que terminen de arrancar las extensiones y se guarde la confianza en disco.
 	await sleep(3000);
