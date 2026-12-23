@@ -1,20 +1,24 @@
 name: Instalador
 
 # Compila Obsidium para Windows desde cero y crea el instalador y la version portatil.
-# A mano o en la rama `compilacion`: quedan como archivos de la ejecucion. Con una etiqueta v*: van a un borrador de release,
-# que se publica a mano cuando este probado.
+# En un PR: compila, prueba y deja el instalador como archivo de la ejecucion.
+# Al fusionar en main: ademas publica el release, si la version de package.json es nueva.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md']
   push:
-    branches: [compilacion]
-    tags: ['v*']
+    branches: [main]
+    paths-ignore: ['**.md']
 
 permissions:
   contents: read
 
 concurrency:
   group: instalador-${{ github.ref }}
-  cancel-in-progress: true
+  # En main no: cortaria un release a medias.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # El commit de VS Code 1.151.0 sobre el que se aplican los parches.
@@ -48,6 +52,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      nueva: ${{ steps.version.outputs.nueva }}
     defaults:
       run:
         shell: bash
@@ -56,11 +63,18 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Comprobar la version
+        id: version
         run: |
-          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          version=$(node -p "require('./package.json').version")
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::La etiqueta $GITHUB_REF_NAME no coincide con la version $version"; exit 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -z "$tags" ]; then
+            echo "nueva=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Version::Al fusionar en main se publica Obsidium $version"
+          else
+            echo "nueva=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Version::Obsidium $version ya esta publicada: para otro release, sube la version de package.json"
           fi
 
       - uses: actions/checkout@v5
@@ -154,9 +168,9 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  borrador:
+  release:
     needs: [windows, pruebas]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && needs.windows.outputs.nueva == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -167,4 +181,7 @@ jobs:
           path: entrega
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" entrega/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Obsidium ${GITHUB_REF_NAME#v}"
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          gh release create "v$VERSION" entrega/Obsidium-* entrega/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "Obsidium $VERSION"
