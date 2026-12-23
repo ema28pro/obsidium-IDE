@@ -14,7 +14,6 @@ param(
     [string]$Perfil = 'sin-extensiones',
     [int]$Vueltas = 5,
     [string]$JsExe = '',
-    [switch]$SinAhorro,
     [switch]$EnMiPC
 )
 
@@ -1008,11 +1007,6 @@ $vsUserData = Join-Path $vsBaseData 'user-data'
 $vsExtDir = Join-Path $vsBaseData 'extensions'
 $vsixDir = Join-Path $env:TEMP "bench-vsix-$PID"
 $obsExtDir = Join-Path $env:APPDATA "$ObsidiumId\workbench\extensions"
-if ($SinAhorro) {
-    $obsUser = Join-Path $env:APPDATA "$ObsidiumId\workbench\User"
-    New-Item -ItemType Directory -Force $obsUser | Out-Null
-    '{"obsidium.performance.reduceMemoryWhenMinimized": false}' | Set-Content (Join-Path $obsUser 'settings.json') -Encoding utf8
-}
 if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
 if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null

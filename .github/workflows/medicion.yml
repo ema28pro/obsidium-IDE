@@ -155,6 +155,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Fallo grafico.mjs' }
           Get-Content $informe -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
+      # Los datos de cada vuelta, para rehacer el grafico sin descargar el archivo.
+      - name: Publicar los datos
+        if: always()
+        run: |
+          $json = Join-Path $env:BENCH_OUT 'resultados.json'
+          if (Test-Path $json) {
+            node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log('::notice title=Datos::'+JSON.stringify(d))" $json
+          }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:

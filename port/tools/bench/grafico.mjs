@@ -16,7 +16,7 @@ const vs = data.programas.vscode;
 
 const metricas = [
 	{ campo: 'memoria_mb', titulo: 'Memoria a los 60 s', unidad: 'MB', dec: 0 },
-	{ campo: 'pico_mb', titulo: 'Pico de memoria', unidad: 'MB', dec: 0 },
+	{ campo: 'minimizada_mb', titulo: 'Memoria con la ventana minimizada', unidad: 'MB', dec: 0 },
 	{ campo: 'cpu_s', titulo: 'Procesador hasta quedar listo', unidad: 's', dec: 2 },
 	{ campo: 'lista_s', titulo: 'Tiempo hasta quedar listo', unidad: 's', dec: 2 },
 	{ campo: 'ventana_s', titulo: 'Primera ventana', unidad: 's', dec: 2 },
