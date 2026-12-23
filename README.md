@@ -48,7 +48,9 @@ Obsidium no es Visual Studio Code y no está afiliado a Microsoft.
 Descarga la [última versión](https://github.com/ema28pro/obsidium-IDE/releases/latest):
 
 - **`Obsidium-…-instalador.exe`**: se instala para tu usuario, sin permisos de administrador. Deja elegir el motor
-  de extensiones (Bun o Node) y si incluir Copilot y Mermaid.
+  de extensiones (Bun o Node), si incluir Copilot y Mermaid, y si traer los ajustes, atajos y extensiones de otro
+  editor compatible: VS Code, VSCodium, Cursor, Windsurf, Antigravity, Trae, Kiro o Positron. No copia cuentas ni
+  contraseñas.
 - **`Obsidium-…-sin-instalar.7z`**: se descomprime y se abre.
 
 El instalador todavía no está firmado, así que Windows puede avisar de que no reconoce la aplicación. `SHA256SUMS.txt`
@@ -75,7 +77,7 @@ Ventana de Tauri v2 (WebView2)
         │ WebSocket en 127.0.0.1, con un token por arranque
         ▼
   Servidor en Rust: crates/workbench-server
-        ├─ archivos y watcher        crates/rscode-files
+        ├─ archivos                  un solo vigilante de cambios por ventana (notify)
         ├─ búsqueda                  crates/rscode-search
         ├─ terminal                  portable-pty
         ├─ extensiones y ajustes     crates/rscode-{exthost,config,storage}
@@ -97,19 +99,28 @@ Ventana de Tauri v2 (WebView2)
 
 ## Estado
 
-En desarrollo. Comprobado:
+En desarrollo. Funciona:
 
-- La ventana de Tauri abre el workbench con el servidor en Rust y una sola barra
-  de título. Al cerrarla no quedan procesos abiertos.
-- Se abre la carpeta indicada como argumento, se editan archivos y se ven los
-  cambios hechos desde fuera.
-- El terminal funciona con PowerShell; faltan cmd y Git Bash.
-- Git muestra la rama y TypeScript subraya los errores.
-- Las extensiones se buscan e instalan desde el panel (probado con Rainbow CSV).
+- **Ventana:** abre la carpeta indicada, tiene una sola barra de título y al cerrarla no quedan procesos abiertos.
+  Los enlaces externos se abren en el navegador.
+- **Archivos:** se editan y se ven al momento los cambios hechos desde fuera.
+- **Terminal:** PowerShell, Símbolo del sistema y Git Bash.
+- **Git y lenguajes:** Git muestra la rama y los cambios, y TypeScript subraya los errores.
+- **Extensiones:** se buscan e instalan desde el panel, con Open VSX como tienda. Las recomendadas
+  dependen de los archivos que se abren.
+- **Inicio:** la barra de estado avisa mientras cargan la cuenta, Git y las extensiones.
 
-Falta probar, entre otras cosas, las extensiones de IA completas (Claude Code,
-Antigravity, OpenCode). La lista de riesgos y su estado está en
-[docs/LECCIONES.md](docs/LECCIONES.md), y las fases en [docs/PLAN.md](docs/PLAN.md).
+Falta comprobar en la aplicación instalada:
+
+- Las extensiones de IA completas: Claude Code, Antigravity y OpenCode.
+- Importar desde otro editor con una configuración real.
+
+Fallo conocido: al preparar por partes los cambios de un archivo en Git, el segundo fragmento puede no quedar
+preparado.
+
+La lista de riesgos y su estado está en [docs/LECCIONES.md](docs/LECCIONES.md), y las fases en
+[docs/PLAN.md](docs/PLAN.md). Los cambios de cada versión están en
+[Releases](https://github.com/ema28pro/obsidium-IDE/releases).
 
 ## Hoja de ruta
 
@@ -157,7 +168,7 @@ instalador en la ejecución. Fusionarlo **no** publica nada: los cambios se acum
 
 Para publicar el [release](https://github.com/ema28pro/obsidium-IDE/releases): **Run workflow**
 sobre `main` en [Instalador](https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml).
-La versión sube sola (0.1.2 → 0.1.3) y las notas listan los PR incluidos. Para elegir otra, un PR con
+La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR incluidos. Para elegir otra, un PR con
 `npm version 0.2.0 --no-git-tag-version`: ese se publica al fusionarlo.
 
 `out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
@@ -174,7 +185,7 @@ crates/
                      (entorno, archivos, terminal, extensiones)
   rscode-exthost/    lado padre del extension host: PersistentProtocol, RPC
                      y pipes con nombre de Windows
-  rscode-files/      servicio de archivos y watcher
+  rscode-files/      utilidades de archivos que usan la búsqueda y el extension host
   rscode-search/     búsqueda full-text (grep-regex / grep-searcher)
   rscode-config/     ajustes (settings.json de usuario y de espacio de trabajo)
   rscode-storage/    almacenamiento (state.vscdb)
@@ -208,9 +219,9 @@ Studio Code instalado en `%LOCALAPPDATA%\Programs\Microsoft VS Code`, Edge, y el
 binario `workbench-server` compilado en modo debug dentro de `OBSIDIUM_ROOT` (por
 defecto, la ruta fijada en `run.mjs`).
 
-## Capturas
+### Imágenes del README
 
-Las del README se generan con un perfil vacío, al doble de resolución:
+Se generan con un perfil vacío, al doble de resolución:
 
 ```bash
 OBSIDIUM_ROOT=C:/ruta/con/los/builds bun port/tools/readme/capturas.mjs
