@@ -447,5 +447,289 @@
       ]
     }
   ],
-  "name": "obsidium"
+  "name": "obsidium",
+  "extensionRecommendations": {
+    "ms-python.python": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.py}", "important": true },
+        { "languages": [ "python" ], "important": true }
+      ]
+    },
+    "ms-toolsai.jupyter": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.ipynb}", "important": true }
+      ]
+    },
+    "charliermarsh.ruff": {
+      "onFileOpen": [
+        { "pathGlob": "{**/ruff.toml,**/pyproject.toml}", "important": false }
+      ]
+    },
+    "rust-lang.rust-analyzer": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.rs,**/Cargo.toml}", "important": true },
+        { "languages": [ "rust" ], "important": true }
+      ]
+    },
+    "tamasfe.even-better-toml": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.toml}", "important": false }
+      ]
+    },
+    "golang.Go": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.go,**/go.mod}", "important": true },
+        { "languages": [ "go" ], "important": true }
+      ]
+    },
+    "redhat.java": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.java}", "important": true },
+        { "languages": [ "java" ], "important": true }
+      ]
+    },
+    "vscjava.vscode-java-debug": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.java}", "important": false }
+      ]
+    },
+    "vscjava.vscode-maven": {
+      "onFileOpen": [
+        { "pathGlob": "{**/pom.xml}", "important": false }
+      ]
+    },
+    "vscjava.vscode-gradle": {
+      "onFileOpen": [
+        { "pathGlob": "{**/build.gradle,**/build.gradle.kts}", "important": false }
+      ]
+    },
+    "fwcd.kotlin": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.kt,**/*.kts}", "important": true }
+      ]
+    },
+    "llvm-vs-code-extensions.vscode-clangd": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.c,**/*.cpp,**/*.cc,**/*.h,**/*.hpp}", "important": true },
+        { "languages": [ "c", "cpp" ], "important": true }
+      ]
+    },
+    "ms-vscode.cmake-tools": {
+      "onFileOpen": [
+        { "pathGlob": "{**/CMakeLists.txt,**/*.cmake}", "important": true }
+      ]
+    },
+    "muhammad-sammy.csharp": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.cs,**/*.csproj,**/*.sln}", "important": true },
+        { "languages": [ "csharp" ], "important": true }
+      ]
+    },
+    "bmewburn.vscode-intelephense-client": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.php}", "important": true },
+        { "languages": [ "php" ], "important": true }
+      ]
+    },
+    "xdebug.php-debug": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.php}", "important": false }
+      ]
+    },
+    "Shopify.ruby-lsp": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.rb,**/Gemfile}", "important": true },
+        { "languages": [ "ruby" ], "important": true }
+      ]
+    },
+    "Dart-Code.dart-code": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.dart}", "important": true }
+      ]
+    },
+    "Dart-Code.flutter": {
+      "onFileOpen": [
+        { "pathGlob": "{**/pubspec.yaml}", "important": false }
+      ]
+    },
+    "Vue.volar": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.vue}", "important": true }
+      ]
+    },
+    "svelte.svelte-vscode": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.svelte}", "important": true }
+      ]
+    },
+    "astro-build.astro-vscode": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.astro}", "important": true }
+      ]
+    },
+    "Angular.ng-template": {
+      "onFileOpen": [
+        { "pathGlob": "{**/angular.json,**/*.component.ts,**/*.component.html}", "important": true }
+      ]
+    },
+    "dbaeumer.vscode-eslint": {
+      "onFileOpen": [
+        { "pathGlob": "{**/.eslintrc*,**/eslint.config.*,**/package.json}", "important": false }
+      ]
+    },
+    "esbenp.prettier-vscode": {
+      "onFileOpen": [
+        { "pathGlob": "{**/.prettierrc*,**/prettier.config.*}", "important": false }
+      ]
+    },
+    "biomejs.biome": {
+      "onFileOpen": [
+        { "pathGlob": "{**/biome.json,**/biome.jsonc}", "important": false }
+      ]
+    },
+    "bradlc.vscode-tailwindcss": {
+      "onFileOpen": [
+        { "pathGlob": "{**/tailwind.config.*}", "important": true }
+      ]
+    },
+    "Prisma.prisma": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.prisma}", "important": true }
+      ]
+    },
+    "GraphQL.vscode-graphql": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.graphql,**/*.gql}", "important": true }
+      ]
+    },
+    "ms-azuretools.vscode-containers": {
+      "onFileOpen": [
+        { "pathGlob": "{**/Dockerfile,**/Containerfile,**/docker-compose*.yml,**/compose.yaml}", "important": true },
+        { "languages": [ "dockerfile" ], "important": true }
+      ]
+    },
+    "ms-kubernetes-tools.vscode-kubernetes-tools": {
+      "onFileOpen": [
+        { "pathGlob": "{**/Chart.yaml}", "important": false }
+      ]
+    },
+    "hashicorp.terraform": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.tf,**/*.tfvars}", "important": true }
+      ]
+    },
+    "redhat.vscode-yaml": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.yaml,**/*.yml}", "important": false }
+      ]
+    },
+    "redhat.vscode-xml": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.xml}", "important": false }
+      ]
+    },
+    "GitHub.vscode-github-actions": {
+      "onFileOpen": [
+        { "pathGlob": "{**/.github/workflows/*.yml,**/.github/workflows/*.yaml}", "important": false }
+      ]
+    },
+    "ms-vscode.powershell": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.ps1,**/*.psm1}", "important": true },
+        { "languages": [ "powershell" ], "important": true }
+      ]
+    },
+    "timonwong.shellcheck": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.sh}", "important": false }
+      ]
+    },
+    "sumneko.lua": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.lua}", "important": true },
+        { "languages": [ "lua" ], "important": true }
+      ]
+    },
+    "ziglang.vscode-zig": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.zig}", "important": true }
+      ]
+    },
+    "elixir-lsp.elixir-ls": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.ex,**/*.exs}", "important": true }
+      ]
+    },
+    "haskell.haskell": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.hs}", "important": true }
+      ]
+    },
+    "julialang.language-julia": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.jl}", "important": true },
+        { "languages": [ "julia" ], "important": true }
+      ]
+    },
+    "REditorSupport.r": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.r,**/*.R,**/*.rmd}", "important": true },
+        { "languages": [ "r" ], "important": true }
+      ]
+    },
+    "James-Yu.latex-workshop": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.tex}", "important": true },
+        { "languages": [ "latex" ], "important": true }
+      ]
+    },
+    "myriad-dreamin.tinymist": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.typ}", "important": true }
+      ]
+    },
+    "mechatroner.rainbow-csv": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.csv,**/*.tsv}", "important": false }
+      ]
+    },
+    "DavidAnson.vscode-markdownlint": {
+      "onFileOpen": [
+        { "pathGlob": "{**/.markdownlint*}", "important": false }
+      ]
+    },
+    "tomoki1207.pdf": {
+      "onFileOpen": [
+        { "pathGlob": "{**/*.pdf}", "important": false }
+      ]
+    },
+    "nefrob.vscode-just-syntax": {
+      "onFileOpen": [
+        { "pathGlob": "{**/justfile,**/Justfile}", "important": false }
+      ]
+    }
+  },
+  "keymapExtensionTips": [
+    "vscodevim.vim",
+    "k--kato.intellij-idea-keybindings",
+    "ms-vscode.sublime-keybindings",
+    "ms-vscode.atom-keybindings",
+    "ms-vscode.notepadplusplus-keybindings",
+    "tuttieee.emacs-mcx",
+    "alphabotsec.vscode-eclipse-keybindings"
+  ],
+  "languageExtensionTips": [
+    "ms-python.python",
+    "rust-lang.rust-analyzer",
+    "golang.Go",
+    "redhat.java",
+    "llvm-vs-code-extensions.vscode-clangd",
+    "muhammad-sammy.csharp",
+    "bmewburn.vscode-intelephense-client",
+    "Shopify.ruby-lsp",
+    "Dart-Code.dart-code",
+    "Vue.volar",
+    "ms-vscode.powershell",
+    "julialang.language-julia"
+  ]
 }
