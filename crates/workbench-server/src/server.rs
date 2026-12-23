@@ -333,10 +333,10 @@ impl Shared {
         let mut reader = BufReader::with_capacity(64 * 1024, stream);
         while let Some(request) = Request::read(&mut reader)? {
             // El Host fijo frena el DNS rebinding. Las webviews usan <uuid>.localhost para
-            // quedar en otro origen, y ahi solo se sirven estaticos.
+            // quedar en otro origen (`localhost` a secas, la de Antigravity), y ahi solo se sirven estaticos.
             let host = request.header("host").unwrap_or("").to_owned();
             let main_host = host == self.authority();
-            let webview_host = host.strip_suffix(&format!(":{}", self.port)).is_some_and(|h| h.ends_with(".localhost"));
+            let webview_host = host.strip_suffix(&format!(":{}", self.port)).is_some_and(|h| h == "localhost" || h.ends_with(".localhost"));
             if !main_host && !webview_host {
                 return http::respond(&mut writer, "403 Forbidden", &[("Connection", "close")], b"Host no permitido");
             }
