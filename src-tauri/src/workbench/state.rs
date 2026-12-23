@@ -11,6 +11,14 @@ pub const MAX_ZOOM_LEVEL: i32 = 8;
 pub const MIN_WIDTH: u32 = 700;
 pub const MIN_HEIGHT: u32 = 500;
 pub const DEFAULT_THEME_BG: &str = "#1f1f1f";
+pub const DEFAULT_INACTIVE_MINUTES: u32 = 5;
+pub const MIN_INACTIVE_MINUTES: u32 = 1;
+pub const MAX_INACTIVE_MINUTES: u32 = 120;
+
+/// Limita los minutos de inactividad al rango permitido (1..=120).
+pub fn clamp_inactive_minutes(minutes: u32) -> u32 {
+    minutes.clamp(MIN_INACTIVE_MINUTES, MAX_INACTIVE_MINUTES)
+}
 
 /// Valida y convierte un color hexadecimal `#rrggbb` a `(r, g, b)`.
 pub fn parse_hex_color(raw: &str) -> Option<(u8, u8, u8)> {
@@ -150,6 +158,10 @@ impl WindowEntry {
 pub struct PerformanceSettings {
     #[serde(default = "default_true")]
     pub reduce_memory_when_minimized: bool,
+    #[serde(default = "default_true")]
+    pub reduce_memory_when_inactive: bool,
+    #[serde(default = "default_inactive_minutes")]
+    pub inactive_minutes: u32,
     #[serde(default)]
     pub software_rasterization: bool,
     #[serde(default)]
@@ -160,6 +172,8 @@ impl Default for PerformanceSettings {
     fn default() -> Self {
         Self {
             reduce_memory_when_minimized: true,
+            reduce_memory_when_inactive: true,
+            inactive_minutes: DEFAULT_INACTIVE_MINUTES,
             software_rasterization: false,
             compact_js_memory: false,
         }
@@ -211,6 +225,10 @@ fn default_version() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_inactive_minutes() -> u32 {
+    DEFAULT_INACTIVE_MINUTES
 }
 
 /// Normaliza una ruta o URI de carpeta a una clave estable por ventana.
@@ -287,13 +305,14 @@ pub struct StateStore {
 
 impl StateStore {
     pub fn load(path: PathBuf) -> Self {
-        let data = fs::read_to_string(&path)
+        let mut data = fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<StateFile>(&text).ok())
             .unwrap_or_else(|| StateFile {
                 version: 1,
                 ..StateFile::default()
             });
+        data.performance.inactive_minutes = clamp_inactive_minutes(data.performance.inactive_minutes);
         Self {
             path,
             data: Mutex::new(data),
@@ -359,7 +378,8 @@ impl StateStore {
         self.data.lock().unwrap_or_else(|e| e.into_inner()).performance
     }
 
-    pub fn set_performance(&self, performance: PerformanceSettings) {
+    pub fn set_performance(&self, mut performance: PerformanceSettings) {
+        performance.inactive_minutes = clamp_inactive_minutes(performance.inactive_minutes);
         self.update(|data| data.performance = performance);
     }
 
@@ -576,6 +596,8 @@ mod tests {
             store.performance(),
             PerformanceSettings {
                 reduce_memory_when_minimized: true,
+                reduce_memory_when_inactive: true,
+                inactive_minutes: 5,
                 software_rasterization: false,
                 compact_js_memory: false,
             }
@@ -583,13 +605,19 @@ mod tests {
         assert_eq!(store.active_performance(), None);
         assert_eq!(store.get("/c:/repo").zoom, 1);
 
-        // Archivo con campo parcial conserva los defectos en los faltantes.
-        fs::write(&path, r#"{"version":1,"performance":{"software_rasterization":true}}"#).unwrap();
+        // Archivo con campo parcial conserva los defectos en los faltantes y acota minutos fuera de rango.
+        fs::write(
+            &path,
+            r#"{"version":1,"performance":{"software_rasterization":true,"inactive_minutes":0}}"#,
+        )
+        .unwrap();
         let partial = StateStore::load(path);
         assert_eq!(
             partial.performance(),
             PerformanceSettings {
                 reduce_memory_when_minimized: true,
+                reduce_memory_when_inactive: true,
+                inactive_minutes: 1,
                 software_rasterization: true,
                 compact_js_memory: false,
             }
@@ -611,6 +639,8 @@ mod tests {
         // El usuario cambia ajustes mientras la primera instancia sigue abierta.
         first.set_performance(PerformanceSettings {
             reduce_memory_when_minimized: false,
+            reduce_memory_when_inactive: false,
+            inactive_minutes: 10,
             software_rasterization: true,
             compact_js_memory: true,
         });
