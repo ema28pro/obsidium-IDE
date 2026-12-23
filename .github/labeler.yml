@@ -13,7 +13,7 @@
       - any-glob-to-any-file: ['src-tauri/installer/**', 'src-tauri/tauri.instalador.conf.json']
 "area: pruebas":
   - changed-files:
-      - any-glob-to-any-file: ['port/tools/e2e/**', 'port/tools/parity/**', 'crates/*/tests/**']
+      - any-glob-to-any-file: ['port/tools/e2e/**', 'port/tools/parity/**', 'port/tools/bench/**', 'crates/*/tests/**']
 "area: ci":
   - changed-files:
       - any-glob-to-any-file: ['.github/**']
@@ -22,7 +22,7 @@ dependencias:
       - any-glob-to-any-file: ['**/Cargo.toml', 'Cargo.lock', 'package-lock.json']
 documentation:
   - changed-files:
-      - all-globs-to-all-files: ['{docs/**,*.md,NOTICE.txt}']
+      - any-glob-to-any-file: ['docs/**', '*.md', 'NOTICE.txt']
 # Por el nombre de la rama: fix/... y feat/...
 bug:
   - head-branch: ['^fix/']
