@@ -1,0 +1,156 @@
+name: Medicion
+
+on:
+  workflow_dispatch:
+    inputs:
+      obsidium:
+        description: 'Version de Obsidium (vacio = ultimo release)'
+        required: false
+        default: ''
+        type: string
+      vscode:
+        description: 'Version de VS Code'
+        required: false
+        default: '1.151.1'
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - 'port/tools/bench/**'
+      - '.github/workflows/medicion.yml'
+
+permissions:
+  contents: read
+
+env:
+  VSCODE_COMMIT: b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97
+  OBSIDIUM_VERSION: ${{ inputs.obsidium }}
+  VSCODE_VERSION: ${{ inputs.vscode || '1.151.1' }}
+
+jobs:
+  medir:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        perfil: [sin-extensiones, con-extensiones]
+    concurrency:
+      group: medicion-${{ github.ref }}-${{ matrix.perfil }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v5
+        with:
+          path: repo
+
+      # Carpeta comun que abren los dos programas en una ruta aparte.
+      - uses: actions/checkout@v5
+        with:
+          repository: microsoft/vscode
+          ref: ${{ env.VSCODE_COMMIT }}
+          path: carpeta
+          fetch-depth: 1
+
+      - name: Descargar Obsidium y VS Code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dlDir = Join-Path $env:RUNNER_TEMP 'bench-descargas'
+          $appDir = Join-Path $env:RUNNER_TEMP 'bench-apps'
+          $outDir = Join-Path $env:RUNNER_TEMP 'bench-salida'
+          New-Item -ItemType Directory -Force $dlDir, $appDir, $outDir | Out-Null
+
+          $obsVer = ($env:OBSIDIUM_VERSION ?? '').Trim() -replace '^v', ''
+          if (-not $obsVer) {
+            $tag = & gh release view --repo ema28pro/obsidium-IDE --json tagName --jq .tagName
+            if ($LASTEXITCODE -ne 0 -or -not $tag) {
+              throw 'No se pudo consultar el ultimo release de ema28pro/obsidium-IDE'
+            }
+            $obsVer = $tag.Trim() -replace '^v', ''
+          }
+
+          $vsVer = ($env:VSCODE_VERSION ?? '1.151.1').Trim()
+          if (-not $vsVer) { $vsVer = '1.151.1' }
+
+          $obsArchivo = "Obsidium-$obsVer-sin-instalar.7z"
+          & gh release download "v$obsVer" --repo ema28pro/obsidium-IDE --pattern $obsArchivo --pattern 'SHA256SUMS.txt' --dir $dlDir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar $obsArchivo del release v$obsVer" }
+
+          $obsZipPath = Join-Path $dlDir $obsArchivo
+          $sumLine = Get-Content (Join-Path $dlDir 'SHA256SUMS.txt') | Where-Object { $_ -match "(?:^|\s|\*)$([regex]::Escape($obsArchivo))$" } | Select-Object -First 1
+          if (-not $sumLine) { throw "No se encontro $obsArchivo en SHA256SUMS.txt" }
+          $expectedHash = ($sumLine -split '\s+')[0].Trim()
+          $actualHash = (Get-FileHash $obsZipPath -Algorithm SHA256).Hash
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 invalido para $obsArchivo (esperado $expectedHash, obtenido $actualHash)"
+          }
+
+          $obsExtract = Join-Path $appDir 'obsidium-pkg'
+          & 7z x $obsZipPath "-o$obsExtract" -y -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo al descomprimir Obsidium' }
+
+          $vsArchivo = Join-Path $dlDir "vscode-$vsVer.zip"
+          & curl.exe -fsSL --retry 3 -L "https://update.code.visualstudio.com/$vsVer/win32-x64-archive/stable" -o $vsArchivo
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar VS Code $vsVer" }
+
+          $vsExtract = Join-Path $appDir 'vscode'
+          & 7z x $vsArchivo "-o$vsExtract" -y -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo al descomprimir VS Code' }
+
+          $obsExe = Join-Path $obsExtract 'Obsidium\obsidium.exe'
+          $vsExe = Join-Path $vsExtract 'Code.exe'
+          if (-not (Test-Path $obsExe)) { throw "No se encontro $obsExe" }
+          if (-not (Test-Path $vsExe)) { throw "No se encontro $vsExe" }
+
+          @(
+            "OBS_VER=$obsVer"
+            "VS_VER=$vsVer"
+            "OBS_ARCHIVE=$obsZipPath"
+            "VS_ARCHIVE=$vsArchivo"
+            "OBS_EXE=$obsExe"
+            "VS_EXE=$vsExe"
+            "BENCH_OUT=$outDir"
+          ) | Add-Content -Path $env:GITHUB_ENV
+
+      - name: Medir Obsidium y VS Code
+        env:
+          PERFIL: ${{ matrix.perfil }}
+        run: |
+          & "$env:GITHUB_WORKSPACE\repo\port\tools\bench\medir.ps1" `
+            -ObsidiumExe $env:OBS_EXE `
+            -VSCodeExe $env:VS_EXE `
+            -Carpeta "$env:GITHUB_WORKSPACE\carpeta" `
+            -SalidaDir $env:BENCH_OUT `
+            -ObsidiumArchivo $env:OBS_ARCHIVE `
+            -VSCodeArchivo $env:VS_ARCHIVE `
+            -ObsidiumVersion $env:OBS_VER `
+            -VSCodeVersion $env:VS_VER `
+            -CarpetaEtiqueta "microsoft/vscode@$env:VSCODE_COMMIT" `
+            -Perfil $env:PERFIL
+
+      - name: Generar informe y avisos
+        if: always()
+        run: |
+          if (-not $env:BENCH_OUT) { exit 0 }
+          $json = Join-Path $env:BENCH_OUT 'resultados.json'
+          if (-not (Test-Path $json)) {
+            Write-Warning 'No hay resultados.json para generar informe'
+            exit 0
+          }
+          $informe = Join-Path $env:BENCH_OUT 'informe.md'
+          & node "$env:GITHUB_WORKSPACE\repo\port\tools\bench\informe.mjs" $json $informe --notices
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo informe.mjs' }
+          Get-Content $informe -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: medicion-windows-${{ matrix.perfil }}
+          path: ${{ runner.temp }}\bench-salida\
+          if-no-files-found: warn
