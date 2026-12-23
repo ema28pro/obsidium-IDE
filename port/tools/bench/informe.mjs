@@ -162,8 +162,11 @@ const lines = [
 	`| Descarga | ${obsDescarga} | ${vsDescarga} |`,
 	`| Instalado | ${obsInstalado} | ${vsInstalado} |`,
 	'',
-	'> Aviso: en una máquina virtual sin tarjeta gráfica dedicada los tiempos absolutos difieren de los de una PC normal; estas cifras sirven para comparar entre Obsidium y VS Code en igualdad de condiciones, no como valores absolutos.',
-	'',
+	// En una PC propia no hay maquina virtual de la que avisar.
+	...(process.env.GITHUB_ACTIONS === 'true' ? [
+		'> Aviso: en una máquina virtual sin tarjeta gráfica dedicada los tiempos absolutos difieren de los de una PC normal; estas cifras sirven para comparar entre Obsidium y VS Code en igualdad de condiciones, no como valores absolutos.',
+		'',
+	] : []),
 	'### Detalles del entorno',
 	'',
 	`- **Versiones**: Obsidium \`${obs.version}\`, VS Code \`${vs.version}\``,

@@ -23,7 +23,6 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and -not $EnMiPC) {
     throw 'Por seguridad este script solo se ejecuta en GitHub Actions o con -EnMiPC.'
 }
 
-if ($EnMiPC -and $Perfil -eq 'con-extensiones') { throw 'Pausado: Obsidium llega a 10 GB con extensiones en la medicion de GitHub.' }
 $ObsidiumExe = (Resolve-Path $ObsidiumExe).Path
 $VSCodeExe = (Resolve-Path $VSCodeExe).Path
 
