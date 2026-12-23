@@ -120,7 +120,7 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 <details>
 <summary><b>Qué pregunta el instalador</b></summary>
 
-- **Motor de extensiones:** Bun, que viene incluido, o Node.js, que se descarga al instalar (90 MB).
+- **Motor de extensiones:** Bun, que viene incluido, o Node.js: usa el que ya tengas (22.12 o más nuevo) y, si no, lo descarga (90 MB).
 - **Componentes opcionales:** el chat de Copilot (40 MB) y los diagramas Mermaid (19 MB).
 - **Importar:** ajustes, atajos, fragmentos y extensiones de otro editor que tengas instalado.
 
