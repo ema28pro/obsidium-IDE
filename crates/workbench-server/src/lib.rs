@@ -11,6 +11,7 @@ pub mod http;
 pub mod importar;
 pub mod mcp_discovery;
 pub mod nls;
+mod path_identity;
 pub mod protocol;
 pub mod secret_key;
 pub mod server;
