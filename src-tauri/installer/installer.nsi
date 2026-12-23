@@ -253,6 +253,11 @@ Page custom PageReinstall PageLeaveReinstall
   !insertmacro NSIS_HOOK_OPTIONSPAGE
 !endif
 
+; 5.6. Importar configuracion de otro editor (solo si se detecta alguno)
+!ifmacrodef NSIS_HOOK_IMPORTPAGE
+  !insertmacro NSIS_HOOK_IMPORTPAGE
+!endif
+
 ; 6. Start menu shortcut page
 !if "${STARTMENUFOLDER}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive

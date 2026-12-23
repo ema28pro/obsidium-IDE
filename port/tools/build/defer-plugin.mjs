@@ -624,8 +624,9 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 						text = stripLine(text, 'registerSingleton(IRemoteAgentHostService, EditorWindowRemoteAgentHostService, InstantiationType.Delayed);', rel);
 					}
 					const zoomPath = join(portWorkbench, 'zoomActions.ts').replaceAll('\\', '/');
+					const importPath = join(portWorkbench, 'importActions.ts').replaceAll('\\', '/');
 					const loaderExpr = chunkGroups.length > 0 ? `() => import(${JSON.stringify(`obsidium-defer:${bundleSlug}`)})` : '';
-					text += `\nimport ${JSON.stringify(zoomPath)};\n`;
+					text += `\nimport ${JSON.stringify(zoomPath)};\nimport ${JSON.stringify(importPath)};\n`;
 					text += `import { setDeferredLoaders as __obsidiumSetDeferredLoaders } from ${JSON.stringify(runtimePath)};\n`;
 					text += `__obsidiumSetDeferredLoaders([${loaderExpr}]);\n`;
 					return { contents: text, loader: 'ts' };

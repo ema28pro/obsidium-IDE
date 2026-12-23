@@ -1,9 +1,9 @@
 // Se conecta al Obsidium recien instalado y comprueba que la interfaz termina de cargar; guarda una captura.
 // Las maquinas de GitHub no tienen tarjeta grafica: tambien sirve de prueba del dibujo por procesador.
-// Uso: bun|node comprobar.mjs <puerto> <captura.png>
+// Uso: bun|node comprobar.mjs <puerto> <captura.png> [tabSizeImportado]
 import { writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-const [port, shot] = process.argv.slice(2);
+const [port, shot, expectedTabSize] = process.argv.slice(2);
 const until = async (what, seconds, get) => {
 	for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(250)) {
 		const value = await get().catch(() => undefined);
@@ -29,6 +29,26 @@ try {
 	throw error;
 }
 const ready = Date.now() - start;
+if (expectedTabSize) {
+	await until('ajustes importados', 60, () => run(`new Promise((resolve, reject) => {
+		const req = indexedDB.open('vscode-web-db');
+		req.onerror = () => reject(req.error);
+		req.onsuccess = () => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains('vscode-userdata-store')) { db.close(); return resolve(false); }
+			const tx = db.transaction('vscode-userdata-store', 'readonly');
+			const get = tx.objectStore('vscode-userdata-store').get('/User/settings.json');
+			get.onerror = () => { db.close(); reject(get.error); };
+			get.onsuccess = () => {
+				const val = get.result;
+				db.close();
+				const text = typeof val === 'string' ? val : val instanceof Uint8Array ? new TextDecoder().decode(val) : '';
+				try { resolve(JSON.parse(text)['editor.tabSize'] === ${Number(expectedTabSize)}); }
+				catch { resolve(false); }
+			};
+		};
+	})`));
+}
 await sleep(8000);
 const drawing = await run(`(async () => {
 	const gl = document.createElement('canvas').getContext('webgl2'), info = gl?.getExtension('WEBGL_debug_renderer_info');

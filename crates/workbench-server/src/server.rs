@@ -5,6 +5,7 @@
 
 use crate::channel::{Channel, EventSink, IpcError, Lanes, Subscription};
 use crate::http::{self, Request};
+use crate::importar::{self, RegistroImportar};
 use crate::nls::{self, Nls};
 use crate::protocol::{
     Incoming, KEEP_ALIVE_INTERVAL, PAUSE_FRAME, Protocol, RECONNECTION_GRACE_TIME,
@@ -369,19 +370,30 @@ impl Shared {
         if request.method == "POST" {
             return self.post(request, main_host, out);
         }
-        if request.method != "GET" {
+        if !matches!(request.method.as_str(), "GET" | "DELETE") {
             http::respond(out, "405 Method Not Allowed", &[], b"")?;
             return Ok(true);
         }
-        if let Some(rest) = request.path.strip_prefix("/static/") {
-            match http::safe_join(&self.workbench_dir, rest) {
-                Some(path) => http::respond_file(out, &request, &path, &[("Cache-Control", "no-cache"), ("Access-Control-Allow-Origin", "*")]),
-                None => http::respond(out, "400 Bad Request", &[], b""),
-            }?;
-            return Ok(true);
+        if request.method == "GET" {
+            if let Some(rest) = request.path.strip_prefix("/static/") {
+                match http::safe_join(&self.workbench_dir, rest) {
+                    Some(path) => http::respond_file(out, &request, &path, &[("Cache-Control", "no-cache"), ("Access-Control-Allow-Origin", "*")]),
+                    None => http::respond(out, "400 Bad Request", &[], b""),
+                }?;
+                return Ok(true);
+            }
         }
         if !main_host || !self.authorized(request) {
             http::respond(out, "403 Forbidden", &[], b"Falta el token de Obsidium")?;
+            return Ok(true);
+        }
+        if request.method == "DELETE" {
+            if request.path == "/importar" {
+                importar::RegistroWindows.borrar();
+                http::respond(out, "204 No Content", &[("Cache-Control", "no-store")], b"")?;
+            } else {
+                http::respond(out, "405 Method Not Allowed", &[], b"")?;
+            }
             return Ok(true);
         }
         match request.path.as_str() {
@@ -424,11 +436,35 @@ impl Shared {
                 }
                 http::respond_file(out, &request, &path, &[("Cache-Control", "no-cache")])?;
             }
+            "/importar" => {
+                let body = importar::estado_sistema(&importar::RegistroWindows).to_string();
+                http::respond(
+                    out,
+                    "200 OK",
+                    &[("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store")],
+                    body.as_bytes(),
+                )?;
+            }
             SECRET_KEY_PATH => {
                 http::respond(out, "405 Method Not Allowed", &[], b"")?;
             }
             _ => {
-                http::respond(out, "404 Not Found", &[], b"")?;
+                if let Some(id) = request.path.strip_prefix("/importar/") {
+                    match importar::leer_editor_sistema(id) {
+                        Some(data) => {
+                            let body = data.to_string();
+                            http::respond(
+                                out,
+                                "200 OK",
+                                &[("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store")],
+                                body.as_bytes(),
+                            )?;
+                        }
+                        None => http::respond(out, "404 Not Found", &[], b"")?,
+                    }
+                } else {
+                    http::respond(out, "404 Not Found", &[], b"")?;
+                }
             }
         }
         Ok(true)

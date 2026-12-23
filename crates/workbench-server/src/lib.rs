@@ -8,6 +8,7 @@ pub mod extension_management;
 pub mod extensions_channel;
 pub mod fs_channel;
 pub mod http;
+pub mod importar;
 pub mod mcp_discovery;
 pub mod nls;
 pub mod protocol;

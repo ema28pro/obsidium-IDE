@@ -15,7 +15,8 @@ function Test-Instalacion {
         [string[]]$Presentes,
         [string[]]$Ausentes,
         [hashtable]$Registro,
-        [string]$Captura
+        [string]$Captura,
+        [switch]$VerificarImportar
     )
 
     $run = Start-Process $setup.FullName -ArgumentList $InstallerArgs -Wait -PassThru
@@ -55,9 +56,27 @@ function Test-Instalacion {
             $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq "$dir\$Motor" }
         }
         if (-not $proc) { throw "El motor de extensiones ($Motor) no arranco en 90 s" }
-        & "$dir\$Motor" src-tauri/installer/comprobar.mjs 9333 $Captura
+        $mjsArgs = @('src-tauri/installer/comprobar.mjs', '9333', $Captura)
+        if ($VerificarImportar) { $mjsArgs += '3' }
+        & "$dir\$Motor" @mjsArgs
         if ($LASTEXITCODE) { throw 'La interfaz no termino de cargar' }
         if (-not (Get-Process -Id $proc[0].ProcessId -ErrorAction SilentlyContinue)) { throw "El motor de extensiones ($Motor) se cerro solo" }
+        if ($VerificarImportar) {
+            $extRoot = "$env:APPDATA\com.fixerr.obsidium\workbench\extensions"
+            $importOk = $false
+            for ($j = 0; $j -lt 60 -and -not $importOk; $j++) {
+                $ext = Get-ChildItem "$extRoot\mechatroner.rainbow-csv-*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+                $pend = (Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue).PSObject.Properties['Importar']
+                if ($ext -and -not $pend) { $importOk = $true; break }
+                Start-Sleep 1
+            }
+            if (-not $importOk) {
+                $ext = Get-ChildItem "$extRoot\mechatroner.rainbow-csv-*" -Directory -ErrorAction SilentlyContinue
+                $pend = (Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue).PSObject.Properties['Importar']
+                throw "La importacion desde VSCodium no termino en 60 s (extension=$([bool]$ext), pendiente=$($null -ne $pend))"
+            }
+            "Importacion desde VSCodium comprobada ($j s)"
+        }
         "Obsidium instalado ($Motor) abre y arranca su motor de extensiones ($i s)"
     } catch {
         # Lo que se ve en pantalla y los procesos, para saber que paso.
@@ -126,12 +145,45 @@ Probar 'Instalacion normal' { Test-Instalacion `
 
 Probar 'Desinstalacion' { Desinstalar-Y-Comprobar }
 
-Probar 'Instalacion con Node' { Test-Instalacion `
-    -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0') `
-    -Motor 'node.exe' `
-    -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-    -Ausentes @('bun.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
-    -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0' } `
-    -Captura 'entrega/captura-node.png' }
+Probar 'Instalacion con Node' {
+    $creados = [System.Collections.Generic.List[string]]::new()
+    $dirsCreados = [System.Collections.Generic.List[string]]::new()
+    function New-FakeFile([string]$Path, [string]$Content) {
+        if (Test-Path $Path) { return }
+        $pend = [System.Collections.Generic.Stack[string]]::new()
+        $cur = Split-Path $Path -Parent
+        while ($cur -and -not (Test-Path $cur)) {
+            $pend.Push($cur)
+            $cur = Split-Path $cur -Parent
+        }
+        while ($pend.Count -gt 0) {
+            $d = $pend.Pop()
+            New-Item -ItemType Directory -Path $d | Out-Null
+            $dirsCreados.Add($d)
+        }
+        [IO.File]::WriteAllText($Path, $Content)
+        $creados.Add($Path)
+    }
+    try {
+        New-FakeFile "$env:APPDATA\VSCodium\User\settings.json" '{"editor.tabSize": 3}'
+        New-FakeFile "$env:USERPROFILE\.vscode-oss\extensions\extensions.json" '[{"identifier":{"id":"mechatroner.rainbow-csv"}}]'
+        Test-Instalacion `
+            -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
+            -Motor 'node.exe' `
+            -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
+            -Ausentes @('bun.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
+            -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
+            -Captura 'entrega/captura-node.png' `
+            -VerificarImportar
+    } finally {
+        foreach ($f in $creados) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+        for ($k = $dirsCreados.Count - 1; $k -ge 0; $k--) {
+            $d = $dirsCreados[$k]
+            if ((Test-Path $d) -and -not (Get-ChildItem $d -Force | Select-Object -First 1)) {
+                Remove-Item $d -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
 
 if ($script:fallos) { exit 1 }
