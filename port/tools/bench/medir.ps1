@@ -23,6 +23,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and -not $EnMiPC) {
     throw 'Por seguridad este script solo se ejecuta en GitHub Actions o con -EnMiPC.'
 }
 
+if ($EnMiPC -and $Perfil -eq 'con-extensiones') { throw 'Pausado: Obsidium llega a 10 GB con extensiones en la medicion de GitHub.' }
 $ObsidiumExe = (Resolve-Path $ObsidiumExe).Path
 $VSCodeExe = (Resolve-Path $VSCodeExe).Path
 
@@ -34,7 +35,7 @@ if ($EnMiPC) {
     $latin = [System.Text.Encoding]::Latin1
     $texto = $latin.GetString([System.IO.File]::ReadAllBytes($ObsidiumExe))
     if ([regex]::Matches($texto, 'com\.fixerr\.obsidium').Count -ne 1) { throw 'Se esperaba el identificador una sola vez en obsidium.exe' }
-    $ObsidiumId = 'com.fixerr.medicion'
+    $ObsidiumId = 'com.fixerr.medidium'
     $copia = Join-Path (Split-Path $ObsidiumExe -Parent) 'obsidium-medicion.exe'
     [System.IO.File]::WriteAllBytes($copia, $latin.GetBytes($texto.Replace('com.fixerr.obsidium', $ObsidiumId)))
     $ObsidiumExe = $copia
