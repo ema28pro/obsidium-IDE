@@ -872,7 +872,8 @@ struct SubEntry {
     req_id: String,
     filter: WatchFilterConfig,
     requested_path: PathBuf,
-    canonical_path: PathBuf,
+    /// Carpeta que se vigila en el sistema para esta peticion.
+    root_path: PathBuf,
 }
 
 #[derive(Default)]
@@ -897,7 +898,7 @@ impl Subs {
         if entries.is_empty() {
             self.by_path.remove(&key);
         }
-        Some(removed.canonical_path)
+        Some(removed.root_path)
     }
 
     fn clear(&mut self) {
@@ -1015,7 +1016,12 @@ impl WatcherCtl {
                     let _ = w.unwatch(&old_path);
                 }
                 if let Err(e) = self.watch_native(canonical, true) {
-                    let _ = self.watch_native(&old_path, false);
+                    if self.watch_native(&old_path, false).is_err() {
+                        // Sin vigilante: la proxima peticion lo vuelve a intentar.
+                        if let Some(root) = self.roots.get_mut(&key) {
+                            root.identity = None;
+                        }
+                    }
                     return Err(e);
                 }
                 let absorbed = self.absorb_covered(&key);
@@ -2355,9 +2361,15 @@ impl FsChannel {
                 Arc::clone(&session.pending),
             )?);
         }
-        ctl.acquire_root(&canonical_watch, effective_recursive)?;
+        // Un archivo se vigila desde su carpeta, como ya hace notify en Windows: con dos vigilantes
+        // sobre la misma carpeta cada cambio llegaria dos veces.
+        let root_path = match canonical_watch.parent() {
+            Some(parent) if !watched_is_dir => parent.to_path_buf(),
+            _ => canonical_watch,
+        };
+        ctl.acquire_root(&root_path, effective_recursive)?;
 
-        let old_canonical = {
+        let old_root = {
             let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
             subs.insert_replacing(
                 key,
@@ -2365,11 +2377,11 @@ impl FsChannel {
                     req_id,
                     filter: filter_cfg,
                     requested_path: path,
-                    canonical_path: canonical_watch,
+                    root_path,
                 },
             )
         };
-        if let Some(old) = old_canonical {
+        if let Some(old) = old_root {
             ctl.release_root(&old);
         }
 
@@ -2391,11 +2403,11 @@ impl FsChannel {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if !ctl.stopped {
-                let old_canonical = {
+                let old_root = {
                     let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
                     subs.remove(&req_id)
                 };
-                if let Some(old) = old_canonical {
+                if let Some(old) = old_root {
                     ctl.release_root(&old);
                 }
             }
@@ -4064,5 +4076,68 @@ mod tests {
         let added = types.iter().filter(|t| **t == FILE_CHANGE_ADDED).count();
         let deleted = types.iter().filter(|t| **t == FILE_CHANGE_DELETED).count();
         assert!(deleted <= added, "false DELETED: {types:?}");
+    }
+
+    #[test]
+    fn watch_file_shares_the_root_of_its_folder() {
+        for file_first in [true, false] {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let dir = tmp.path().join("ws");
+            fs::create_dir(&dir).unwrap();
+            let file = dir.join("config.json");
+            fs::write(&file, b"1").unwrap();
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+            if file_first {
+                watch_req(&ch, "s", "file", &file, false);
+                watch_req(&ch, "s", "dir", &dir, false);
+            } else {
+                watch_req(&ch, "s", "dir", &dir, false);
+                watch_req(&ch, "s", "file", &file, false);
+            }
+            assert_eq!(ch.session_root_count("s"), 1);
+
+            // Sin la carpeta, el archivo se sigue vigilando y sus vecinos no.
+            let unwatch = |req: &str| {
+                ch.call(
+                    "unwatch",
+                    Value::Array(vec![Value::String("s".into()), Value::String(req.into())]),
+                )
+                .unwrap();
+            };
+            unwatch("dir");
+            assert_eq!(ch.session_root_count("s"), 1);
+            thread::sleep(Duration::from_millis(100));
+            fs::write(dir.join("other.json"), b"x").unwrap();
+            fs::write(&file, b"22").unwrap();
+            let types = collect_for(&rx, ".json", Duration::from_secs(1), None);
+            assert!(types.contains(&FILE_CHANGE_UPDATED), "{types:?}");
+            assert!(!types.contains(&FILE_CHANGE_ADDED), "neighbour reported: {types:?}");
+            unwatch("file");
+            assert_eq!(ch.session_root_count("s"), 0);
+        }
+    }
+
+    #[test]
+    fn watch_same_folder_can_become_recursive() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let dir = tmp.path().join("ws");
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+        watch_req(&ch, "s", "a", &dir, false);
+        watch_req(&ch, "s", "b", &dir, true);
+        assert_eq!(ch.session_root_count("s"), 1);
+        thread::sleep(Duration::from_millis(100));
+        fs::write(sub.join("deep.txt"), b"x").unwrap();
+        let types = collect_for(&rx, "/sub/deep.txt", Duration::from_secs(5), Some(FILE_CHANGE_ADDED));
+        assert!(types.contains(&FILE_CHANGE_ADDED), "{types:?}");
     }
 }
