@@ -1,4 +1,37 @@
-# Obsidium
+<div align="center">
+  <img src="src-tauri/icons/icon.png" alt="Icono de Obsidium" width="96">
+  <h1>Obsidium</h1>
+  <p><strong>La interfaz y las extensiones de Visual Studio Code, sin Electron y con el motor en Rust.</strong></p>
+  <p>
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest"><img src="https://img.shields.io/github/v/release/ema28pro/obsidium-IDE?style=flat&color=7c5cff&label=versi%C3%B3n" alt="Última versión"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases"><img src="https://img.shields.io/github/downloads/ema28pro/obsidium-IDE/total?style=flat&color=7c5cff&label=descargas" alt="Descargas"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/stargazers"><img src="https://img.shields.io/github/stars/ema28pro/obsidium-IDE?style=flat&color=7c5cff&label=estrellas" alt="Estrellas"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml"><img src="https://img.shields.io/github/actions/workflow/status/ema28pro/obsidium-IDE/instalador.yml?branch=main&style=flat&label=instalador" alt="Estado del instalador"></a>
+    <img src="https://img.shields.io/badge/Windows-x64-333?style=flat" alt="Windows x64">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-333?style=flat" alt="Licencia MIT"></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Rust-CE412B?style=flat&logo=rust&logoColor=white" alt="Rust">
+    <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&logo=typescript&logoColor=white" alt="TypeScript">
+    <img src="https://img.shields.io/badge/JavaScript-555?style=flat&logo=javascript&logoColor=F7DF1E" alt="JavaScript">
+    <img src="https://img.shields.io/badge/Tauri_2-0E7C86?style=flat&logo=tauri&logoColor=white" alt="Tauri 2">
+    <img src="https://img.shields.io/badge/Monaco_Editor-0065A9?style=flat" alt="Monaco Editor">
+    <img src="https://img.shields.io/badge/WebView2-0078D4?style=flat" alt="WebView2">
+    <img src="https://img.shields.io/badge/Bun-6B4F3A?style=flat&logo=bun&logoColor=white" alt="Bun">
+    <img src="https://img.shields.io/badge/Node.js-3C873A?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js">
+  </p>
+  <p>
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest">Descargar</a> ·
+    <a href="#instalar">Instalar</a> ·
+    <a href="#cómo-funciona">Cómo funciona</a> ·
+    <a href="#hoja-de-ruta">Hoja de ruta</a> ·
+    <a href="#compilar-y-ejecutar-en-windows">Compilar</a>
+  </p>
+</div>
+
+<p align="center">
+  <img src="docs/readme/editor.webp" alt="Obsidium con un archivo de Rust abierto, el explorador y el terminal" width="100%">
+</p>
 
 Obsidium es un editor de código pensado para Windows. La interfaz es el
 workbench web de Visual Studio Code (MIT) con Monaco; los archivos, la búsqueda,
@@ -9,6 +42,21 @@ El vault, los wikilinks y el grafo **todavía no están**: llegarán como extens
 integrada (fase 4 de [docs/PLAN.md](docs/PLAN.md)). La vista previa de Markdown es la de VS Code.
 
 Obsidium no es Visual Studio Code y no está afiliado a Microsoft.
+
+<p align="center">
+  <img src="docs/readme/extensiones.webp" alt="Panel de extensiones de Obsidium con resultados de Open VSX" width="100%">
+</p>
+
+## Instalar
+
+Descarga la [última versión](https://github.com/ema28pro/obsidium-IDE/releases/latest):
+
+- **`Obsidium-…-instalador.exe`**: se instala para tu usuario, sin permisos de administrador. Deja elegir el motor
+  de extensiones (Bun o Node) y si incluir Copilot y Mermaid.
+- **`Obsidium-…-sin-instalar.7z`**: se descomprime y se abre.
+
+El instalador todavía no está firmado, así que Windows puede avisar de que no reconoce la aplicación. `SHA256SUMS.txt`
+sirve para comprobar la descarga.
 
 ## Cómo funciona
 
@@ -53,6 +101,19 @@ En desarrollo. Comprobado:
 Falta probar, entre otras cosas, las extensiones de IA completas (Claude Code,
 Antigravity, OpenCode). La lista de riesgos y su estado está en
 [docs/LECCIONES.md](docs/LECCIONES.md), y las fases en [docs/PLAN.md](docs/PLAN.md).
+
+## Hoja de ruta
+
+Ideas anotadas, sin fecha ni orden:
+
+- Pantalla de bienvenida con estilo propio y tutoriales dentro del editor.
+- Instalar extensiones desde un archivo `.vsix`, comprobado de principio a fin.
+- Instalar Obsidium con un comando de terminal.
+- Página web del editor.
+- Vault, modos de edición y grafo: decidir si van integrados o como extensión.
+- Grafo compatible con herramientas que hacen grafos de código.
+- Medir qué otras partes conviene pasar a Rust.
+- Actualizaciones automáticas.
 
 ## Compilar y ejecutar en Windows
 
@@ -137,6 +198,14 @@ Necesita el árbol de Visual Studio Code en `C:/dev/rscode-study/vscode`, Visual
 Studio Code instalado en `%LOCALAPPDATA%\Programs\Microsoft VS Code`, Edge, y el
 binario `workbench-server` compilado en modo debug dentro de `OBSIDIUM_ROOT` (por
 defecto, la ruta fijada en `run.mjs`).
+
+## Capturas
+
+Las del README se generan con un perfil vacío, al doble de resolución:
+
+```bash
+OBSIDIUM_ROOT=C:/ruta/con/los/builds bun port/tools/readme/capturas.mjs
+```
 
 ## Agradecimientos
 

@@ -280,6 +280,8 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         .initialization_script(include_str!("snap.js"))
         // Arrastrar archivos lo gestiona el propio workbench.
         .disable_drag_drop_handler()
+        // Pegar y los menus leen el portapapeles, como en el escritorio: sin esto WebView2 pregunta cada vez.
+        .enable_clipboard_access()
         // Abrir otra carpeta en la misma ventana es navegar: la URL llega en el evento, sin preguntar a WebView2.
         .on_page_load(|window, payload| {
             let runtime = window.state::<WorkbenchRuntime>();

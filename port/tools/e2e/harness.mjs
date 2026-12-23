@@ -85,7 +85,7 @@ export function rmDirSafe(dir) {
 }
 
 // Crea el contexto aislado de un escenario bajo .e2e/<id>/.
-export function createScenarioContext(scenarioId) {
+export function createScenarioContext(scenarioId, { edgeArgs = [] } = {}) {
   const baseDir = path.join(E2E_DIR, scenarioId);
   rmDirSafe(baseDir);
   const wsDir = path.join(baseDir, 'ws');
@@ -182,6 +182,7 @@ export function createScenarioContext(scenarioId) {
       '--window-size=1280,820',
       '--no-first-run',
       '--disable-gpu-sandbox',
+      ...edgeArgs,
       'about:blank',
     ], { stdio: 'ignore' });
     trackedPids.add(edge.pid);

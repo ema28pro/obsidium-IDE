@@ -12,6 +12,7 @@ import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-sav
 import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
 import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
 import { reconnect } from './scenarios/reconnect.mjs';
+import { webviewLocalhost } from './scenarios/webview-localhost.mjs';
 import { extensionUninstall } from './scenarios/extensions.mjs';
 import { secretsPersist } from './scenarios/secrets.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
@@ -30,6 +31,7 @@ const ALL_SCENARIOS = [
   terminalSurvives,
   terminalReload,
   reconnect,
+  webviewLocalhost,
   extensionUninstall,
   secretsPersist,
   fileOps,
