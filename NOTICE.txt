@@ -11,6 +11,8 @@ sus licencias:
    - Parches y build tool: `port/patches/*.patch`, `port/tools/build/build-exthost`,
      `port/tools/lib/vscode-src.ts`, `port/product.json` (adaptado con el nombre
      Obsidium).
+   - `resolve_missing_path` en `crates/workbench-server/src/fs_channel.rs`
+     (adaptada de su vigilante de archivos).
    - Copyright (c) Artur Rok y contribuidores de RSCode.
 
 2. **Visual Studio Code (Code - OSS)** (https://github.com/microsoft/vscode) — MIT
