@@ -2,15 +2,17 @@ name: Instalador
 
 # Compila Obsidium para Windows desde cero y crea el instalador y la version portatil.
 # En un PR: compila, prueba y deja el instalador como archivo de la ejecucion.
-# Al fusionar en main: ademas publica el release, si la version de package.json es nueva.
+# Al fusionar en main: publica el release, si la version de package.json es nueva. Usa el instalador que ya se probo en el PR;
+# solo compila otra vez si el codigo no es exactamente el mismo.
+# Los cambios que solo tocan .github o la documentacion no lo lanzan: para probarlos, "Run workflow" sobre la rama.
 on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', '.github/**']
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', '.github/**']
 
 permissions:
   contents: read
@@ -28,7 +30,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      nueva: ${{ steps.plan.outputs.nueva }}
+      probado: ${{ steps.plan.outputs.probado }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version package.json)
+          nueva=true
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then nueva=false; fi
+
+          # La ejecucion de un PR que paso todo con este mismo codigo. Nunca la de un fork: podria traer otro instalador.
+          probado=
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tree=$(git rev-parse 'HEAD^{tree}')
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/instalador.yml/runs?event=pull_request&status=success&per_page=50" \
+              | jq -r --arg tree "$tree" --arg repo "$GITHUB_REPOSITORY" \
+                '[.workflow_runs[] | select(.head_commit.tree_id == $tree and .head_repository.full_name == $repo)][0].id // empty')
+            if [ -n "$run" ]; then
+              probado=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+                | jq -r --arg run "$run" 'if any(.artifacts[]; .name == "obsidium-windows" and (.expired | not)) then $run else empty end')
+            fi
+          fi
+
+          printf '%s\n' "version=$version" "nueva=$nueva" "probado=$probado" | tee -a "$GITHUB_OUTPUT"
+          if [ "$nueva" = true ]; then
+            echo "::notice title=Version::Al fusionar en main se publica Obsidium $version"
+          else
+            echo "::notice title=Version::Obsidium $version ya esta publicada: para otro release, sube la version de package.json"
+          fi
+
   pruebas:
+    needs: plan
+    if: needs.plan.outputs.probado == ''
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -50,32 +93,18 @@ jobs:
       - run: cargo test --locked -p obsidium -p workbench-server -p vault
 
   windows:
+    needs: plan
+    if: needs.plan.outputs.probado == ''
     runs-on: windows-latest
     timeout-minutes: 120
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      nueva: ${{ steps.version.outputs.nueva }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     defaults:
       run:
         shell: bash
     steps:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v5
-
-      - name: Comprobar la version
-        id: version
-        run: |
-          version=$(node -p "require('./package.json').version")
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          tags=$(git ls-remote --tags origin "refs/tags/v$version")
-          if [ -z "$tags" ]; then
-            echo "nueva=true" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Version::Al fusionar en main se publica Obsidium $version"
-          else
-            echo "nueva=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Version::Obsidium $version ya esta publicada: para otro release, sube la version de package.json"
-          fi
 
       - uses: actions/checkout@v5
         with:
@@ -169,19 +198,24 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [windows, pruebas]
-    if: github.event_name == 'push' && needs.windows.outputs.nueva == 'true'
+    needs: [plan, pruebas, windows]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.plan.outputs.nueva == 'true' &&
+      (needs.plan.outputs.probado != '' || (needs.pruebas.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@v5
         with:
           name: obsidium-windows
           path: entrega
+          run-id: ${{ needs.plan.outputs.probado || github.run_id }}
+          github-token: ${{ github.token }}
       - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.windows.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           gh release create "v$VERSION" entrega/Obsidium-* entrega/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "Obsidium $VERSION"
