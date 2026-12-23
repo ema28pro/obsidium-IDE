@@ -3,7 +3,7 @@ name: Instalador
 # Compila Obsidium para Windows desde cero y crea el instalador y la version portatil.
 # En un PR: compila, prueba y deja el instalador como archivo de la ejecucion.
 # Al fusionar en main: publica el release, si la version de package.json es nueva. Usa el instalador que ya se probo en el PR;
-# solo compila otra vez si el codigo no es exactamente el mismo.
+# solo compila otra vez si la aplicacion no es exactamente la misma. Si la publicacion falla: "Run workflow" sobre main.
 # Los cambios que solo tocan .github, la documentacion o las pruebas manuales no lo lanzan: para eso, "Run workflow" sobre la rama.
 # Las pruebas de Rust se saltan en un PR que no toca nada de lo que compilan.
 on:
@@ -44,6 +44,8 @@ jobs:
       probado: ${{ steps.plan.outputs.probado }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,19 +53,19 @@ jobs:
         run: |
           version=$(jq -r .version package.json)
           nueva=true
-          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then nueva=false; fi
+          if gh release view "v$version" > /dev/null 2>&1; then nueva=false; fi
 
-          # La ejecucion de un PR que paso todo con este mismo codigo. Nunca la de un fork: podria traer otro instalador.
+          # La ejecucion de un PR que paso todo con esta misma aplicacion. Nunca la de un fork: podria traer otro instalador.
           probado=
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tree=$(git rev-parse 'HEAD^{tree}')
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/instalador.yml/runs?event=pull_request&status=success&per_page=50" \
-              | jq -r --arg tree "$tree" --arg repo "$GITHUB_REPOSITORY" \
-                '[.workflow_runs[] | select(.head_commit.tree_id == $tree and .head_repository.full_name == $repo)][0].id // empty')
-            if [ -n "$run" ]; then
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            while read -r run sha; do
+              git fetch -q origin "$sha" || continue
+              git diff --quiet "$sha" HEAD -- . ':(exclude).github' ':(exclude,glob)**/*.md' || continue
               probado=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
                 | jq -r --arg run "$run" 'if any(.artifacts[]; .name == "obsidium-windows" and (.expired | not)) then $run else empty end')
-            fi
+              if [ -n "$probado" ]; then break; fi
+            done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/instalador.yml/runs?event=pull_request&status=success&per_page=20" \
+              | jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] | select(.head_repository.full_name == $repo) | "\(.id) \(.head_sha)"')
           fi
 
           rust=true
@@ -213,7 +215,7 @@ jobs:
   release:
     needs: [plan, pruebas, windows]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.outputs.nueva == 'true' &&
+      !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.nueva == 'true' &&
       (needs.plan.outputs.probado != '' || (needs.pruebas.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
@@ -230,5 +232,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          # Si la etiqueta ya existe se usa tal cual. Con `--target` a un commit anterior a un cambio en los workflows, GitHub responde 403.
+          target=(--target "$GITHUB_SHA")
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" > /dev/null 2>&1; then target=(--verify-tag); fi
           gh release create "v$VERSION" entrega/Obsidium-* entrega/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "Obsidium $VERSION"
+            --repo "$GITHUB_REPOSITORY" "${target[@]}" --generate-notes --title "Obsidium $VERSION"
