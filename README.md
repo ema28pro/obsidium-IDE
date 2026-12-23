@@ -30,19 +30,8 @@
 </div>
 
 <p align="center">
-  <img src="docs/readme/inicio.webp" alt="Obsidium recién abierto, con el tema claro y todos los paneles cerrados" width="100%">
+  <img src="docs/readme/inicio.webp" alt="Obsidium recién abierto, con el tema claro y todos los paneles cerrados" width="80%">
 </p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/readme/editor.webp" alt="Obsidium con un archivo de Rust abierto, el explorador y el terminal"></td>
-    <td width="50%"><img src="docs/readme/extensiones.webp" alt="Panel de extensiones de Obsidium con resultados de Open VSX"></td>
-  </tr>
-  <tr>
-    <td align="center">Código, explorador y terminal</td>
-    <td align="center">Extensiones de Open VSX</td>
-  </tr>
-</table>
 
 Obsidium es un editor de código pensado para Windows. La interfaz es el
 workbench web de Visual Studio Code (MIT) con Monaco; los archivos, la búsqueda,
@@ -64,6 +53,19 @@ Descarga la [última versión](https://github.com/ema28pro/obsidium-IDE/releases
 
 El instalador todavía no está firmado, así que Windows puede avisar de que no reconoce la aplicación. `SHA256SUMS.txt`
 sirve para comprobar la descarga.
+
+## Capturas
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/editor.webp" alt="Obsidium con un archivo de Rust abierto, el explorador y el terminal"></td>
+    <td width="50%"><img src="docs/readme/extensiones.webp" alt="Panel de extensiones de Obsidium con resultados de Open VSX"></td>
+  </tr>
+  <tr>
+    <td align="center">Código, explorador y terminal</td>
+    <td align="center">Extensiones de Open VSX</td>
+  </tr>
+</table>
 
 ## Cómo funciona
 
