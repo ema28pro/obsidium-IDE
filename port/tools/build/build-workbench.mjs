@@ -3,7 +3,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, globSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
 import { createNls } from './nls-plugin.mjs';
@@ -164,6 +164,28 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
 			}
 			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+		});
+		// "Recommended" no se entera de los archivos que se abren despues que el panel. En el escritorio casi nunca se queda vacia; aqui si.
+		const recommendationEdits = {
+			fileBasedRecommendations: [
+				[/^import \{ localize \}/m, "import { Emitter } from '../../../../base/common/event.js';\n$&"],
+				['private readonly fileBasedImportantRecommendations = new Set<string>();', '$&\n\tprivate readonly _onDidChangeRecommendations = this._register(new Emitter<void>());\n\treadonly onDidChangeRecommendations = this._onDidChangeRecommendations.event;'],
+				['// Update file based recommendations', 'const added = [...fileBasedRecommendations].some(id => !this.fileBasedRecommendations.has(id));'],
+				[/this\.storeCachedRecommendations\(\);(?=\s+if \(this\.extensionRecommendationNotificationService)/, '$&\n\t\tif (added) { this._onDidChangeRecommendations.fire(); }'],
+			],
+			extensionRecommendationsService: [
+				['Event.any(this.workspaceRecommendations.onDidChangeRecommendations,', '$& this.fileBasedRecommendations.onDidChangeRecommendations,'],
+			],
+		};
+		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/](fileBasedRecommendations|extensionRecommendationsService)\.ts$/ }, args => {
+			let text = readFileSync(args.path, 'utf8');
+			for (const [from, to] of recommendationEdits[basename(args.path, '.ts')]) {
+				if (text.search(from instanceof RegExp ? from : from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) < 0) {
+					throw new Error(`${basename(args.path)} ya no contiene: ${from}`);
+				}
+				text = text.replace(from, to);
+			}
+			return { contents: text, loader: 'ts' };
 		});
 		// El servidor de Antigravity solo deja que lo incrusten `localhost` y 127.0.0.1, no `<id>.localhost`. Solo su panel cambia de
 		// origen: los de las demas extensiones siguen aislados entre si.

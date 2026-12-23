@@ -143,10 +143,13 @@ para funcionar en otra PC: lo instala en una máquina limpia y comprueba que abr
 
 ### Publicar una versión
 
-Cada cambio va en una rama con su PR a `main`. GitHub lo compila y lo prueba, y deja
-el instalador en la ejecución. Al fusionarlo publica el
-[release](https://github.com/ema28pro/obsidium-IDE/releases) si la versión es nueva.
-Para subirla: `npm version 0.1.2 --no-git-tag-version`.
+Cada cambio va en una rama con su PR a `main`. GitHub lo compila y lo prueba, y deja el
+instalador en la ejecución. Fusionarlo **no** publica nada: los cambios se acumulan en `main`.
+
+Para publicar el [release](https://github.com/ema28pro/obsidium-IDE/releases): **Run workflow**
+sobre `main` en [Instalador](https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml).
+La versión sube sola (0.1.2 → 0.1.3) y las notas listan los PR incluidos. Para elegir otra, un PR con
+`npm version 0.2.0 --no-git-tag-version`: ese se publica al fusionarlo.
 
 `out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
 
