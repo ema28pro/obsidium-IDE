@@ -23,6 +23,14 @@ Var CtlImportar
 Var CtlImpAjustes
 Var CtlImpExtensiones
 Var ImpCount
+Var NodeEquipo
+Var NodeEquipoVer
+Var NodeCand
+Var NodeOk
+Var NodeVer
+Var NodeOut
+Var NodeLine
+Var NodeIdx
 
 ; Tabla unica de editores (id, nombre, carpeta en %APPDATA%, carpeta en %USERPROFILE%).
 !macro OBS_EDITOR_TABLE OP
@@ -96,6 +104,8 @@ Var ImpCount
   LangString OBS_MOTOR_BUN ${LANG_ENGLISH} "Bun, included and recommended"
   LangString OBS_MOTOR_NODE ${LANG_SPANISH} "Node.js, se descarga al instalar (90 MB)"
   LangString OBS_MOTOR_NODE ${LANG_ENGLISH} "Node.js, downloaded during install (90 MB)"
+  LangString OBS_MOTOR_NODE_USE ${LANG_SPANISH} "Node.js, usar el que ya tienes"
+  LangString OBS_MOTOR_NODE_USE ${LANG_ENGLISH} "Node.js, use the one you already have"
   LangString OBS_EXTRA_LABEL ${LANG_SPANISH} "Componentes opcionales:"
   LangString OBS_EXTRA_LABEL ${LANG_ENGLISH} "Optional components:"
   LangString OBS_COPILOT ${LANG_SPANISH} "Chat de Copilot (40 MB)"
@@ -130,6 +140,7 @@ Var ImpCount
     StrCpy $OptImpExtensiones "1"
     StrCpy $ImpCount 0
     !insertmacro OBS_EDITOR_TABLE OBS_DETECT_EDITOR
+    Call BuscarNodeEquipo
 
     ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "Motor"
     ${If} $0 == "node"
@@ -181,6 +192,73 @@ Var ImpCount
     ${EndIf}
   FunctionEnd
 
+  ; Prueba en $NodeCand un Node que sea x64 y >= 22.12.0; deja $NodeOk y $NodeVer.
+  Function ProbarNode
+    Push $0
+    Push $1
+    StrCpy $NodeOk "0"
+    StrCpy $NodeVer ""
+    nsExec::ExecToStack /TIMEOUT=10000 '"$NodeCand" -e "const v=process.versions.node.match(/\d+/g);process.stdout.write(process.versions.node);process.exit(/x64/.test(process.arch)&&(v[0]>22||(v[0]==22&&v[1]>=12))?0:1)"'
+    Pop $0
+    Pop $1
+    ${If} $0 == "0"
+    ${AndIf} $1 != ""
+      StrCpy $NodeOk "1"
+      StrCpy $NodeVer $1
+    ${EndIf}
+    Pop $1
+    Pop $0
+  FunctionEnd
+
+  ; Busca un Node compatible en el PATH (where.exe) y, si no, en el registro de Node.js.
+  Function BuscarNodeEquipo
+    StrCpy $NodeEquipo ""
+    StrCpy $NodeEquipoVer ""
+    nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\where.exe" $$PATH:node.exe'
+    Pop $0
+    Pop $1
+    ${If} $0 == "0"
+      StrCpy $NodeOut "$1$\r$\n"
+      StrCpy $NodeLine ""
+      StrCpy $NodeIdx 0
+      ${Do}
+        StrCpy $2 $NodeOut 1 $NodeIdx
+        ${If} $2 == ""
+          ${ExitDo}
+        ${EndIf}
+        ${If} $2 == "$\r"
+        ${OrIf} $2 == "$\n"
+          ${If} $NodeLine != ""
+            StrCpy $NodeCand $NodeLine
+            Call ProbarNode
+            ${If} $NodeOk == "1"
+              StrCpy $NodeEquipo $NodeCand
+              StrCpy $NodeEquipoVer $NodeVer
+              ${ExitDo}
+            ${EndIf}
+          ${EndIf}
+          StrCpy $NodeLine ""
+        ${Else}
+          StrCpy $NodeLine "$NodeLine$2"
+        ${EndIf}
+        IntOp $NodeIdx $NodeIdx + 1
+      ${Loop}
+    ${EndIf}
+    ${If} $NodeEquipo == ""
+      ClearErrors
+      ReadRegStr $0 HKLM "SOFTWARE\Node.js" "InstallPath"
+      ${IfNot} ${Errors}
+      ${AndIf} $0 != ""
+        StrCpy $NodeCand "$0\node.exe"
+        Call ProbarNode
+        ${If} $NodeOk == "1"
+          StrCpy $NodeEquipo $NodeCand
+          StrCpy $NodeEquipoVer $NodeVer
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  FunctionEnd
+
   Function PageOpciones
     ${If} $PassiveMode = 1
     ${OrIf} $UpdateMode = 1
@@ -201,7 +279,12 @@ Var ImpCount
     Pop $CtlBun
     ${NSD_AddStyle} $CtlBun ${WS_GROUP}
 
-    ${NSD_CreateRadioButton} 10u 32u 280u 12u "$(OBS_MOTOR_NODE)"
+    ${If} $NodeEquipo != ""
+      StrCpy $0 "$(OBS_MOTOR_NODE_USE) (v$NodeEquipoVer)"
+    ${Else}
+      StrCpy $0 "$(OBS_MOTOR_NODE)"
+    ${EndIf}
+    ${NSD_CreateRadioButton} 10u 32u 280u 12u "$0"
     Pop $CtlNode
 
     ${If} $OptMotor == "node"
@@ -351,52 +434,64 @@ Var ImpCount
   ${EndIf}
 
   ${If} $OptMotor == "node"
-    DetailPrint "$(OBS_NODE_DL)"
-    InitPluginsDir
-    StrCpy $1 "0"
-    ClearErrors
-    FileOpen $2 "$PLUGINSDIR\get-node.ps1" w
-    ${IfNot} ${Errors}
-      FileWrite $2 'param([string]$$dst)$\r$\n'
-      FileWrite $2 '$$ErrorActionPreference = "Stop"$\r$\n'
-      FileWrite $2 '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12$\r$\n'
-      FileWrite $2 'try {$\r$\n'
-      FileWrite $2 '(New-Object Net.WebClient).DownloadFile("${NODE_URL}", $$dst)$\r$\n'
-      ; Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
-      FileWrite $2 '$$file = [IO.File]::OpenRead($$dst)$\r$\n'
-      FileWrite $2 '$$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($$file)) -replace "-"$\r$\n'
-      FileWrite $2 '$$file.Close()$\r$\n'
-      FileWrite $2 'if ($$hash -ne "${NODE_SHA256}") { throw "SHA-256 $$hash" }$\r$\n'
-      FileWrite $2 '} catch { [IO.File]::WriteAllText("$$env:TEMP\obsidium-node.log", "$$_"); exit 2 }$\r$\n'
-      FileClose $2
-      nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\get-node.ps1" "$PLUGINSDIR\node.exe"'
-      Pop $0
-      ${If} $0 == "0"
-      ${AndIf} ${FileExists} "$PLUGINSDIR\node.exe"
-        Delete "$INSTDIR\node.exe"
-        ClearErrors
-        Rename "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
-        ${If} ${Errors}
-          CopyFiles /SILENT "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
-          Delete "$PLUGINSDIR\node.exe"
-        ${EndIf}
-        ${If} ${FileExists} "$INSTDIR\node.exe"
-          Delete "$INSTDIR\bun.exe"
-          StrCpy $1 "1"
+    ${If} $NodeEquipo != ""
+      ClearErrors
+      FileOpen $0 "$INSTDIR\node-del-equipo.txt" w
+      ${IfNot} ${Errors}
+        FileWriteUTF16LE /BOM $0 "$NodeEquipo"
+        FileClose $0
+      ${EndIf}
+      Delete "$INSTDIR\node.exe"
+    ${Else}
+      Delete "$INSTDIR\node-del-equipo.txt"
+      DetailPrint "$(OBS_NODE_DL)"
+      InitPluginsDir
+      StrCpy $1 "0"
+      ClearErrors
+      FileOpen $2 "$PLUGINSDIR\get-node.ps1" w
+      ${IfNot} ${Errors}
+        FileWrite $2 'param([string]$$dst)$\r$\n'
+        FileWrite $2 '$$ErrorActionPreference = "Stop"$\r$\n'
+        FileWrite $2 '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12$\r$\n'
+        FileWrite $2 'try {$\r$\n'
+        FileWrite $2 '(New-Object Net.WebClient).DownloadFile("${NODE_URL}", $$dst)$\r$\n'
+        ; Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
+        FileWrite $2 '$$file = [IO.File]::OpenRead($$dst)$\r$\n'
+        FileWrite $2 '$$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($$file)) -replace "-"$\r$\n'
+        FileWrite $2 '$$file.Close()$\r$\n'
+        FileWrite $2 'if ($$hash -ne "${NODE_SHA256}") { throw "SHA-256 $$hash" }$\r$\n'
+        FileWrite $2 '} catch { [IO.File]::WriteAllText("$$env:TEMP\obsidium-node.log", "$$_"); exit 2 }$\r$\n'
+        FileClose $2
+        nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\get-node.ps1" "$PLUGINSDIR\node.exe"'
+        Pop $0
+        ${If} $0 == "0"
+        ${AndIf} ${FileExists} "$PLUGINSDIR\node.exe"
+          Delete "$INSTDIR\node.exe"
+          ClearErrors
+          Rename "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
+          ${If} ${Errors}
+            CopyFiles /SILENT "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
+            Delete "$PLUGINSDIR\node.exe"
+          ${EndIf}
+          ${If} ${FileExists} "$INSTDIR\node.exe"
+            Delete "$INSTDIR\bun.exe"
+            StrCpy $1 "1"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
-    ${EndIf}
-    ${If} $1 != "1"
-      Delete "$PLUGINSDIR\node.exe"
-      StrCpy $OptMotor "bun"
-      ${If} ${Silent}
-        DetailPrint "$(OBS_NODE_FAIL)"
-      ${Else}
-        MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_NODE_FAIL)" /SD IDOK
+      ${If} $1 != "1"
+        Delete "$PLUGINSDIR\node.exe"
+        StrCpy $OptMotor "bun"
+        ${If} ${Silent}
+          DetailPrint "$(OBS_NODE_FAIL)"
+        ${Else}
+          MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_NODE_FAIL)" /SD IDOK
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${Else}
     Delete "$INSTDIR\node.exe"
+    Delete "$INSTDIR\node-del-equipo.txt"
   ${EndIf}
 
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Motor" "$OptMotor"
@@ -415,6 +510,7 @@ Var ImpCount
   ; Al actualizar se desinstala la version anterior: el menu, el comando y las opciones se quedan.
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\node.exe"
+    Delete "$INSTDIR\node-del-equipo.txt"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\Obsidium"
     DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Obsidium"

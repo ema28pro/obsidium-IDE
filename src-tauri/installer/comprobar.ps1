@@ -12,13 +12,15 @@ function Test-Instalacion {
     param(
         [string[]]$InstallerArgs,
         [string]$Motor,
+        [string]$MotorRuta = '',
+        [string]$NodeEquipo = '',
         [string[]]$Presentes,
         [string[]]$Ausentes,
         [hashtable]$Registro,
         [string]$Captura,
         [switch]$VerificarImportar
     )
-
+    if (-not $MotorRuta) { $MotorRuta = "$dir\$Motor" }
     $run = Start-Process $setup.FullName -ArgumentList $InstallerArgs -Wait -PassThru
     if ($run.ExitCode) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $($run.ExitCode)" }
 
@@ -34,6 +36,10 @@ function Test-Instalacion {
     }
     if (-not (Test-Path 'HKCU:\Software\Classes\Directory\shell\Obsidium\command')) { throw 'Falta "Abrir con Obsidium"' }
     if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd")) { throw 'Falta el comando obsidium' }
+    if ($NodeEquipo) {
+        $ruta = ([IO.File]::ReadAllText("$dir\node-del-equipo.txt") -replace '^\uFEFF', '').Trim()
+        if ($ruta -ne $NodeEquipo) { throw "node-del-equipo.txt = '$ruta', esperado '$NodeEquipo'" }
+    }
 
     $reg = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador'
     foreach ($k in $Registro.Keys) {
@@ -53,14 +59,14 @@ function Test-Instalacion {
         for ($i = 0; $i -lt 90 -and -not $proc; $i++) {
             Start-Sleep 1
             if ($app.HasExited) { throw "Obsidium se cerro con codigo $($app.ExitCode)" }
-            $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq "$dir\$Motor" }
+            $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq $MotorRuta }
         }
-        if (-not $proc) { throw "El motor de extensiones ($Motor) no arranco en 90 s" }
+        if (-not $proc) { throw "El motor de extensiones ($MotorRuta) no arranco en 90 s" }
         $mjsArgs = @('src-tauri/installer/comprobar.mjs', '9333', $Captura)
         if ($VerificarImportar) { $mjsArgs += '3' }
-        & "$dir\$Motor" @mjsArgs
+        & $MotorRuta @mjsArgs
         if ($LASTEXITCODE) { throw 'La interfaz no termino de cargar' }
-        if (-not (Get-Process -Id $proc[0].ProcessId -ErrorAction SilentlyContinue)) { throw "El motor de extensiones ($Motor) se cerro solo" }
+        if (-not (Get-Process -Id $proc[0].ProcessId -ErrorAction SilentlyContinue)) { throw "El motor de extensiones ($MotorRuta) se cerro solo" }
         if ($VerificarImportar) {
             $extRoot = "$env:APPDATA\com.fixerr.obsidium\workbench\extensions"
             $importOk = $false
@@ -77,7 +83,7 @@ function Test-Instalacion {
             }
             "Importacion desde VSCodium comprobada ($j s)"
         }
-        "Obsidium instalado ($Motor) abre y arranca su motor de extensiones ($i s)"
+        "Obsidium instalado ($MotorRuta) abre y arranca su motor de extensiones ($i s)"
     } catch {
         # Lo que se ve en pantalla y los procesos, para saber que paso.
         $lines = Get-CimInstance Win32_Process -Filter "Name='obsidium.exe' or Name='bun.exe' or Name='node.exe' or Name='msedgewebview2.exe'" |
@@ -97,7 +103,7 @@ function Test-Instalacion {
         Remove-Item $policy -Recurse -ErrorAction SilentlyContinue
         if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force }
         Get-CimInstance Win32_Process -Filter "Name='bun.exe' or Name='node.exe'" |
-            Where-Object { $_.ExecutablePath -like "$dir\*" } |
+            Where-Object { $_.ExecutablePath -like "$dir\*" -or $_.CommandLine -like "*$dir\out-exthost\*" } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep 2
         $hidden | ForEach-Object { if (Test-Path "$_.oculto") { Rename-Item "$_.oculto" $_ } }
@@ -126,26 +132,8 @@ function Desinstalar-Y-Comprobar {
     'Desinstalacion en silencio limpia'
 }
 
-# Cada paso se prueba aunque falle el anterior; los fallos salen como avisos de GitHub.
-$script:fallos = 0
-function Probar([string]$Nombre, [scriptblock]$Paso) {
-    try { & $Paso } catch {
-        $script:fallos++
-        "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
-    }
-}
-
-Probar 'Instalacion normal' { Test-Instalacion `
-    -InstallerArgs @('/S') `
-    -Motor 'bun.exe' `
-    -Presentes @('obsidium.exe', 'bun.exe', 'out-workbench\product.json', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-    -Ausentes @('node.exe') `
-    -Registro @{ Motor = 'bun'; Copilot = '1'; Mermaid = '1' } `
-    -Captura 'entrega/captura.png' }
-
-Probar 'Desinstalacion' { Desinstalar-Y-Comprobar }
-
-Probar 'Instalacion con Node' {
+function Con-Importacion {
+    param([scriptblock]$Paso, [object[]]$Argumentos = @())
     $creados = [System.Collections.Generic.List[string]]::new()
     $dirsCreados = [System.Collections.Generic.List[string]]::new()
     function New-FakeFile([string]$Path, [string]$Content) {
@@ -167,14 +155,7 @@ Probar 'Instalacion con Node' {
     try {
         New-FakeFile "$env:APPDATA\VSCodium\User\settings.json" '{"editor.tabSize": 3}'
         New-FakeFile "$env:USERPROFILE\.vscode-oss\extensions\extensions.json" '[{"identifier":{"id":"mechatroner.rainbow-csv"}}]'
-        Test-Instalacion `
-            -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
-            -Motor 'node.exe' `
-            -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-            -Ausentes @('bun.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
-            -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
-            -Captura 'entrega/captura-node.png' `
-            -VerificarImportar
+        & $Paso @Argumentos
     } finally {
         foreach ($f in $creados) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
         for ($k = $dirsCreados.Count - 1; $k -ge 0; $k--) {
@@ -183,6 +164,74 @@ Probar 'Instalacion con Node' {
                 Remove-Item $d -Force -ErrorAction SilentlyContinue
             }
         }
+    }
+}
+
+# Cada paso se prueba aunque falle el anterior; los fallos salen como avisos de GitHub.
+$script:fallos = 0
+function Probar([string]$Nombre, [scriptblock]$Paso) {
+    try { & $Paso } catch {
+        $script:fallos++
+        "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
+    }
+}
+
+Probar 'Instalacion normal' { Test-Instalacion `
+    -InstallerArgs @('/S') `
+    -Motor 'bun.exe' `
+    -Presentes @('obsidium.exe', 'bun.exe', 'out-workbench\product.json', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
+    -Ausentes @('node.exe', 'node-del-equipo.txt') `
+    -Registro @{ Motor = 'bun'; Copilot = '1'; Mermaid = '1' } `
+    -Captura 'entrega/captura.png' }
+
+Probar 'Desinstalacion' { Desinstalar-Y-Comprobar }
+
+Probar 'Instalacion con Node del equipo' {
+    $teamNode = (& where.exe '$PATH:node.exe' 2>$null) | Where-Object { $_ } | Select-Object -First 1
+    if (-not $teamNode) { throw 'No hay Node en PATH para probar el Node del equipo' }
+    $teamNode = (Get-Item $teamNode).FullName
+    Con-Importacion -Argumentos @($teamNode) -Paso {
+        param($teamNode)
+        Test-Instalacion `
+            -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
+            -Motor 'node.exe' `
+            -MotorRuta $teamNode `
+            -NodeEquipo $teamNode `
+            -Presentes @('obsidium.exe', 'node-del-equipo.txt', 'bun.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
+            -Ausentes @('node.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
+            -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
+            -Captura 'entrega/captura-node-equipo.png' `
+            -VerificarImportar
+    }
+}
+
+Probar 'Desinstalacion tras Node del equipo' { Desinstalar-Y-Comprobar }
+
+Probar 'Instalacion con Node descargado' {
+    $pathOriginal = $env:PATH
+    $registro = @{}
+    foreach ($clave in 'HKLM:\SOFTWARE\Node.js', 'HKLM:\SOFTWARE\WOW6432Node\Node.js') {
+        if (Test-Path $clave) {
+            $valor = (Get-ItemProperty $clave -ErrorAction SilentlyContinue).InstallPath
+            if ($null -ne $valor) { $registro[$clave] = $valor }
+        }
+    }
+    try {
+        foreach ($clave in $registro.Keys) { Remove-ItemProperty $clave -Name InstallPath -ErrorAction SilentlyContinue }
+        $env:PATH = (@($pathOriginal -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'node.exe')) }) -join ';'
+        Con-Importacion -Paso {
+            Test-Instalacion `
+                -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
+                -Motor 'node.exe' `
+                -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
+                -Ausentes @('bun.exe', 'node-del-equipo.txt', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
+                -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
+                -Captura 'entrega/captura-node.png' `
+                -VerificarImportar
+        }
+    } finally {
+        $env:PATH = $pathOriginal
+        foreach ($clave in $registro.Keys) { Set-ItemProperty $clave -Name InstallPath -Value $registro[$clave] }
     }
 }
 
