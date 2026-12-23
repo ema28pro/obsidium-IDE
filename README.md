@@ -3,12 +3,22 @@
   <h1>Obsidium</h1>
   <p><strong>La interfaz y las extensiones de Visual Studio Code, sin Electron y con el motor en Rust.</strong></p>
   <p>
-    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest"><img src="https://img.shields.io/github/v/release/ema28pro/obsidium-IDE?style=flat-square&color=7c5cff&label=versi%C3%B3n" alt="Última versión"></a>
-    <a href="https://github.com/ema28pro/obsidium-IDE/releases"><img src="https://img.shields.io/github/downloads/ema28pro/obsidium-IDE/total?style=flat-square&color=7c5cff&label=descargas" alt="Descargas"></a>
-    <a href="https://github.com/ema28pro/obsidium-IDE/stargazers"><img src="https://img.shields.io/github/stars/ema28pro/obsidium-IDE?style=flat-square&color=7c5cff&label=estrellas" alt="Estrellas"></a>
-    <a href="https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml"><img src="https://img.shields.io/github/actions/workflow/status/ema28pro/obsidium-IDE/instalador.yml?branch=main&style=flat-square&label=instalador" alt="Estado del instalador"></a>
-    <img src="https://img.shields.io/badge/Windows-x64-333?style=flat-square" alt="Windows x64">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-333?style=flat-square" alt="Licencia MIT"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest"><img src="https://img.shields.io/github/v/release/ema28pro/obsidium-IDE?style=flat&color=7c5cff&label=versi%C3%B3n" alt="Última versión"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases"><img src="https://img.shields.io/github/downloads/ema28pro/obsidium-IDE/total?style=flat&color=7c5cff&label=descargas" alt="Descargas"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/stargazers"><img src="https://img.shields.io/github/stars/ema28pro/obsidium-IDE?style=flat&color=7c5cff&label=estrellas" alt="Estrellas"></a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml"><img src="https://img.shields.io/github/actions/workflow/status/ema28pro/obsidium-IDE/instalador.yml?branch=main&style=flat&label=instalador" alt="Estado del instalador"></a>
+    <img src="https://img.shields.io/badge/Windows-x64-333?style=flat" alt="Windows x64">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-333?style=flat" alt="Licencia MIT"></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Rust-CE412B?style=flat&logo=rust&logoColor=white" alt="Rust">
+    <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&logo=typescript&logoColor=white" alt="TypeScript">
+    <img src="https://img.shields.io/badge/JavaScript-555?style=flat&logo=javascript&logoColor=F7DF1E" alt="JavaScript">
+    <img src="https://img.shields.io/badge/Tauri_2-0E7C86?style=flat&logo=tauri&logoColor=white" alt="Tauri 2">
+    <img src="https://img.shields.io/badge/Monaco_Editor-0065A9?style=flat" alt="Monaco Editor">
+    <img src="https://img.shields.io/badge/WebView2-0078D4?style=flat" alt="WebView2">
+    <img src="https://img.shields.io/badge/Bun-6B4F3A?style=flat&logo=bun&logoColor=white" alt="Bun">
+    <img src="https://img.shields.io/badge/Node.js-3C873A?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js">
   </p>
   <p>
     <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest">Descargar</a> ·
