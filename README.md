@@ -2,6 +2,7 @@
   <img src="src-tauri/icons/icon.png" alt="Icono de Obsidium" width="96">
   <h1>Obsidium</h1>
   <p><strong>La interfaz y las extensiones de Visual Studio Code, sin Electron y con el motor en Rust.</strong></p>
+  <p>Hecho con Tauri, Monaco y un servidor propio en Rust. Tus extensiones, atajos y temas de siempre, sin cargar con un navegador propio.</p>
   <p>
     <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest"><img src="https://img.shields.io/github/v/release/ema28pro/obsidium-IDE?style=flat&color=7c5cff&label=versi%C3%B3n" alt="Última versión"></a>
     <a href="https://github.com/ema28pro/obsidium-IDE/releases"><img src="https://img.shields.io/github/downloads/ema28pro/obsidium-IDE/total?style=flat&color=7c5cff&label=descargas" alt="Descargas"></a>
@@ -21,11 +22,13 @@
     <img src="https://img.shields.io/badge/Node.js-3C873A?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js">
   </p>
   <p>
-    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest">Descargar</a> ·
-    <a href="#instalar">Instalar</a> ·
-    <a href="#cómo-funciona">Cómo funciona</a> ·
+    <a href="https://github.com/ema28pro/obsidium-IDE/releases/latest"><b>Descargar</b></a> ·
+    <a href="#funciones">Funciones</a> ·
+    <a href="#instalación">Instalación</a> ·
+    <a href="#uso">Uso</a> ·
+    <a href="#compilar">Compilar</a> ·
     <a href="#hoja-de-ruta">Hoja de ruta</a> ·
-    <a href="#compilar-y-ejecutar-en-windows">Compilar</a>
+    <a href="https://github.com/ema28pro/obsidium-IDE/issues">Incidencias</a>
   </p>
 </div>
 
@@ -33,26 +36,60 @@
   <img src="docs/readme/inicio.webp" alt="Obsidium recién abierto, con el tema claro y todos los paneles cerrados" width="80%">
 </p>
 
-Obsidium es un editor de código pensado para Windows. La interfaz es el
-workbench web de Visual Studio Code (MIT) con Monaco; los archivos, la búsqueda,
-el terminal y las extensiones los sirve un servidor escrito en Rust, y las
-extensiones se ejecutan en el extension host original sobre Bun o Node.
+## Por qué Obsidium
 
-El vault, los wikilinks y el grafo **todavía no están**: llegarán como extensión
-integrada (fase 4 de [docs/PLAN.md](docs/PLAN.md)). La vista previa de Markdown es la de VS Code.
+VS Code lleva su propio navegador dentro. Obsidium usa el que ya trae Windows y pasa a Rust los archivos, la búsqueda
+y el terminal. La interfaz es la misma, y las extensiones se ejecutan en el mismo extension host.
 
-Obsidium no es Visual Studio Code y no está afiliado a Microsoft.
+| | Obsidium | VS Code |
+| --- | --- | --- |
+| Memoria con una carpeta abierta | **399 MB** | 695 MB |
+| Procesador hasta estar listo | **12,3 s** | 24,6 s |
+| Listo para usar | **10,2 s** | 12,2 s |
+| Primera ventana visible | 0,54 s | **0,25 s** |
+| Descarga | **84 MB** (`.7z`) | 348 MB (`.zip`) |
+| Instalado | **379 MB** | 966 MB |
+| Navegador propio incluido | No | Sí |
 
-## Instalar
+<sub>Obsidium 0.1.2 y VS Code 1.151.1 en la misma máquina de GitHub Actions, con perfiles nuevos, sin extensiones
+añadidas y sin archivos abiertos. La comparación con las mismas extensiones en los dos se está repitiendo con la 0.1.3.
+Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 
-Descarga la [última versión](https://github.com/ema28pro/obsidium-IDE/releases/latest):
+## Contenido
 
-- **`Obsidium-…-instalador.exe`**: se instala para tu usuario, sin permisos de administrador. Deja elegir el motor
-  de extensiones (Bun o Node) y si incluir Copilot y Mermaid.
-- **`Obsidium-…-sin-instalar.7z`**: se descomprime y se abre.
+- [Por qué Obsidium](#por-qué-obsidium)
+- [Funciones](#funciones)
+- [Capturas](#capturas)
+- [Instalación](#instalación)
+- [Uso](#uso)
+- [Estado](#estado)
+- [Hoja de ruta](#hoja-de-ruta)
+- [Cómo funciona](#cómo-funciona)
+- [Compilar](#compilar)
+- [Contribuir](#contribuir)
+- [Agradecimientos](#agradecimientos)
+- [Licencia](#licencia)
 
-El instalador todavía no está firmado, así que Windows puede avisar de que no reconoce la aplicación. `SHA256SUMS.txt`
-sirve para comprobar la descarga.
+## Funciones
+
+**Editor**
+- **La interfaz de VS Code:** el mismo workbench, con Monaco, la paleta de comandos, los atajos, los temas y los ajustes.
+- **Archivos:** los cambios hechos desde fuera se ven al momento, con un solo vigilante por ventana.
+- **Búsqueda:** en toda la carpeta, con el motor en Rust.
+- **Markdown:** la vista previa de VS Code, con diagramas Mermaid opcionales.
+
+**Extensiones**
+- **Open VSX como tienda:** se buscan e instalan desde el panel de siempre.
+- **Recomendadas:** según los archivos que abres.
+- **Bun o Node:** eliges el motor que las ejecuta al instalar.
+- **Copilot:** el chat es opcional; si no lo instalas, no aparece.
+
+**Trabajo diario**
+- **Terminal:** PowerShell, Símbolo del sistema y Git Bash.
+- **Git:** rama, cambios y comparación de archivos.
+- **Importar:** trae ajustes, atajos, fragmentos y extensiones de VS Code, VSCodium, Cursor, Windsurf, Antigravity,
+  Trae, Kiro o Positron. No copia cuentas ni contraseñas.
+- **Avisos de inicio:** la barra de estado dice qué falta por cargar: la cuenta, Git o las extensiones.
 
 ## Capturas
 
@@ -67,6 +104,77 @@ sirve para comprobar la descarga.
   </tr>
 </table>
 
+## Instalación
+
+**[Descargar la última versión](https://github.com/ema28pro/obsidium-IDE/releases/latest)** · [Todas las versiones](https://github.com/ema28pro/obsidium-IDE/releases)
+
+| Archivo | Para qué | Cómo |
+| --- | --- | --- |
+| `Obsidium-…-instalador.exe` | Uso normal | Se instala para tu usuario, sin permisos de administrador. |
+| `Obsidium-…-sin-instalar.7z` | Probarlo sin instalar nada | Se descomprime y se abre `obsidium.exe`. |
+
+> [!NOTE]
+> El instalador todavía no está firmado, así que Windows puede avisar de que no reconoce la aplicación.
+> Descárgalo solo desde este repositorio.
+
+<details>
+<summary><b>Qué pregunta el instalador</b></summary>
+
+- **Motor de extensiones:** Bun, que viene incluido, o Node.js, que se descarga al instalar (90 MB).
+- **Componentes opcionales:** el chat de Copilot (40 MB) y los diagramas Mermaid (19 MB).
+- **Importar:** ajustes, atajos, fragmentos y extensiones de otro editor que tengas instalado.
+
+</details>
+
+<details>
+<summary><b>Comprobar la descarga</b></summary>
+
+Compara el resultado con el de `SHA256SUMS.txt`, que está en la misma página:
+
+```powershell
+Get-FileHash .\Obsidium-*-instalador.exe -Algorithm SHA256
+```
+
+</details>
+
+## Uso
+
+| Para… | Haz esto |
+| --- | --- |
+| **Abrir una carpeta** | **File › Open Folder**, o pásala como argumento a `obsidium.exe`. |
+| **Buscar cualquier comando** | `Ctrl+Shift+P` |
+| **Abrir un archivo por su nombre** | `Ctrl+P` |
+| **Instalar extensiones** | `Ctrl+Shift+X`, busca y pulsa **Install**. |
+| **Traer lo de otro editor** | `Ctrl+Shift+P` y **Obsidium: Import from Another Editor...** |
+| **Cambiar el tema** | `Ctrl+K` y después `Ctrl+T` |
+| **Reiniciar las extensiones** | `Ctrl+Shift+P` y **Restart Extension Host** |
+
+## Estado
+
+En desarrollo, solo para Windows x64. Lo de la lista de funciones ya está; falta comprobar en la aplicación instalada:
+
+- Las extensiones de IA completas: Claude Code, Antigravity y OpenCode.
+- Importar desde otro editor con una configuración real.
+
+**Fallo conocido:** al preparar por partes los cambios de un archivo en Git, el segundo fragmento puede no quedar
+preparado.
+
+El vault, los wikilinks y el grafo **todavía no están**: son la fase 4 de [docs/PLAN.md](docs/PLAN.md). Los riesgos y
+su estado, en [docs/LECCIONES.md](docs/LECCIONES.md).
+
+## Hoja de ruta
+
+Ideas anotadas, sin fecha ni orden:
+
+- Pantalla de bienvenida con estilo propio y tutoriales dentro del editor.
+- Instalar extensiones desde un archivo `.vsix`, comprobado de principio a fin.
+- Instalar Obsidium con un comando de terminal.
+- Página web del editor.
+- Vault, modos de edición y grafo: decidir si van integrados o como extensión.
+- Grafo compatible con herramientas que hacen grafos de código.
+- Medir qué otras partes conviene pasar a Rust.
+- Actualizaciones automáticas.
+
 ## Cómo funciona
 
 ```
@@ -75,7 +183,7 @@ Ventana de Tauri v2 (WebView2)
         │ WebSocket en 127.0.0.1, con un token por arranque
         ▼
   Servidor en Rust: crates/workbench-server
-        ├─ archivos y watcher        crates/rscode-files
+        ├─ archivos                  un solo vigilante de cambios por ventana (notify)
         ├─ búsqueda                  crates/rscode-search
         ├─ terminal                  portable-pty
         ├─ extensiones y ajustes     crates/rscode-{exthost,config,storage}
@@ -95,78 +203,37 @@ Ventana de Tauri v2 (WebView2)
 - El servidor solo escucha en `127.0.0.1`, exige el token y valida el origen. El
   puerto es 28549; si está ocupado, usa uno libre.
 
-## Estado
+## Compilar
 
-En desarrollo. Comprobado:
-
-- La ventana de Tauri abre el workbench con el servidor en Rust y una sola barra
-  de título. Al cerrarla no quedan procesos abiertos.
-- Se abre la carpeta indicada como argumento, se editan archivos y se ven los
-  cambios hechos desde fuera.
-- El terminal funciona con PowerShell; faltan cmd y Git Bash.
-- Git muestra la rama y TypeScript subraya los errores.
-- Las extensiones se buscan e instalan desde el panel (probado con Rainbow CSV).
-
-Falta probar, entre otras cosas, las extensiones de IA completas (Claude Code,
-Antigravity, OpenCode). La lista de riesgos y su estado está en
-[docs/LECCIONES.md](docs/LECCIONES.md), y las fases en [docs/PLAN.md](docs/PLAN.md).
-
-## Hoja de ruta
-
-Ideas anotadas, sin fecha ni orden:
-
-- Pantalla de bienvenida con estilo propio y tutoriales dentro del editor.
-- Instalar extensiones desde un archivo `.vsix`, comprobado de principio a fin.
-- Instalar Obsidium con un comando de terminal.
-- Página web del editor.
-- Vault, modos de edición y grafo: decidir si van integrados o como extensión.
-- Grafo compatible con herramientas que hacen grafos de código.
-- Medir qué otras partes conviene pasar a Rust.
-- Actualizaciones automáticas.
-
-## Compilar y ejecutar en Windows
-
-Requisitos: Rust, Node.js, Bun, WebView2 (viene con Windows) y un árbol de
-Visual Studio Code 1.151.0. Los scripts leen la ruta de `VSCODE_SRC`;
-`build-workbench.mjs`, `build-extensions.mjs` y `extract-vendor.mjs` también de
-`.cargo/config.toml`.
-
-1. Empaquetar las piezas, en este orden:
+Necesitas Rust, Node.js, Bun, WebView2 (viene con Windows) y el código de Visual Studio Code 1.151.0, con su ruta en
+`VSCODE_SRC` o en `.cargo/config.toml`.
 
 ```bash
 npm install
 bun port/tools/build/build-workbench.mjs
 bun port/tools/build/build-extensions.mjs
 bun port/tools/build/build-exthost
-```
-
-2. Abrir Obsidium, con la carpeta que se quiera (opcional):
-
-```bash
 cargo run -p obsidium -- C:/ruta/de/la/carpeta
 ```
 
-3. El instalador lo crea GitHub Actions desde cero
-([instalador.yml](.github/workflows/instalador.yml)), con todo lo que necesita
-para funcionar en otra PC: lo instala en una máquina limpia y comprueba que abre.
+El instalador lo crea [GitHub Actions](.github/workflows/instalador.yml) desde cero: lo instala en una máquina limpia
+y comprueba que abre.
 
-### Publicar una versión
+<details>
+<summary><b>Publicar una versión</b></summary>
 
 Cada cambio va en una rama con su PR a `main`. GitHub lo compila y lo prueba, y deja el
 instalador en la ejecución. Fusionarlo **no** publica nada: los cambios se acumulan en `main`.
 
 Para publicar el [release](https://github.com/ema28pro/obsidium-IDE/releases): **Run workflow**
 sobre `main` en [Instalador](https://github.com/ema28pro/obsidium-IDE/actions/workflows/instalador.yml).
-La versión sube sola (0.1.2 → 0.1.3) y las notas listan los PR incluidos. Para elegir otra, un PR con
+La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR incluidos. Para elegir otra, un PR con
 `npm version 0.2.0 --no-git-tag-version`: ese se publica al fusionarlo.
 
-`out-workbench/` y `out-exthost/` son salidas de build y están en `.gitignore`.
+</details>
 
-4. Opcional: `bun port/tools/build/extract-vendor.mjs [--check]` copia a
-   `vendor/vscode/` solo los archivos que necesitan los builds; requiere
-   `build-workbench` y `build-extensions` hechos.
-
-## Estructura
+<details>
+<summary><b>Estructura del repositorio</b></summary>
 
 ```
 crates/
@@ -174,7 +241,7 @@ crates/
                      (entorno, archivos, terminal, extensiones)
   rscode-exthost/    lado padre del extension host: PersistentProtocol, RPC
                      y pipes con nombre de Windows
-  rscode-files/      servicio de archivos y watcher
+  rscode-files/      utilidades de archivos que usan la búsqueda y el extension host
   rscode-search/     búsqueda full-text (grep-regex / grep-searcher)
   rscode-config/     ajustes (settings.json de usuario y de espacio de trabajo)
   rscode-storage/    almacenamiento (state.vscdb)
@@ -187,9 +254,18 @@ out-workbench/       workbench empaquetado (generado, fuera de git)
 out-exthost/         extension host empaquetado (generado, fuera de git)
 ```
 
-## Pruebas
+</details>
 
-`port/tools/parity` ejecuta la suite `vscode-api-tests` de Visual Studio Code en
+<details>
+<summary><b>Pruebas</b></summary>
+
+De la interfaz, en Edge sin ventana:
+
+```bash
+OBSIDIUM_ROOT=C:/ruta/con/los/builds bun port/tools/e2e/run.mjs [--only nombre]
+```
+
+De compatibilidad con VS Code. `port/tools/parity` ejecuta la suite `vscode-api-tests` de Visual Studio Code en
 Visual Studio Code y en Obsidium, y compara los resultados:
 
 ```bash
@@ -208,13 +284,26 @@ Studio Code instalado en `%LOCALAPPDATA%\Programs\Microsoft VS Code`, Edge, y el
 binario `workbench-server` compilado en modo debug dentro de `OBSIDIUM_ROOT` (por
 defecto, la ruta fijada en `run.mjs`).
 
-## Capturas
+</details>
 
-Las del README se generan con un perfil vacío, al doble de resolución:
+<details>
+<summary><b>Imágenes del README y archivos de VS Code</b></summary>
+
+Las capturas se generan con un perfil vacío, al doble de resolución:
 
 ```bash
 OBSIDIUM_ROOT=C:/ruta/con/los/builds bun port/tools/readme/capturas.mjs
 ```
+
+`bun port/tools/build/extract-vendor.mjs [--check]` copia a `vendor/vscode/` solo los archivos que necesitan los
+builds; requiere `build-workbench` y `build-extensions` hechos.
+
+</details>
+
+## Contribuir
+
+¿Un fallo o una idea? [Abre una incidencia](https://github.com/ema28pro/obsidium-IDE/issues). Los cambios van en una rama con su PR a `main`; GitHub los
+compila y los prueba.
 
 ## Agradecimientos
 
@@ -242,8 +331,16 @@ Para las notas: **Obsidian**, **Opensidian**, **Silica** y **Rustidian**.
 Obsidium es un proyecto independiente, sin relación con Microsoft ni con los
 proyectos citados.
 
-## Licencias
+## Licencia
 
-Obsidium se distribuye bajo la licencia MIT ([LICENSE](LICENSE)). Incluye código
-derivado de RSCode (Apache-2.0) y de Visual Studio Code (MIT), además de los
-iconos Codicons (CC BY 4.0); el detalle está en [NOTICE.txt](NOTICE.txt).
+[MIT](LICENSE). Incluye código derivado de RSCode (Apache-2.0) y de Visual Studio Code (MIT), y los iconos Codicons
+(CC BY 4.0); el detalle está en [NOTICE.txt](NOTICE.txt).
+
+<sub>Obsidium no es Visual Studio Code ni está afiliado a Microsoft. Visual Studio Code es una marca de Microsoft.</sub>
+
+<a href="https://www.star-history.com/?repos=ema28pro%2Fobsidium-IDE&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ema28pro/obsidium-IDE&type=date&theme=dark&legend=top-left">
+    <img alt="Historial de estrellas" src="https://api.star-history.com/chart?repos=ema28pro/obsidium-IDE&type=date&legend=top-left">
+  </picture>
+</a>
