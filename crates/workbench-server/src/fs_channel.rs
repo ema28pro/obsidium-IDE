@@ -2662,6 +2662,18 @@ impl Channel for FsChannel {
         }
     }
 
+    fn lane(&self, command: &str, arg: &Value) -> Option<i64> {
+        // TypeScript vigila miles de archivos uno por uno: en fila, sin un hilo por cada uno, y `unwatch` nunca antes que su `watch`.
+        if !matches!(command, "watch" | "unwatch") {
+            return None;
+        }
+        let Value::Array(args) = arg else { return Some(0) };
+        let session = args.first().and_then(Value::as_str).unwrap_or_default();
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(session, &mut hasher);
+        Some(std::hash::Hasher::finish(&hasher) as i64)
+    }
+
     fn listen(&self, event: &str, arg: Value, sink: EventSink) -> Result<Subscription, IpcError> {
         let args = as_args(&arg)?;
         match event {
@@ -3574,6 +3586,17 @@ mod tests {
             true
         });
         (sink, rx)
+    }
+
+    #[test]
+    fn watch_requests_of_a_session_share_one_lane() {
+        let ch = FsChannel::new();
+        let arg = |session: &str| Value::Array(vec![Value::String(session.into()), Value::String("r".into())]);
+        let lane = ch.lane("watch", &arg("a"));
+        assert!(lane.is_some());
+        assert_eq!(lane, ch.lane("unwatch", &arg("a")));
+        assert_ne!(lane, ch.lane("watch", &arg("b")));
+        assert_eq!(ch.lane("stat", &arg("a")), None);
     }
 
     #[test]
