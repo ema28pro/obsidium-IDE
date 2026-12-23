@@ -282,6 +282,17 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         .disable_drag_drop_handler()
         // Pegar y los menus leen el portapapeles, como en el escritorio: sin esto WebView2 pregunta cada vez.
         .enable_clipboard_access()
+        // Ese permiso vale para la pagina que haya: la ventana no sale del workbench, lo demas va al navegador.
+        .on_navigation({
+            let origin = runtime.origin.clone();
+            move |url| {
+                let own = url.origin().ascii_serialization() == origin;
+                if !own {
+                    open_external(url);
+                }
+                own
+            }
+        })
         // Abrir otra carpeta en la misma ventana es navegar: la URL llega en el evento, sin preguntar a WebView2.
         .on_page_load(|window, payload| {
             let runtime = window.state::<WorkbenchRuntime>();
