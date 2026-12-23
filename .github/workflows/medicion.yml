@@ -22,10 +22,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: medicion-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   VSCODE_COMMIT: b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97
   OBSIDIUM_VERSION: ${{ inputs.obsidium }}
@@ -35,6 +31,13 @@ jobs:
   medir:
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        perfil: [sin-extensiones, con-extensiones]
+    concurrency:
+      group: medicion-${{ github.ref }}-${{ matrix.perfil }}
+      cancel-in-progress: true
     defaults:
       run:
         shell: pwsh
@@ -116,6 +119,8 @@ jobs:
           ) | Add-Content -Path $env:GITHUB_ENV
 
       - name: Medir Obsidium y VS Code
+        env:
+          PERFIL: ${{ matrix.perfil }}
         run: |
           & "$env:GITHUB_WORKSPACE\repo\port\tools\bench\medir.ps1" `
             -ObsidiumExe $env:OBS_EXE `
@@ -126,7 +131,8 @@ jobs:
             -VSCodeArchivo $env:VS_ARCHIVE `
             -ObsidiumVersion $env:OBS_VER `
             -VSCodeVersion $env:VS_VER `
-            -CarpetaEtiqueta "microsoft/vscode@$env:VSCODE_COMMIT"
+            -CarpetaEtiqueta "microsoft/vscode@$env:VSCODE_COMMIT" `
+            -Perfil $env:PERFIL
 
       - name: Generar informe y avisos
         if: always()
@@ -145,6 +151,6 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: medicion-windows
+          name: medicion-windows-${{ matrix.perfil }}
           path: ${{ runner.temp }}\bench-salida\
           if-no-files-found: warn

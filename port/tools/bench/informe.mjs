@@ -13,6 +13,7 @@ if (!jsonPath || !outPath) {
 }
 
 const data = JSON.parse(readFileSync(jsonPath, 'utf8'));
+const perfil = data.perfil || 'sin-extensiones';
 const obs = data.programas.obsidium;
 const vs = data.programas.vscode;
 
@@ -137,8 +138,37 @@ const resumenMuestras = (prog) => {
 		: `${validas}/${total} validas`;
 };
 
+const extDetalles = [];
+if (data.extensiones) {
+	const extLista = (data.extensiones.instaladas || [])
+		.map((e) => {
+			const plat = e.plataforma && e.plataforma !== 'universal' ? ` (${e.plataforma})` : '';
+			const dep = e.principal === false ? ' [dependencia/paquete]' : '';
+			return `\`${e.id}\` \`${e.version}\`${plat}${dep}`;
+		})
+		.join(', ');
+	extDetalles.push(`- **Extensiones instaladas (${(data.extensiones.instaladas || []).length})**: ${extLista || 'ninguna'}`);
+
+	const act = data.extensiones.activacion;
+	if (act) {
+		const archivos = (act.archivos || []).map((a) => `\`${a}\``).join(', ');
+		const obsInd = (act.obsidium?.indicadores || []).join(', ') || 'ninguno';
+		const vsInd = (act.vscode?.indicadores || []).join(', ') || 'ninguno';
+		extDetalles.push(
+			`- **Activacion en calentamiento**: Archivos ${archivos}. Obsidium: ${act.obsidium?.metodo || ''}; indicadores: ${obsInd}. VS Code: ${act.vscode?.metodo || ''}; indicadores: ${vsInd}.`
+		);
+	}
+
+	const diffs = data.extensiones.diferencias_finales || [];
+	extDetalles.push(
+		diffs.length === 0
+			? '- **Integridad tras las vueltas**: Mismo conjunto de extensiones y versiones en ambos editores al terminar (actualizacion automatica desactivada en VS Code via `User/settings.json`; en Obsidium `Machine/settings.json` no aplica al ambito `Application`, verificado al final).'
+			: `- **Diferencias de extensiones tras las vueltas**: ${diffs.join('; ')}`
+	);
+}
+
 const lines = [
-	'## Comparativa Obsidium vs VS Code',
+	`## Comparativa Obsidium vs VS Code (${perfil})`,
 	'',
 	'| Metrica | Obsidium | VS Code |',
 	'| --- | --- | --- |',
@@ -155,6 +185,8 @@ const lines = [
 	`- **Maquina**: ${data.maquina.cpu} (${data.maquina.nucleos_logicos} nucleos logicos), ${data.maquina.ram_gb} GB RAM, ${data.maquina.windows}, dibujo ${data.maquina.dibujo}`,
 	`- **Muestras**: Obsidium ${resumenMuestras(obs)}; VS Code ${resumenMuestras(vs)}`,
 	`- **Carpeta abierta**: \`${data.carpeta}\` (\`${data.carpeta_ruta}\`)`,
+	'- **Extensiones de serie**: Cada editor lleva ademas sus extensiones de serie, Copilot incluido.',
+	...extDetalles,
 	'',
 	'### Definicion de las metricas',
 	'',
@@ -169,8 +201,8 @@ writeFileSync(outPath, lines.join('\n'), 'utf8');
 
 if (emitNotices) {
 	for (const f of filas) {
-		console.log(`::notice title=Medicion::${f.nombre}: Obsidium ${f.obsMed} | VS Code ${f.vsMed}`);
+		console.log(`::notice title=Medicion::[${perfil}] ${f.nombre}: Obsidium ${f.obsMed} | VS Code ${f.vsMed}`);
 	}
-	console.log(`::notice title=Medicion::Descarga: Obsidium ${obsDescarga} | VS Code ${vsDescarga}`);
-	console.log(`::notice title=Medicion::Instalado: Obsidium ${obsInstalado} | VS Code ${vsInstalado}`);
+	console.log(`::notice title=Medicion::[${perfil}] Descarga: Obsidium ${obsDescarga} | VS Code ${vsDescarga}`);
+	console.log(`::notice title=Medicion::[${perfil}] Instalado: Obsidium ${obsInstalado} | VS Code ${vsInstalado}`);
 }

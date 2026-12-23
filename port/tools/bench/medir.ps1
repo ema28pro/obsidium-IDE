@@ -10,6 +10,8 @@ param(
     [string]$ObsidiumVersion = '',
     [string]$VSCodeVersion = '',
     [string]$CarpetaEtiqueta = '',
+    [ValidateSet('sin-extensiones', 'con-extensiones')]
+    [string]$Perfil = 'sin-extensiones',
     [int]$Vueltas = 5,
     [string]$JsExe = '',
     [switch]$EnMiPC
@@ -19,6 +21,9 @@ $ErrorActionPreference = 'Stop'
 
 if ($env:GITHUB_ACTIONS -ne 'true' -and -not $EnMiPC) {
     throw 'Por seguridad este script solo se ejecuta en GitHub Actions o con -EnMiPC.'
+}
+if ($EnMiPC -and $Perfil -eq 'con-extensiones') {
+    throw 'Por seguridad -Perfil con-extensiones no se permite con -EnMiPC.'
 }
 
 $ObsidiumExe = (Resolve-Path $ObsidiumExe).Path
@@ -425,7 +430,8 @@ function Invoke-Warmup {
         [string]$Exe,
         [string[]]$BaseArgs,
         [int]$CdpPort,
-        [string]$CapturaPath
+        [string]$CapturaPath,
+        [string[]]$ExtraConfiarArgs = @()
     )
     Write-Host "Calentamiento de $Programa..."
     $policyPath = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
@@ -433,7 +439,7 @@ function Invoke-Warmup {
     $usedEnvPolicy = $false
     $launchArgs = @($BaseArgs)
     $tracker = $null
-    $renderer = ''
+    $res = @{ renderer = ''; openedFiles = @(); activatedExtensions = @() }
 
     try {
         if ($Programa -eq 'obsidium') {
@@ -451,14 +457,18 @@ function Invoke-Warmup {
         $proc = Start-AppProcess -Exe $Exe -LaunchArgs $launchArgs
         $tracker = [BenchWin.TreeTracker]::new([uint32]$proc.Id)
 
-        $jsOut = & $JsExe $ConfiarScript $CdpPort $CapturaPath
+        $jsArgs = @($ConfiarScript, $CdpPort, $CapturaPath)
+        if ($ExtraConfiarArgs.Count -gt 0) { $jsArgs += $ExtraConfiarArgs }
+        $jsOut = & $JsExe @jsArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Fallo confiar.mjs en $Programa (codigo $LASTEXITCODE)"
         }
         $lastLine = ($jsOut | Select-Object -Last 1)
         try {
             $info = $lastLine | ConvertFrom-Json
-            if ($info.renderer) { $renderer = [string]$info.renderer }
+            if ($info.renderer) { $res.renderer = [string]$info.renderer }
+            if ($info.openedFiles) { $res.openedFiles = @($info.openedFiles | ForEach-Object { [string]$_ }) }
+            if ($info.activatedExtensions) { $res.activatedExtensions = @($info.activatedExtensions | ForEach-Object { [string]$_ }) }
         } catch {}
 
         $cierre = Close-TrackedTree -Tracker $tracker
@@ -483,7 +493,7 @@ function Invoke-Warmup {
         }
         Start-Sleep -Seconds 2
     }
-    return $renderer
+    return $res
 }
 
 function Invoke-Sample {
@@ -667,11 +677,276 @@ function Get-FileSizeMB {
     return [Math]::Round(([double](Get-Item $FilePath).Length / 1MB), 2)
 }
 
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Get-OpenVsxMeta {
+    param([string]$ExtId)
+    $parts = $ExtId.Split('.', 2)
+    if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) {
+        throw "Id de extension invalido: $ExtId"
+    }
+    $pub = $parts[0]
+    $name = $parts[1]
+    $urls = @(
+        "https://open-vsx.org/api/$pub/$name/win32-x64",
+        "https://open-vsx.org/api/$pub/$name"
+    )
+    foreach ($url in $urls) {
+        for ($try = 1; $try -le 3; $try++) {
+            try {
+                $resp = Invoke-RestMethod -Uri $url -Headers @{ Accept = 'application/json' } -TimeoutSec 30
+                if ($resp -and -not $resp.error -and $resp.files -and $resp.files.download) {
+                    return $resp
+                }
+                break
+            } catch {
+                $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { $null }
+                if ($code -eq 404 -or ($code -eq 400 -and $url.EndsWith('/win32-x64'))) { break }
+                if ($try -eq 3) { throw "Error consultando Open VSX ($url): $($_.Exception.Message)" }
+                Start-Sleep -Seconds 1
+            }
+        }
+    }
+    return $null
+}
+
+function Read-VsixPackageJson {
+    param([string]$VsixPath)
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($VsixPath)
+    try {
+        $entry = $zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq 'extension/package.json' } | Select-Object -First 1
+        if (-not $entry) { throw "El VSIX no contiene extension/package.json: $VsixPath" }
+        $stream = $entry.Open()
+        try {
+            $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
+            try {
+                return ($reader.ReadToEnd() | ConvertFrom-Json)
+            } finally {
+                $reader.Dispose()
+            }
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+function Expand-VsixExtensionDir {
+    param([string]$VsixPath, [string]$DestDir)
+    if (Test-Path $DestDir) { Remove-Item $DestDir -Recurse -Force }
+    New-Item -ItemType Directory -Force $DestDir | Out-Null
+    $destFull = [System.IO.Path]::GetFullPath($DestDir)
+    if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+        $destFull += [System.IO.Path]::DirectorySeparatorChar
+    }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($VsixPath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $norm = $entry.FullName -replace '\\', '/'
+            if ($norm -notmatch '^extension/(.+)$') { continue }
+            $rel = $Matches[1]
+            if ($rel.EndsWith('/')) { continue }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $destFull ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)))
+            if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Ruta insegura en VSIX: $($entry.FullName)"
+            }
+            $parent = Split-Path $target -Parent
+            if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force $parent | Out-Null }
+            $inStream = $entry.Open()
+            try {
+                $outStream = [System.IO.File]::Create($target)
+                try {
+                    $inStream.CopyTo($outStream)
+                } finally {
+                    $outStream.Dispose()
+                }
+            } finally {
+                $inStream.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+function Add-InstallOrder {
+    param(
+        [hashtable]$PorId,
+        [string]$ExtId,
+        [System.Collections.Generic.HashSet[string]]$Visitando,
+        [System.Collections.Generic.HashSet[string]]$Visitados,
+        [System.Collections.Generic.List[object]]$Orden
+    )
+    if ($Visitados.Contains($ExtId) -or $Visitando.Contains($ExtId) -or -not $PorId.ContainsKey($ExtId)) { return }
+    [void]$Visitando.Add($ExtId)
+    foreach ($dep in $PorId[$ExtId].deps) {
+        Add-InstallOrder -PorId $PorId -ExtId $dep -Visitando $Visitando -Visitados $Visitados -Orden $Orden
+    }
+    [void]$Visitando.Remove($ExtId)
+    [void]$Visitados.Add($ExtId)
+    $Orden.Add($PorId[$ExtId])
+}
+
+function Resolve-ExtensionsFromOpenVsx {
+    param([string[]]$RootIds, [string]$CacheDir)
+    New-Item -ItemType Directory -Force $CacheDir | Out-Null
+    $rootSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $cola = [System.Collections.Generic.Queue[string]]::new()
+    $vistos = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rid in $RootIds) {
+        [void]$rootSet.Add($rid)
+        if ($vistos.Add($rid)) { $cola.Enqueue($rid) }
+    }
+
+    $descargadas = [System.Collections.Generic.List[object]]::new()
+    $porId = @{}
+
+    while ($cola.Count -gt 0) {
+        $reqId = $cola.Dequeue()
+        $meta = Get-OpenVsxMeta -ExtId $reqId
+        if (-not $meta) {
+            if ($rootSet.Contains($reqId)) {
+                throw "No se encontro la extension principal '$reqId' en Open VSX"
+            }
+            Write-Warning "Dependencia o paquete '$reqId' no encontrado en Open VSX; se omite en la descarga"
+            continue
+        }
+
+        $dlUrl = [string]$meta.files.download
+        $verMeta = [string]$meta.version
+        $vsixPath = Join-Path $CacheDir "$($reqId.ToLowerInvariant())-$verMeta.vsix"
+        & curl.exe -fsSL --retry 3 -L $dlUrl -o $vsixPath
+        if ($LASTEXITCODE -ne 0) { throw "Error descargando VSIX de $reqId desde $dlUrl" }
+
+        $shaField = [string]($meta.files.sha256 ?? '')
+        if ($shaField) {
+            $expectedSha = if ($shaField -match '^[0-9a-fA-F]{64}$') {
+                $shaField
+            } else {
+                $shaRaw = (& curl.exe -fsSL --retry 3 -L $shaField) -join "`n"
+                if ($LASTEXITCODE -ne 0) { throw "Error descargando sha256 de $reqId desde $shaField" }
+                $m = [regex]::Match($shaRaw, '\b[0-9a-fA-F]{64}\b')
+                if (-not $m.Success) { throw "Respuesta sha256 invalida para $reqId" }
+                $m.Value
+            }
+            $actualSha = (Get-FileHash $vsixPath -Algorithm SHA256).Hash
+            if ($actualSha -ne $expectedSha.ToUpperInvariant()) {
+                throw "SHA-256 invalido para $reqId (esperado $expectedSha, obtenido $actualSha)"
+            }
+        }
+
+        $pkg = Read-VsixPackageJson -VsixPath $vsixPath
+        $pub = [string]$pkg.publisher
+        $name = [string]$pkg.name
+        $version = [string]$pkg.version
+        $actualId = "$pub.$name".ToLowerInvariant()
+        $tp = if ($meta.targetPlatform) { [string]$meta.targetPlatform } else { 'universal' }
+
+        $deps = [System.Collections.Generic.List[string]]::new()
+        foreach ($depRaw in (@($pkg.extensionDependencies) + @($pkg.extensionPack))) {
+            $dep = ([string]$depRaw).Trim()
+            if (-not $dep -or $dep.StartsWith('vscode.', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            $deps.Add($dep.ToLowerInvariant())
+            if ($vistos.Add($dep)) { $cola.Enqueue($dep) }
+        }
+
+        $item = [pscustomobject]@{
+            id = $actualId
+            publisher = $pub
+            name = $name
+            version = $version
+            targetPlatform = $tp
+            vsixPath = $vsixPath
+            esPrincipal = $rootSet.Contains($reqId)
+            deps = $deps.ToArray()
+        }
+        $descargadas.Add($item)
+        $porId[$actualId] = $item
+    }
+
+    $orden = [System.Collections.Generic.List[object]]::new()
+    $visitando = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $visitados = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in $descargadas) {
+        Add-InstallOrder -PorId $porId -ExtId $item.id -Visitando $visitando -Visitados $visitados -Orden $orden
+    }
+    return @{ lista = $descargadas.ToArray(); orden = $orden.ToArray() }
+}
+
+function Get-InstalledExtensions {
+    param([string]$Dir)
+    $map = [ordered]@{}
+    if (-not (Test-Path $Dir)) { return $map }
+    $obsolete = @{}
+    $obsPath = Join-Path $Dir '.obsolete'
+    if (Test-Path $obsPath) {
+        try {
+            $obsJson = Get-Content $obsPath -Raw | ConvertFrom-Json -AsHashtable
+            if ($obsJson) { $obsolete = $obsJson }
+        } catch {}
+    }
+    $items = Get-ChildItem -Path $Dir -Directory -ErrorAction SilentlyContinue | Sort-Object Name
+    foreach ($item in $items) {
+        if ($item.Name.StartsWith('.') -or $item.Name -eq 'node_modules' -or $item.Name.EndsWith('.vsctmp')) { continue }
+        if ($obsolete[$item.Name] -eq $true) { continue }
+        $pkgPath = Join-Path $item.FullName 'package.json'
+        if (-not (Test-Path $pkgPath)) { continue }
+        try {
+            $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+            if ($pkg.publisher -and $pkg.name -and $pkg.version) {
+                $id = "$($pkg.publisher).$($pkg.name)".ToLowerInvariant()
+                if (-not $map.Contains($id)) { $map[$id] = [string]$pkg.version }
+            }
+        } catch {}
+    }
+    return $map
+}
+
+function Compare-ExtensionMaps {
+    param(
+        [System.Collections.IDictionary]$MapA,
+        [string]$NameA,
+        [System.Collections.IDictionary]$MapB,
+        [string]$NameB
+    )
+    $keys = @($MapA.Keys) + @($MapB.Keys) | Sort-Object -Unique
+    $diffs = [System.Collections.Generic.List[string]]::new()
+    foreach ($k in $keys) {
+        $inA = $MapA.Contains($k)
+        $inB = $MapB.Contains($k)
+        if ($inA -and -not $inB) {
+            $diffs.Add("$k ($($MapA[$k])) presente en $NameA y ausente en $NameB")
+        } elseif ($inB -and -not $inA) {
+            $diffs.Add("$k ($($MapB[$k])) presente en $NameB y ausente en $NameA")
+        } elseif ($MapA[$k] -ne $MapB[$k]) {
+            $diffs.Add("$k difiere en version: $NameA=$($MapA[$k]) vs $NameB=$($MapB[$k])")
+        }
+    }
+    return $diffs.ToArray()
+}
+
+function Find-SampleFile {
+    param([string]$RootDir, [string]$Extension, [string]$ExcludeNamePattern = '')
+    $found = Get-ChildItem -Path $RootDir -Recurse -File -Filter "*.$Extension" -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.FullName -notmatch '[\\/](\.git|node_modules)[\\/]' -and
+            (-not $ExcludeNamePattern -or $_.Name -notmatch $ExcludeNamePattern)
+        } |
+        Sort-Object { $_.FullName.Length }, FullName |
+        Select-Object -First 1
+    if (-not $found) { throw "No se encontro ningun archivo .$Extension en $RootDir" }
+    return $found.FullName
+}
+
 # Datos propios y persistentes de VS Code aislados de los datos del usuario.
 $vsBaseData = Join-Path $env:TEMP "bench-vscode-$PID"
 $vsUserData = Join-Path $vsBaseData 'user-data'
 $vsExtDir = Join-Path $vsBaseData 'extensions'
+$vsixDir = Join-Path $env:TEMP "bench-vsix-$PID"
+$obsExtDir = Join-Path $env:APPDATA 'com.fixerr.obsidium\workbench\extensions'
 if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
+if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null
 
 $obsArgs = @($Carpeta)
@@ -681,13 +956,80 @@ $vsArgs = @('--user-data-dir', $vsUserData, '--extensions-dir', $vsExtDir, '--di
 $muestrasObs = [System.Collections.Generic.List[object]]::new()
 $muestrasVs = [System.Collections.Generic.List[object]]::new()
 $renderers = [System.Collections.Generic.List[string]]::new()
+$extRes = $null
+$obsMapBefore = $null
+$vsMapBefore = $null
+$diferenciasFinales = @()
+$obsConfiarArgs = @()
+$vsConfiarArgs = @()
+$pyRel = ''
+$tsRel = ''
+$wObs = $null
+$wVs = $null
 
 try {
-    $rObs = Invoke-Warmup -Programa 'obsidium' -Exe $ObsidiumExe -BaseArgs $obsArgs -CdpPort 9333 -CapturaPath (Join-Path $SalidaDir 'calentamiento-obsidium.png')
-    if ($rObs) { $renderers.Add($rObs) }
+    if ($Perfil -eq 'con-extensiones') {
+        $extListPath = Join-Path $PSScriptRoot 'extensiones.json'
+        if (-not (Test-Path $extListPath)) { throw "Falta $extListPath" }
+        $rootExtIds = @(Get-Content $extListPath -Raw | ConvertFrom-Json | ForEach-Object { [string]$_ })
+        if ($rootExtIds.Count -eq 0) { throw "Lista vacia en $extListPath" }
 
-    $rVs = Invoke-Warmup -Programa 'vscode' -Exe $VSCodeExe -BaseArgs $vsArgs -CdpPort 9334 -CapturaPath (Join-Path $SalidaDir 'calentamiento-vscode.png')
-    if ($rVs) { $renderers.Add($rVs) }
+        Write-Host "Resolviendo y descargando extensiones desde Open VSX..."
+        $extRes = Resolve-ExtensionsFromOpenVsx -RootIds $rootExtIds -CacheDir $vsixDir
+
+        # Desactiva actualizacion automatica en VS Code; en Obsidium Machine/settings.json no tiene ambito Application.
+        $vsUserSettingsDir = Join-Path $vsUserData 'User'
+        New-Item -ItemType Directory -Force $vsUserSettingsDir | Out-Null
+        @{
+            'extensions.autoUpdate' = $false
+            'extensions.autoCheckUpdates' = $false
+        } | ConvertTo-Json | Set-Content -Path (Join-Path $vsUserSettingsDir 'settings.json') -Encoding utf8
+
+        $vsCodeCmd = Join-Path (Split-Path $VSCodeExe -Parent) 'bin\code.cmd'
+        if (-not (Test-Path $vsCodeCmd)) { throw "No se encontro $vsCodeCmd" }
+        foreach ($ext in $extRes.orden) {
+            & $vsCodeCmd --install-extension $ext.vsixPath --user-data-dir $vsUserData --extensions-dir $vsExtDir --do-not-include-pack-dependencies --force
+            if ($LASTEXITCODE -ne 0) {
+                throw "Fallo al instalar $($ext.id) en VS Code (codigo $LASTEXITCODE)"
+            }
+        }
+
+        New-Item -ItemType Directory -Force $obsExtDir | Out-Null
+        foreach ($ext in $extRes.orden) {
+            $folderName = "$($ext.publisher).$($ext.name)-$($ext.version)".ToLowerInvariant()
+            Expand-VsixExtensionDir -VsixPath $ext.vsixPath -DestDir (Join-Path $obsExtDir $folderName)
+        }
+
+        $obsMapBefore = Get-InstalledExtensions -Dir $obsExtDir
+        $vsMapBefore = Get-InstalledExtensions -Dir $vsExtDir
+        $expectedMap = [ordered]@{}
+        foreach ($ext in $extRes.lista) { $expectedMap[$ext.id] = $ext.version }
+
+        $allInitDiffs = @(
+            Compare-ExtensionMaps -MapA $obsMapBefore -NameA 'Obsidium' -MapB $vsMapBefore -NameB 'VS Code'
+            Compare-ExtensionMaps -MapA $obsMapBefore -NameA 'Obsidium' -MapB $expectedMap -NameB 'OpenVSX'
+            Compare-ExtensionMaps -MapA $vsMapBefore -NameA 'VS Code' -MapB $expectedMap -NameB 'OpenVSX'
+        )
+        if ($allInitDiffs.Count -gt 0) {
+            throw ("Desajuste de extensiones tras instalar: " + ($allInitDiffs -join '; '))
+        }
+
+        $pyFile = Find-SampleFile -RootDir $Carpeta -Extension 'py'
+        $tsFile = Find-SampleFile -RootDir $Carpeta -Extension 'ts' -ExcludeNamePattern '\.d\.ts$'
+        $pyRel = [System.IO.Path]::GetRelativePath($Carpeta, $pyFile).Replace('\', '/')
+        $tsRel = [System.IO.Path]::GetRelativePath($Carpeta, $tsFile).Replace('\', '/')
+        $vsArgs += @($pyFile, $tsFile)
+
+        $extIdsCsv = ($extRes.lista | ForEach-Object { $_.id }) -join ','
+        $obsConfiarArgs = @('--open', '--file', $pyRel, '--file', $tsRel, '--ext-ids', $extIdsCsv)
+        $vsConfiarArgs = @('--file', $pyRel, '--file', $tsRel, '--ext-ids', $extIdsCsv)
+    }
+
+    $wObs = Invoke-Warmup -Programa 'obsidium' -Exe $ObsidiumExe -BaseArgs $obsArgs -CdpPort 9333 -CapturaPath (Join-Path $SalidaDir 'calentamiento-obsidium.png') -ExtraConfiarArgs $obsConfiarArgs
+    if ($wObs.renderer) { $renderers.Add($wObs.renderer) }
+
+    $wVs = Invoke-Warmup -Programa 'vscode' -Exe $VSCodeExe -BaseArgs $vsArgs -CdpPort 9334 -CapturaPath (Join-Path $SalidaDir 'calentamiento-vscode.png') -ExtraConfiarArgs $vsConfiarArgs
+    if ($wVs.renderer) { $renderers.Add($wVs.renderer) }
 
     for ($v = 1; $v -le $Vueltas; $v++) {
         $orden = if ($v % 2 -eq 1) { @('obsidium', 'vscode') } else { @('vscode', 'obsidium') }
@@ -702,8 +1044,19 @@ try {
             }
         }
     }
+
+    if ($Perfil -eq 'con-extensiones') {
+        $obsMapAfter = Get-InstalledExtensions -Dir $obsExtDir
+        $vsMapAfter = Get-InstalledExtensions -Dir $vsExtDir
+        $diferenciasFinales = @(
+            Compare-ExtensionMaps -MapA $obsMapBefore -NameA 'Obsidium(inicio)' -MapB $obsMapAfter -NameB 'Obsidium(fin)'
+            Compare-ExtensionMaps -MapA $vsMapBefore -NameA 'VSCode(inicio)' -MapB $vsMapAfter -NameB 'VSCode(fin)'
+            Compare-ExtensionMaps -MapA $obsMapAfter -NameA 'Obsidium(fin)' -MapB $vsMapAfter -NameB 'VSCode(fin)'
+        )
+    }
 } finally {
     if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 $cpuInfo = Get-CimInstance Win32_Processor | Select-Object -First 1
@@ -733,6 +1086,7 @@ if (-not $CarpetaEtiqueta) {
 
 $resultado = [ordered]@{
     fecha = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    perfil = $Perfil
     carpeta = $CarpetaEtiqueta
     carpeta_ruta = $Carpeta
     vueltas = $Vueltas
@@ -764,8 +1118,35 @@ $resultado = [ordered]@{
     }
 }
 
+if ($Perfil -eq 'con-extensiones' -and $extRes) {
+    $resultado['extensiones'] = [ordered]@{
+        instaladas = @($extRes.lista | ForEach-Object {
+            [ordered]@{
+                id = $_.id
+                version = $_.version
+                plataforma = $_.targetPlatform
+                principal = $_.esPrincipal
+            }
+        })
+        activacion = [ordered]@{
+            archivos = @($pyRel, $tsRel)
+            obsidium = [ordered]@{
+                metodo = 'Quick Open por CDP en calentamiento (restaurados en vueltas)'
+                abiertos = @($wObs.openedFiles)
+                indicadores = @($wObs.activatedExtensions)
+            }
+            vscode = [ordered]@{
+                metodo = 'Argumentos CLI tras la carpeta en calentamiento y vueltas'
+                abiertos = @($wVs.openedFiles)
+                indicadores = @($wVs.activatedExtensions)
+            }
+        }
+        diferencias_finales = @($diferenciasFinales)
+    }
+}
+
 $jsonPath = Join-Path $SalidaDir 'resultados.json'
-$resultado | ConvertTo-Json -Depth 6 | Set-Content -Path $jsonPath -Encoding utf8
+$resultado | ConvertTo-Json -Depth 8 | Set-Content -Path $jsonPath -Encoding utf8
 
 $validasObs = @($muestrasObs | Where-Object { $_.valida }).Count
 $validasVs = @($muestrasVs | Where-Object { $_.valida }).Count
