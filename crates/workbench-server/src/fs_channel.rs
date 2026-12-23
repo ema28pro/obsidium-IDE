@@ -3,7 +3,7 @@
 //! Implementación del canal `remoteFilesystem` de VS Code (`DiskFileSystemProviderServer`).
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
-use crate::path_identity::path_identity;
+use crate::path_identity::{PathProbe, path_identity, probe_path_identity};
 use crate::value::Value;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -13,7 +13,9 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +38,13 @@ const FILE_CHANGE_FILTER_DELETED: u32 = 1 << 3;
 
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(75);
+const WATCH_MONITOR_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_millis(5007)
+};
+const RESCAN_COALESCE_WINDOW: Duration = Duration::from_millis(15);
+const RESCAN_MAX_PER_REQUEST: usize = 200;
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -855,11 +864,14 @@ impl PendingChanges {
     }
 }
 
+// Orden de bloqueos: sessions -> watcher_ctl -> subs -> pending -> monitor (no llamar a notify con subs o pending bloqueados).
+
 struct WatchRoot {
     path: PathBuf,
     identity: Option<(u64, u64)>,
     recursive: bool,
     count: usize,
+    attached: bool,
 }
 
 struct WatcherCtl {
@@ -874,12 +886,26 @@ struct SubEntry {
     requested_path: PathBuf,
     /// Carpeta que se vigila en el sistema para esta peticion.
     root_path: PathBuf,
+    requested_recursive: bool,
+    deleted_emitted: bool,
+}
+
+struct WaitingEntry {
+    req_id: String,
+    requested_path: PathBuf,
+    match_keys: Vec<String>,
+    recursive: bool,
+    excludes: Vec<String>,
+    correlation_id: Option<i64>,
+    event_filter: Option<u32>,
+    added_emitted: bool,
 }
 
 #[derive(Default)]
 struct Subs {
     by_path: HashMap<String, Vec<SubEntry>>,
     by_req: HashMap<String, String>,
+    waiting: HashMap<String, WaitingEntry>,
 }
 
 impl Subs {
@@ -890,7 +916,16 @@ impl Subs {
         old
     }
 
+    fn insert_waiting_replacing(&mut self, entry: WaitingEntry) -> Option<PathBuf> {
+        let old = self.remove(&entry.req_id);
+        self.waiting.insert(entry.req_id.clone(), entry);
+        old
+    }
+
     fn remove(&mut self, req_id: &str) -> Option<PathBuf> {
+        if self.waiting.remove(req_id).is_some() {
+            return None;
+        }
         let key = self.by_req.remove(req_id)?;
         let entries = self.by_path.get_mut(&key)?;
         let pos = entries.iter().position(|e| e.req_id == req_id)?;
@@ -901,10 +936,118 @@ impl Subs {
         Some(removed.root_path)
     }
 
+    fn move_root_entries_to_waiting(
+        &mut self,
+        root_key: &str,
+        root_path: &Path,
+        root_recursive: bool,
+        events_to_emit: &mut Vec<(i32, PathBuf, Option<i64>)>,
+    ) {
+        let keys: Vec<String> = self.by_path.keys().cloned().collect();
+        for k in keys {
+            let Some(entries) = self.by_path.get_mut(&k) else {
+                continue;
+            };
+            let mut idx = 0;
+            while idx < entries.len() {
+                if root_owns_entry(root_key, root_path, root_recursive, &entries[idx]) {
+                    let entry = entries.swap_remove(idx);
+                    self.by_req.remove(&entry.req_id);
+                    if !entry.deleted_emitted
+                        && entry.filter.accepts_change_type(FILE_CHANGE_DELETED)
+                    {
+                        events_to_emit.push((
+                            FILE_CHANGE_DELETED,
+                            entry.requested_path.clone(),
+                            entry.filter.correlation_id,
+                        ));
+                    }
+                    let match_keys = missing_match_keys(&entry.requested_path);
+                    self.waiting.insert(
+                        entry.req_id.clone(),
+                        WaitingEntry {
+                            req_id: entry.req_id,
+                            requested_path: entry.requested_path,
+                            match_keys,
+                            recursive: entry.requested_recursive,
+                            excludes: entry.filter.excludes,
+                            correlation_id: entry.filter.correlation_id,
+                            event_filter: entry.filter.event_filter,
+                            added_emitted: false,
+                        },
+                    );
+                } else {
+                    idx += 1;
+                }
+            }
+            if entries.is_empty() {
+                self.by_path.remove(&k);
+            }
+        }
+    }
+
     fn clear(&mut self) {
         self.by_path.clear();
         self.by_req.clear();
+        self.waiting.clear();
     }
+}
+
+fn root_owns_entry(
+    root_key: &str,
+    root_path: &Path,
+    root_recursive: bool,
+    entry: &SubEntry,
+) -> bool {
+    path_lock_key(&entry.root_path) == root_key
+        || (root_recursive && is_ancestor_path(root_path, &entry.root_path))
+}
+
+fn canonicalize_stripped(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or_else(|_| strip_verbatim_prefix(path))
+}
+
+// Adaptada de RSCode (native/crates/files/src/watcher.rs), Apache 2.0.
+fn resolve_missing_path(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut current = path;
+    loop {
+        let name = current.file_name()?;
+        suffix.push(name.to_os_string());
+        current = current.parent()?;
+        match fs::canonicalize(current) {
+            Ok(real_ancestor) => {
+                if !real_ancestor.is_dir() {
+                    return None;
+                }
+                let mut resolved = strip_verbatim_prefix(&real_ancestor);
+                for component in suffix.into_iter().rev() {
+                    resolved.push(component);
+                }
+                return Some(resolved);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(current).is_ok() {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn missing_match_keys(path: &Path) -> Vec<String> {
+    let cleaned = strip_verbatim_prefix(path);
+    let mut keys = vec![path_lock_key(&cleaned)];
+    if let Some(resolved) = resolve_missing_path(&cleaned) {
+        let rk = path_lock_key(&resolved);
+        if rk != keys[0] {
+            keys.push(rk);
+        }
+    }
+    keys
 }
 
 fn child_prefix(key: &str) -> String {
@@ -928,8 +1071,7 @@ impl WatcherCtl {
         let mut absorbed = 0usize;
         for k in covered {
             if let Some(root) = self.roots.remove(&k) {
-                // En Linux la raiz madre reutiliza el descriptor de la hija: soltarla la dejaria ciega.
-                #[cfg(windows)]
+                // En notify 9, unwatch sobre la hija bajo raiz madre la convierte en heredada sin cegar la madre.
                 if let Some(w) = self.watcher.as_mut() {
                     let _ = w.unwatch(&root.path);
                 }
@@ -951,7 +1093,6 @@ impl WatcherCtl {
         };
         if let Err(e) = w.watch(path, mode) {
             let _ = w.unwatch(path);
-            // En Linux lo anterior tambien suelta las raices que ya habia debajo.
             #[cfg(not(windows))]
             if recursive {
                 let prefix = child_prefix(&path_lock_key(path));
@@ -968,27 +1109,40 @@ impl WatcherCtl {
                     let _ = w.watch(&root.path, mode);
                 }
             }
-            return Err(fs_error(FsErrorCode::Unknown, e.to_string()));
+            let code = match &e.kind {
+                notify::ErrorKind::PathNotFound => FsErrorCode::FileNotFound,
+                notify::ErrorKind::Io(ioe) => io_error_code(ioe),
+                _ => FsErrorCode::Unknown,
+            };
+            return Err(fs_error(code, e.to_string()));
         }
         Ok(())
     }
 
-    /// Suma una peticion a una raiz que ya existe. Si su carpeta se borro y se creo otra vez,
-    /// notify ya la solto y hay que engancharla de nuevo; si sigue siendo la misma no se toca.
+    /// Suma una peticion a una raiz que ya existe. Si no estaba enganchada o su carpeta
+    /// se borro y se creo otra vez, se reengancha; si sigue igual no se toca.
     fn reuse_root(&mut self, key: &str) -> Result<(), IpcError> {
         let Some(root) = self.roots.get(key) else {
             return Ok(());
         };
-        let (path, recursive) = (root.path.clone(), root.recursive);
+        let (path, recursive, was_attached, old_identity) =
+            (root.path.clone(), root.recursive, root.attached, root.identity);
         let identity = path_identity(&path);
-        if identity != root.identity {
+        if !was_attached || (identity.is_some() && identity != old_identity) {
             if let Some(w) = self.watcher.as_mut() {
                 let _ = w.unwatch(&path);
             }
-            self.watch_native(&path, recursive)?;
+            if let Err(e) = self.watch_native(&path, recursive) {
+                if let Some(root) = self.roots.get_mut(key) {
+                    root.attached = false;
+                    root.identity = None;
+                }
+                return Err(e);
+            }
         }
         if let Some(root) = self.roots.get_mut(key) {
             root.identity = identity;
+            root.attached = true;
             root.count += 1;
         }
         Ok(())
@@ -1017,10 +1171,13 @@ impl WatcherCtl {
                 }
                 if let Err(e) = self.watch_native(canonical, true) {
                     if self.watch_native(&old_path, false).is_err() {
-                        // Sin vigilante: la proxima peticion lo vuelve a intentar.
+                        // Sin vigilante: attached=false hace que la proxima peticion o revision lo reintente.
                         if let Some(root) = self.roots.get_mut(&key) {
+                            root.attached = false;
                             root.identity = None;
                         }
+                    } else if let Some(root) = self.roots.get_mut(&key) {
+                        root.attached = true;
                     }
                     return Err(e);
                 }
@@ -1029,6 +1186,7 @@ impl WatcherCtl {
                     root.path = canonical.to_path_buf();
                     root.identity = path_identity(canonical);
                     root.recursive = true;
+                    root.attached = true;
                     root.count += 1 + absorbed;
                 }
                 return Ok(());
@@ -1050,6 +1208,7 @@ impl WatcherCtl {
                 identity: path_identity(canonical),
                 recursive: want_recursive,
                 count: 1 + absorbed,
+                attached: true,
             },
         );
         Ok(())
@@ -1083,36 +1242,76 @@ impl WatcherCtl {
     }
 }
 
-fn start_watcher(
-    subs: Arc<Mutex<Subs>>,
-    pending: Arc<(Mutex<PendingChanges>, Condvar)>,
-) -> Result<RecommendedWatcher, IpcError> {
-    notify::recommended_watcher(move |res: notify::Result<Event>| {
-        let Ok(event) = res else {
-            return;
-        };
-        let mapped = map_notify_event(&event);
-        if mapped.is_empty() {
-            return;
+#[derive(Default)]
+struct MonitorState {
+    stopped: bool,
+    has_items: bool,
+    wakeup: bool,
+    rescan_all: bool,
+    rescan_paths: Vec<PathBuf>,
+    generation: u64,
+}
+
+fn dispatch_notify_event(
+    res: notify::Result<Event>,
+    subs: &Mutex<Subs>,
+    pending: &(Mutex<PendingChanges>, Condvar),
+    monitor: &(Mutex<MonitorState>, Condvar),
+) {
+    let Ok(event) = res else {
+        return;
+    };
+    if event.need_rescan() {
+        let (lock, cvar) = monitor;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.stopped {
+            if event.paths.is_empty() {
+                state.rescan_all = true;
+            } else {
+                state.rescan_paths.extend(event.paths.iter().cloned());
+            }
+            cvar.notify_one();
         }
-        let mut collected = Vec::new();
-        // Varias peticiones pueden cubrir el mismo archivo: cada cambio se entrega una sola vez.
-        let mut seen = HashSet::new();
-        {
-            let subs_guard = subs.lock().unwrap_or_else(|e| e.into_inner());
-            if !subs_guard.by_path.is_empty() {
-                for (change_type, ev_path) in mapped {
-                    let cleaned = strip_verbatim_prefix(&ev_path);
+        return;
+    }
+    let mapped = map_notify_event(&event);
+    if mapped.is_empty() {
+        return;
+    }
+    let mut collected = Vec::new();
+    // Varias peticiones pueden cubrir el mismo archivo: cada cambio se entrega una sola vez.
+    let mut seen = HashSet::new();
+    let mut wake_monitor = false;
+    {
+        let mut subs_guard = subs.lock().unwrap_or_else(|e| e.into_inner());
+        let has_active = !subs_guard.by_path.is_empty();
+        let has_waiting = !subs_guard.waiting.is_empty();
+        if has_active || has_waiting {
+            for (change_type, ev_path) in mapped {
+                let cleaned = strip_verbatim_prefix(&ev_path);
+                if has_active {
                     for anc in cleaned.ancestors() {
                         let anc_key = path_lock_key(anc);
-                        let Some(entries) = subs_guard.by_path.get(&anc_key) else {
+                        let Some(entries) = subs_guard.by_path.get_mut(&anc_key) else {
                             continue;
                         };
-                        for entry in entries {
-                            if !entry.filter.accepts_change_type(change_type) {
-                                continue;
-                            }
+                        for entry in entries.iter_mut() {
                             if let Some(rel) = entry.filter.matches_and_rel(&cleaned) {
+                                if rel.is_empty() {
+                                    if change_type == FILE_CHANGE_DELETED {
+                                        entry.deleted_emitted = true;
+                                        if entry.filter.watched_is_dir
+                                            && path_lock_key(&entry.root_path) == anc_key
+                                        {
+                                            wake_monitor = true;
+                                        }
+                                    } else if change_type == FILE_CHANGE_ADDED {
+                                        entry.deleted_emitted = false;
+                                    }
+                                }
+                                if !entry.filter.accepts_change_type(change_type) {
+                                    continue;
+                                }
                                 // Con la ruta que pidio el cliente: la real no coincide si la carpeta es un enlace.
                                 let reported = if rel.is_empty() {
                                     entry.requested_path.clone()
@@ -1127,29 +1326,167 @@ fn start_watcher(
                         }
                     }
                 }
+                if has_waiting && change_type == FILE_CHANGE_ADDED {
+                    let ev_key = path_lock_key(&cleaned);
+                    for w in subs_guard.waiting.values_mut() {
+                        if w.match_keys.iter().any(|k| k == &ev_key) {
+                            let c_id = w.correlation_id;
+                            let rep_key = path_lock_key(&w.requested_path);
+                            if accepts_change_type(w.event_filter, FILE_CHANGE_ADDED)
+                                && seen.insert((FILE_CHANGE_ADDED, rep_key, c_id))
+                            {
+                                collected.push((
+                                    FILE_CHANGE_ADDED,
+                                    w.requested_path.clone(),
+                                    c_id,
+                                ));
+                            }
+                            w.added_emitted = true;
+                            wake_monitor = true;
+                        }
+                    }
+                }
             }
         }
-        if collected.is_empty() {
-            return;
-        }
-        let (lock, cvar) = &*pending;
+    }
+    if !collected.is_empty() {
+        let (lock, cvar) = pending;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if state.stopped {
-            return;
+        if !state.stopped {
+            for (change_type, reported, c_id) in collected {
+                state.push(change_type, reported, c_id);
+            }
+            cvar.notify_one();
         }
-        for (change_type, reported, c_id) in collected {
-            state.push(change_type, reported, c_id);
+    }
+    if wake_monitor {
+        let (lock, cvar) = monitor;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.stopped {
+            state.wakeup = true;
+            state.has_items = true;
+            cvar.notify_one();
         }
-        cvar.notify_one();
+    }
+}
+
+fn start_watcher(
+    subs: Arc<Mutex<Subs>>,
+    pending: Arc<(Mutex<PendingChanges>, Condvar)>,
+    monitor: Arc<(Mutex<MonitorState>, Condvar)>,
+) -> Result<RecommendedWatcher, IpcError> {
+    notify::recommended_watcher(move |res: notify::Result<Event>| {
+        dispatch_notify_event(res, &subs, &pending, &monitor);
     })
     .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))
+}
+
+struct RootSnap {
+    key: String,
+    path: PathBuf,
+    identity: Option<(u64, u64)>,
+    attached: bool,
+}
+
+struct WaitingSnap {
+    req_id: String,
+    requested_path: PathBuf,
+    added_emitted: bool,
+}
+
+struct SubEntrySnapshot {
+    req_id: String,
+    requested_path: PathBuf,
+    filter: WatchFilterConfig,
+}
+
+fn rescan_affects_entry(rescan_paths: &[PathBuf], entry: &SubEntry) -> bool {
+    rescan_paths.iter().any(|rp| {
+        let cleaned = strip_verbatim_prefix(rp);
+        path_lock_key(&cleaned) == path_lock_key(&entry.root_path)
+            || path_lock_key(&cleaned) == path_lock_key(&entry.requested_path)
+            || is_ancestor_path(&cleaned, &entry.root_path)
+            || (entry.filter.recursive && is_ancestor_path(&entry.root_path, &cleaned))
+    })
+}
+
+fn run_watch_monitor(
+    session_weak: Weak<WatchSession>,
+    monitor: Arc<(Mutex<MonitorState>, Condvar)>,
+) {
+    loop {
+        let (generation, rescan_all, rescan_paths) = {
+            let (lock, cvar) = &*monitor;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if state.stopped {
+                    return;
+                }
+                if state.rescan_all || !state.rescan_paths.is_empty() {
+                    let until = Instant::now() + RESCAN_COALESCE_WINDOW;
+                    while !state.stopped {
+                        let rem = until.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let (g, res) = cvar
+                            .wait_timeout(state, rem)
+                            .unwrap_or_else(|e| e.into_inner());
+                        state = g;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                    if state.stopped {
+                        return;
+                    }
+                    let all = std::mem::take(&mut state.rescan_all);
+                    let paths = std::mem::take(&mut state.rescan_paths);
+                    state.wakeup = false;
+                    break (state.generation, all, paths);
+                }
+                if state.wakeup {
+                    state.wakeup = false;
+                    break (state.generation, false, Vec::new());
+                }
+                if !state.has_items {
+                    state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let (g, res) = cvar
+                        .wait_timeout(state, WATCH_MONITOR_INTERVAL)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = g;
+                    if res.timed_out() {
+                        break (state.generation, false, Vec::new());
+                    }
+                }
+            }
+        };
+
+        let Some(sess) = session_weak.upgrade() else {
+            return;
+        };
+        if rescan_all || !rescan_paths.is_empty() {
+            sess.run_rescan_pass(rescan_all, &rescan_paths);
+        }
+        let still_has_items = sess.poll_roots_and_waiting();
+        let (lock, _) = &*monitor;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation == generation && !state.wakeup && !state.rescan_all && state.rescan_paths.is_empty() {
+            state.has_items = still_has_items;
+        }
+    }
 }
 
 struct WatchSession {
     watcher_ctl: Mutex<WatcherCtl>,
     subs: Arc<Mutex<Subs>>,
     pending: Arc<(Mutex<PendingChanges>, Condvar)>,
+    monitor: Arc<(Mutex<MonitorState>, Condvar)>,
     coalescer_thread: Mutex<Option<JoinHandle<()>>>,
+    monitor_thread: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(test)]
+    rescan_passes: AtomicUsize,
 }
 
 impl WatchSession {
@@ -1159,6 +1496,7 @@ impl WatchSession {
         sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
     ) -> Arc<Self> {
         let pending = Arc::new((Mutex::new(PendingChanges::new()), Condvar::new()));
+        let monitor = Arc::new((Mutex::new(MonitorState::default()), Condvar::new()));
         let session = Arc::new(Self {
             watcher_ctl: Mutex::new(WatcherCtl {
                 stopped: false,
@@ -1167,7 +1505,11 @@ impl WatchSession {
             }),
             subs: Arc::new(Mutex::new(Subs::default())),
             pending: Arc::clone(&pending),
+            monitor,
             coalescer_thread: Mutex::new(None),
+            monitor_thread: Mutex::new(None),
+            #[cfg(test)]
+            rescan_passes: AtomicUsize::new(0),
         });
 
         let session_weak = Arc::downgrade(&session);
@@ -1256,12 +1598,395 @@ impl WatchSession {
         session
     }
 
+    fn ensure_monitor_started(session: &Arc<Self>) {
+        let mut guard = session
+            .monitor_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        if session
+            .monitor
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stopped
+        {
+            return;
+        }
+        let session_weak = Arc::downgrade(session);
+        let monitor = Arc::clone(&session.monitor);
+        if let Ok(h) = thread::Builder::new()
+            .name("fs-watch-monitor".to_string())
+            .spawn(move || run_watch_monitor(session_weak, monitor))
+        {
+            *guard = Some(h);
+        }
+    }
+
+    fn wake_monitor_items(&self) {
+        let (lock, cvar) = &*self.monitor;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
+            return;
+        }
+        let was_idle = !state.has_items;
+        state.has_items = true;
+        state.generation = state.generation.wrapping_add(1);
+        if was_idle {
+            cvar.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    fn handle_notify_event(&self, res: notify::Result<Event>) {
+        dispatch_notify_event(res, &self.subs, &self.pending, &self.monitor);
+    }
+
+    fn run_rescan_pass(&self, rescan_all: bool, rescan_paths: &[PathBuf]) {
+        #[cfg(test)]
+        self.rescan_passes.fetch_add(1, Ordering::SeqCst);
+
+        let entries: Vec<SubEntrySnapshot> = {
+            let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            if subs.by_path.is_empty() {
+                return;
+            }
+            subs.by_path
+                .values()
+                .flat_map(|list| list.iter())
+                .filter(|entry| {
+                    entry.filter.accepts_change_type(FILE_CHANGE_UPDATED)
+                        && (rescan_all || rescan_affects_entry(rescan_paths, entry))
+                })
+                .map(|entry| SubEntrySnapshot {
+                    req_id: entry.req_id.clone(),
+                    requested_path: entry.requested_path.clone(),
+                    filter: entry.filter.clone(),
+                })
+                .collect()
+        };
+        if entries.is_empty() {
+            return;
+        }
+
+        let mut collected: Vec<(String, PathBuf, Option<i64>)> = Vec::new();
+        for entry in entries {
+            let Ok(meta) = fs::metadata(&entry.requested_path) else {
+                continue;
+            };
+            let c_id = entry.filter.correlation_id;
+            let mut emitted_for_req = 0usize;
+            collected.push((entry.req_id.clone(), entry.requested_path.clone(), c_id));
+            emitted_for_req += 1;
+
+            if entry.filter.watched_is_dir && meta.is_dir() && emitted_for_req < RESCAN_MAX_PER_REQUEST {
+                if let Ok(read_dir) = fs::read_dir(&entry.requested_path) {
+                    for item in read_dir {
+                        if emitted_for_req >= RESCAN_MAX_PER_REQUEST {
+                            break;
+                        }
+                        let Ok(dir_entry) = item else {
+                            continue;
+                        };
+                        let name = dir_entry.file_name();
+                        let name_lossy = name.to_string_lossy();
+                        if entry.filter.excludes_direct_child(&name_lossy) {
+                            continue;
+                        }
+                        collected.push((
+                            entry.req_id.clone(),
+                            entry.requested_path.join(&name),
+                            c_id,
+                        ));
+                        emitted_for_req += 1;
+                    }
+                }
+            }
+        }
+        if collected.is_empty() {
+            return;
+        }
+
+        let active_ids: HashSet<String> = {
+            let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            subs.by_req.keys().cloned().collect()
+        };
+        let (lock, cvar) = &*self.pending;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
+            return;
+        }
+        let mut pushed = false;
+        for (req_id, path, c_id) in collected {
+            if active_ids.contains(&req_id) {
+                state.push(FILE_CHANGE_UPDATED, path, c_id);
+                pushed = true;
+            }
+        }
+        if pushed {
+            cvar.notify_one();
+        }
+    }
+
+    fn poll_roots_and_waiting(&self) -> bool {
+        let (roots_snap, waiting_snap) = {
+            let ctl = self.watcher_ctl.lock().unwrap_or_else(|e| e.into_inner());
+            if ctl.stopped {
+                return false;
+            }
+            let r_snap: Vec<RootSnap> = ctl
+                .roots
+                .iter()
+                .map(|(k, r)| RootSnap {
+                    key: k.clone(),
+                    path: r.path.clone(),
+                    identity: r.identity,
+                    attached: r.attached,
+                })
+                .collect();
+            let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            let w_snap: Vec<WaitingSnap> = subs
+                .waiting
+                .values()
+                .map(|w| WaitingSnap {
+                    req_id: w.req_id.clone(),
+                    requested_path: w.requested_path.clone(),
+                    added_emitted: w.added_emitted,
+                })
+                .collect();
+            (r_snap, w_snap)
+        };
+
+        if roots_snap.is_empty() && waiting_snap.is_empty() {
+            return false;
+        }
+
+        let root_probes: Vec<(RootSnap, PathProbe)> = roots_snap
+            .into_iter()
+            .map(|snap| {
+                let probe = probe_path_identity(&snap.path);
+                (snap, probe)
+            })
+            .collect();
+
+        let mut waiting_found: Vec<(String, PathBuf, Metadata)> = Vec::new();
+        let mut waiting_missing_reset: Vec<String> = Vec::new();
+        for w in waiting_snap {
+            match fs::metadata(&w.requested_path) {
+                Ok(meta) => waiting_found.push((w.req_id, w.requested_path, meta)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if w.added_emitted {
+                        waiting_missing_reset.push(w.req_id);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
+        let has_root_changes = root_probes.iter().any(|(snap, probe)| match probe {
+            PathProbe::Missing => true,
+            PathProbe::Present(new_id) => {
+                !snap.attached || (new_id.is_some() && *new_id != snap.identity)
+            }
+            PathProbe::Error => false,
+        });
+
+        if !has_root_changes && waiting_found.is_empty() && waiting_missing_reset.is_empty() {
+            return true;
+        }
+
+        waiting_found.sort_by_key(|(_, p, _)| p.as_os_str().len());
+        let mut events_to_emit: Vec<(i32, PathBuf, Option<i64>)> = Vec::new();
+
+        let still_has_items = {
+            let mut ctl = self.watcher_ctl.lock().unwrap_or_else(|e| e.into_inner());
+            if ctl.stopped {
+                return false;
+            }
+
+            if !waiting_missing_reset.is_empty() {
+                let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                for req_id in waiting_missing_reset {
+                    if let Some(w) = subs.waiting.get_mut(&req_id) {
+                        w.added_emitted = false;
+                    }
+                }
+            }
+
+            for (snap, probe) in root_probes {
+                // Pudo cambiar a recursiva desde que se miro el disco: vale lo de ahora.
+                let Some(recursive) = ctl.roots.get(&snap.key).map(|r| r.recursive) else {
+                    continue;
+                };
+                let reattach_id = match probe {
+                    PathProbe::Missing => match probe_path_identity(&snap.path) {
+                        PathProbe::Missing => {
+                            if let Some(removed) = ctl.roots.remove(&snap.key) {
+                                if let Some(w) = ctl.watcher.as_mut() {
+                                    let _ = w.unwatch(&removed.path);
+                                }
+                                let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                                subs.move_root_entries_to_waiting(
+                                    &snap.key,
+                                    &removed.path,
+                                    removed.recursive,
+                                    &mut events_to_emit,
+                                );
+                            }
+                            None
+                        }
+                        PathProbe::Present(new_id) => Some(new_id),
+                        PathProbe::Error => None,
+                    },
+                    PathProbe::Present(new_id) => Some(new_id),
+                    PathProbe::Error => None,
+                };
+
+                if let Some(new_id) = reattach_id {
+                    let needs_reattach = !snap.attached
+                        || (new_id.is_some() && new_id != snap.identity);
+                    if needs_reattach {
+                        if let Some(w) = ctl.watcher.as_mut() {
+                            let _ = w.unwatch(&snap.path);
+                        }
+                        if ctl.watch_native(&snap.path, recursive).is_ok() {
+                            if let Some(r) = ctl.roots.get_mut(&snap.key) {
+                                r.identity = new_id;
+                                r.attached = true;
+                            }
+                            let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                            for entries in subs.by_path.values_mut() {
+                                for entry in entries.iter_mut() {
+                                    if root_owns_entry(
+                                        &snap.key,
+                                        &snap.path,
+                                        recursive,
+                                        entry,
+                                    ) && entry.deleted_emitted
+                                        && ((entry.filter.watched_is_dir
+                                            && path_lock_key(&entry.root_path) == snap.key)
+                                            || fs::metadata(&entry.requested_path).is_ok())
+                                    {
+                                        entry.deleted_emitted = false;
+                                        if entry.filter.accepts_change_type(FILE_CHANGE_ADDED) {
+                                            events_to_emit.push((
+                                                FILE_CHANGE_ADDED,
+                                                entry.requested_path.clone(),
+                                                entry.filter.correlation_id,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(r) = ctl.roots.get_mut(&snap.key) {
+                            r.attached = false;
+                            r.identity = None;
+                        }
+                    }
+                }
+            }
+
+            for (req_id, requested_path, meta) in waiting_found {
+                if ctl.stopped {
+                    break;
+                }
+                let waiting_info = {
+                    let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                    subs.waiting
+                        .get(&req_id)
+                        .filter(|w| same_path_exact_or_key(&w.requested_path, &requested_path))
+                        .map(|w| (w.recursive, w.excludes.clone(), w.correlation_id, w.event_filter))
+                };
+                let Some((req_recursive, excludes, correlation_id, event_filter)) = waiting_info
+                else {
+                    continue;
+                };
+
+                let watched_is_dir = meta.is_dir();
+                let effective_recursive = req_recursive && watched_is_dir;
+                let canonical_watch = canonicalize_stripped(&requested_path);
+                let root_path = match canonical_watch.parent() {
+                    Some(parent) if !watched_is_dir => parent.to_path_buf(),
+                    _ => canonical_watch.clone(),
+                };
+
+                if ctl.watcher.is_none() {
+                    match start_watcher(
+                        Arc::clone(&self.subs),
+                        Arc::clone(&self.pending),
+                        Arc::clone(&self.monitor),
+                    ) {
+                        Ok(w) => ctl.watcher = Some(w),
+                        Err(_) => continue,
+                    }
+                }
+
+                if ctl.acquire_root(&root_path, effective_recursive).is_err() {
+                    continue;
+                }
+
+                let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(w) = subs.waiting.remove(&req_id) {
+                    let key = path_lock_key(&canonical_watch);
+                    let filter = WatchFilterConfig {
+                        watched_norm: normalize_path_for_comparison(&canonical_watch),
+                        watched_is_dir,
+                        recursive: effective_recursive,
+                        excludes,
+                        correlation_id,
+                        event_filter,
+                    };
+                    subs.by_req.insert(req_id.clone(), key.clone());
+                    subs.by_path.entry(key).or_default().push(SubEntry {
+                        req_id,
+                        filter,
+                        requested_path: w.requested_path.clone(),
+                        root_path,
+                        requested_recursive: w.recursive,
+                        deleted_emitted: false,
+                    });
+                    if !w.added_emitted && accepts_change_type(event_filter, FILE_CHANGE_ADDED) {
+                        events_to_emit.push((
+                            FILE_CHANGE_ADDED,
+                            w.requested_path,
+                            w.correlation_id,
+                        ));
+                    }
+                }
+            }
+
+            let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            !ctl.roots.is_empty() || !subs.waiting.is_empty()
+        };
+
+        if !events_to_emit.is_empty() {
+            let (lock, cvar) = &*self.pending;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.stopped {
+                for (change_type, path, c_id) in events_to_emit {
+                    state.push(change_type, path, c_id);
+                }
+                cvar.notify_one();
+            }
+        }
+
+        still_has_items
+    }
+
     fn stop_watchers_and_queue(&self) {
         {
             let (lock, cvar) = &*self.pending;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             state.stopped = true;
             state.drain();
+            cvar.notify_all();
+        }
+        {
+            let (lock, cvar) = &*self.monitor;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.stopped = true;
             cvar.notify_all();
         }
         // Soltar el vigilante fuera de subs y pending para evitar interbloqueos con el hilo de notify.
@@ -1287,6 +2012,20 @@ impl WatchSession {
             .len()
     }
 
+    #[cfg(test)]
+    fn waiting_count(&self) -> usize {
+        self.subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .len()
+    }
+
+    #[cfg(test)]
+    fn rescan_pass_count(&self) -> usize {
+        self.rescan_passes.load(Ordering::SeqCst)
+    }
+
     fn shutdown(&self) {
         self.stop_watchers_and_queue();
         let handle = self
@@ -1299,7 +2038,21 @@ impl WatchSession {
                 let _ = h.join();
             }
         }
+        let monitor_handle = self
+            .monitor_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(h) = monitor_handle {
+            if h.thread().id() != thread::current().id() {
+                let _ = h.join();
+            }
+        }
     }
+}
+
+fn same_path_exact_or_key(a: &Path, b: &Path) -> bool {
+    path_lock_key(a) == path_lock_key(b)
 }
 
 struct FileChangeSubscription {
@@ -1320,6 +2073,19 @@ impl Drop for FileChangeSubscription {
         }
         self.session.shutdown();
     }
+}
+
+fn accepts_change_type(event_filter: Option<u32>, change_type: i32) -> bool {
+    let Some(mask) = event_filter else {
+        return true;
+    };
+    let bit = match change_type {
+        FILE_CHANGE_UPDATED => FILE_CHANGE_FILTER_UPDATED,
+        FILE_CHANGE_ADDED => FILE_CHANGE_FILTER_ADDED,
+        FILE_CHANGE_DELETED => FILE_CHANGE_FILTER_DELETED,
+        _ => return true,
+    };
+    (mask & bit) != 0
 }
 
 #[derive(Clone)]
@@ -1358,17 +2124,20 @@ impl WatchFilterConfig {
         Some(rel)
     }
 
+    fn excludes_direct_child(&self, child_name: &str) -> bool {
+        if self.excludes.is_empty() {
+            return false;
+        }
+        let ev_norm = if self.watched_norm == "/" || self.watched_norm.ends_with('/') {
+            format!("{}{child_name}", self.watched_norm)
+        } else {
+            format!("{}/{child_name}", self.watched_norm)
+        };
+        is_excluded(child_name, &ev_norm, &self.excludes)
+    }
+
     fn accepts_change_type(&self, change_type: i32) -> bool {
-        let Some(mask) = self.event_filter else {
-            return true;
-        };
-        let bit = match change_type {
-            FILE_CHANGE_UPDATED => FILE_CHANGE_FILTER_UPDATED,
-            FILE_CHANGE_ADDED => FILE_CHANGE_FILTER_ADDED,
-            FILE_CHANGE_DELETED => FILE_CHANGE_FILTER_DELETED,
-            _ => return true,
-        };
-        (mask & bit) != 0
+        accepts_change_type(self.event_filter, change_type)
     }
 }
 
@@ -2327,25 +3096,57 @@ impl FsChannel {
             return Ok(Value::Undefined);
         };
 
-        let meta = fs::metadata(&path).map_err(to_fs_error)?;
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let mut ctl = session
+                    .watcher_ctl
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if ctl.stopped {
+                    return Ok(Value::Undefined);
+                }
+                let match_keys = missing_match_keys(&path);
+                let old_root = {
+                    let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
+                    subs.insert_waiting_replacing(WaitingEntry {
+                        req_id,
+                        requested_path: path,
+                        match_keys,
+                        recursive,
+                        excludes,
+                        correlation_id,
+                        event_filter,
+                        added_emitted: false,
+                    })
+                };
+                if let Some(old) = old_root {
+                    ctl.release_root(&old);
+                }
+                drop(ctl);
+                WatchSession::ensure_monitor_started(&session);
+                session.wake_monitor_items();
+                return Ok(Value::Undefined);
+            }
+            Err(err) => return Err(to_fs_error(err)),
+        };
+
         let watched_is_dir = meta.is_dir();
+        let effective_recursive = recursive && watched_is_dir;
 
         // Canonicalizar si es posible para que coincida con las rutas que entrega notify
         // (p. ej. nombres cortos 8.3 en Windows o enlaces en /tmp en Linux).
-        let canonical_watch = fs::canonicalize(&path)
-            .map(|p| strip_verbatim_prefix(&p))
-            .unwrap_or_else(|_| strip_verbatim_prefix(&path));
+        let canonical_watch = canonicalize_stripped(&path);
 
         let filter_cfg = WatchFilterConfig {
             watched_norm: normalize_path_for_comparison(&canonical_watch),
             watched_is_dir,
-            recursive,
+            recursive: effective_recursive,
             excludes,
             correlation_id,
             event_filter,
         };
 
-        let effective_recursive = recursive && watched_is_dir;
         let key = path_lock_key(&canonical_watch);
 
         let mut ctl = session
@@ -2359,6 +3160,7 @@ impl FsChannel {
             ctl.watcher = Some(start_watcher(
                 Arc::clone(&session.subs),
                 Arc::clone(&session.pending),
+                Arc::clone(&session.monitor),
             )?);
         }
         // Un archivo se vigila desde su carpeta, como ya hace notify en Windows: con dos vigilantes
@@ -2378,12 +3180,17 @@ impl FsChannel {
                     filter: filter_cfg,
                     requested_path: path,
                     root_path,
+                    requested_recursive: recursive,
+                    deleted_emitted: false,
                 },
             )
         };
         if let Some(old) = old_root {
             ctl.release_root(&old);
         }
+        drop(ctl);
+        WatchSession::ensure_monitor_started(&session);
+        session.wake_monitor_items();
 
         Ok(Value::Undefined)
     }
@@ -2418,13 +3225,23 @@ impl FsChannel {
 
     #[cfg(test)]
     fn session_root_count(&self, session_id: &str) -> usize {
-        let sess = self
-            .sessions
+        let sess = self.session(session_id);
+        sess.map_or(0, |s| s.root_count())
+    }
+
+    #[cfg(test)]
+    fn session_waiting_count(&self, session_id: &str) -> usize {
+        let sess = self.session(session_id);
+        sess.map_or(0, |s| s.waiting_count())
+    }
+
+    #[cfg(test)]
+    fn session(&self, session_id: &str) -> Option<Arc<WatchSession>> {
+        self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
-            .cloned();
-        sess.map_or(0, |s| s.root_count())
+            .cloned()
     }
 
     fn listen_read_file_stream(
@@ -2660,6 +3477,18 @@ impl Channel for FsChannel {
                 format!("IPC Command {command} not found"),
             )),
         }
+    }
+
+    fn lane(&self, command: &str, arg: &Value) -> Option<i64> {
+        // TypeScript vigila miles de archivos uno por uno: en fila, sin un hilo por cada uno, y `unwatch` nunca antes que su `watch`.
+        if !matches!(command, "watch" | "unwatch") {
+            return None;
+        }
+        let Value::Array(args) = arg else { return Some(0) };
+        let session = args.first().and_then(Value::as_str).unwrap_or_default();
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(session, &mut hasher);
+        Some(std::hash::Hasher::finish(&hasher) as i64)
     }
 
     fn listen(&self, event: &str, arg: Value, sink: EventSink) -> Result<Subscription, IpcError> {
@@ -3577,6 +4406,17 @@ mod tests {
     }
 
     #[test]
+    fn watch_requests_of_a_session_share_one_lane() {
+        let ch = FsChannel::new();
+        let arg = |session: &str| Value::Array(vec![Value::String(session.into()), Value::String("r".into())]);
+        let lane = ch.lane("watch", &arg("a"));
+        assert!(lane.is_some());
+        assert_eq!(lane, ch.lane("unwatch", &arg("a")));
+        assert_ne!(lane, ch.lane("watch", &arg("b")));
+        assert_eq!(ch.lane("stat", &arg("a")), None);
+    }
+
+    #[test]
     fn watch_single_root_for_recursive_and_500_subfolders() {
         let tmp = TempDir::new().unwrap();
         let ch = FsChannel::new();
@@ -4132,12 +4972,803 @@ mod tests {
         let _sub = ch
             .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
             .unwrap();
-        watch_req(&ch, "s", "a", &dir, false);
-        watch_req(&ch, "s", "b", &dir, true);
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("a".into()),
+                uri_for(&dir),
+                Value::Json(json!({ "recursive": false, "correlationId": 1 })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("b".into()),
+                uri_for(&dir),
+                Value::Json(json!({ "recursive": true, "correlationId": 2 })),
+            ]),
+        )
+        .unwrap();
         assert_eq!(ch.session_root_count("s"), 1);
         thread::sleep(Duration::from_millis(100));
         fs::write(sub.join("deep.txt"), b"x").unwrap();
-        let types = collect_for(&rx, "/sub/deep.txt", Duration::from_secs(5), Some(FILE_CHANGE_ADDED));
-        assert!(types.contains(&FILE_CHANGE_ADDED), "{types:?}");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_b = false;
+        let mut saw_a = false;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(batch) => {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED && p.to_lowercase().ends_with("/sub/deep.txt") {
+                            if cid == Some(2) {
+                                saw_b = true;
+                            } else if cid == Some(1) {
+                                saw_a = true;
+                            }
+                        }
+                    }
+                    if saw_b {
+                        thread::sleep(Duration::from_millis(120));
+                        while let Ok(extra) = rx.try_recv() {
+                            for (ty, p, cid) in extra {
+                                if ty == FILE_CHANGE_ADDED
+                                    && p.to_lowercase().ends_with("/sub/deep.txt")
+                                    && cid == Some(1)
+                                {
+                                    saw_a = true;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_b, "expected recursive request b to emit");
+        assert!(!saw_a, "non-recursive request a must not emit deep child");
+
+        for req in ["a", "b"] {
+            ch.call(
+                "unwatch",
+                Value::Array(vec![Value::String("s".into()), Value::String(req.into())]),
+            )
+            .unwrap();
+        }
+        assert_eq!(ch.session_root_count("s"), 0);
+    }
+
+    #[test]
+    fn watch_file_with_recursive_true_ignores_descendants_if_replaced_by_dir() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let dir = tmp.path().join("ws");
+        fs::create_dir(&dir).unwrap();
+        let item = dir.join("item");
+        fs::write(&item, b"file").unwrap();
+
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-file".into()),
+                uri_for(&item),
+                Value::Json(json!({ "recursive": true, "correlationId": 1 })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-dir".into()),
+                uri_for(&dir),
+                Value::Json(json!({ "recursive": true, "correlationId": 2 })),
+            ]),
+        )
+        .unwrap();
+
+        thread::sleep(Duration::from_millis(100));
+        fs::remove_file(&item).unwrap();
+        fs::create_dir(&item).unwrap();
+        fs::write(item.join("child.txt"), b"x").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_dir = false;
+        let mut saw_file_req = false;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(batch) => {
+                    for (_ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/item/child.txt") {
+                            if cid == Some(2) {
+                                saw_dir = true;
+                            } else if cid == Some(1) {
+                                saw_file_req = true;
+                            }
+                        }
+                    }
+                    if saw_dir {
+                        thread::sleep(Duration::from_millis(120));
+                        while let Ok(extra) = rx.try_recv() {
+                            for (_ty, p, cid) in extra {
+                                if p.to_lowercase().ends_with("/item/child.txt") && cid == Some(1) {
+                                    saw_file_req = true;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_dir, "expected dir watch to report item/child.txt");
+        assert!(!saw_file_req, "file watch must not report item/child.txt");
+    }
+
+    #[test]
+    fn watch_missing_path_emits_added_and_watches_later() {
+        // Carpeta inexistente recursiva y no recursiva
+        for recursive in [true, false] {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let dir = tmp.path().join("future_dir");
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+
+            ch.call(
+                "watch",
+                Value::Array(vec![
+                    Value::String("s".into()),
+                    Value::String("req-dir".into()),
+                    uri_for(&dir),
+                    Value::Json(json!({ "recursive": recursive, "correlationId": 11 })),
+                ]),
+            )
+            .unwrap();
+            assert_eq!(ch.session_waiting_count("s"), 1);
+            assert_eq!(ch.session_root_count("s"), 0);
+
+            fs::create_dir(&dir).unwrap();
+            let mut saw_dir_added = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_dir_added {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED
+                            && p.to_lowercase().ends_with("/future_dir")
+                            && cid == Some(11)
+                        {
+                            saw_dir_added = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_dir_added, "recursive={recursive}: expected ADDED for created dir");
+            assert_eq!(ch.session_waiting_count("s"), 0);
+            assert_eq!(ch.session_root_count("s"), 1);
+
+            thread::sleep(Duration::from_millis(50));
+            let target = if recursive {
+                let sub = dir.join("nested");
+                fs::create_dir(&sub).unwrap();
+                sub.join("inside.txt")
+            } else {
+                dir.join("inside.txt")
+            };
+            fs::write(&target, b"hello").unwrap();
+
+            let mut saw_inside = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_inside {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED
+                            && p.to_lowercase().ends_with("/inside.txt")
+                            && cid == Some(11)
+                        {
+                            saw_inside = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_inside, "recursive={recursive}: expected ADDED for inside.txt");
+
+            ch.call(
+                "unwatch",
+                Value::Array(vec![Value::String("s".into()), Value::String("req-dir".into())]),
+            )
+            .unwrap();
+            assert_eq!(ch.session_root_count("s"), 0);
+            assert_eq!(ch.session_waiting_count("s"), 0);
+        }
+
+        // Archivo inexistente
+        {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let file = tmp.path().join("future.txt");
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+
+            ch.call(
+                "watch",
+                Value::Array(vec![
+                    Value::String("s".into()),
+                    Value::String("req-file".into()),
+                    uri_for(&file),
+                    Value::Json(json!({ "recursive": false, "correlationId": 12 })),
+                ]),
+            )
+            .unwrap();
+            assert_eq!(ch.session_waiting_count("s"), 1);
+
+            fs::write(&file, b"v1").unwrap();
+            let mut saw_added = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_added {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED
+                            && p.to_lowercase().ends_with("/future.txt")
+                            && cid == Some(12)
+                        {
+                            saw_added = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_added, "expected ADDED for created file");
+
+            thread::sleep(Duration::from_millis(50));
+            fs::write(&file, b"v2").unwrap();
+            let mut saw_updated = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_updated {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_UPDATED
+                            && p.to_lowercase().ends_with("/future.txt")
+                            && cid == Some(12)
+                        {
+                            saw_updated = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_updated, "expected UPDATED after file creation");
+        }
+
+        // Ruta inexistente ya cubierta por raiz recursiva no repite ADDED
+        {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let root = tmp.path().join("ws");
+            fs::create_dir(&root).unwrap();
+            let later = root.join("later");
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+
+            watch_req(&ch, "s", "req-root", &root, true);
+            watch_req(&ch, "s", "req-later", &later, false);
+            assert_eq!(ch.session_waiting_count("s"), 1);
+
+            thread::sleep(Duration::from_millis(100));
+            fs::create_dir(&later).unwrap();
+
+            let mut added_count = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(150)) {
+                    for (ty, p, _cid) in batch {
+                        if ty == FILE_CHANGE_ADDED && p.to_lowercase().ends_with("/later") {
+                            added_count += 1;
+                        }
+                    }
+                    if added_count > 0 {
+                        thread::sleep(Duration::from_millis(200));
+                        while let Ok(extra) = rx.try_recv() {
+                            for (ty, p, _cid) in extra {
+                                if ty == FILE_CHANGE_ADDED && p.to_lowercase().ends_with("/later") {
+                                    added_count += 1;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            assert_eq!(added_count, 1, "expected single ADDED when covered by recursive root");
+            let wait_promote = Instant::now() + Duration::from_secs(2);
+            while ch.session_waiting_count("s") > 0 && Instant::now() < wait_promote {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(ch.session_waiting_count("s"), 0);
+            assert_eq!(ch.session_root_count("s"), 1);
+        }
+    }
+
+    #[test]
+    fn watch_deleted_root_emits_single_deleted_and_recovers_without_rewatch() {
+        for recursive in [true, false] {
+            let tmp = TempDir::new().unwrap();
+            let ch = FsChannel::new();
+            let root = tmp.path().join("ws");
+            fs::create_dir(&root).unwrap();
+            let (sink, rx) = watch_sink_with_cid();
+            let _sub = ch
+                .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+                .unwrap();
+            ch.call(
+                "watch",
+                Value::Array(vec![
+                    Value::String("s".into()),
+                    Value::String("req-1".into()),
+                    uri_for(&root),
+                    Value::Json(json!({ "recursive": recursive, "correlationId": 7 })),
+                ]),
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(100));
+
+            fs::remove_dir_all(&root).unwrap();
+            let mut deleted_count = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(150)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_DELETED
+                            && p.to_lowercase().ends_with("/ws")
+                            && cid == Some(7)
+                        {
+                            deleted_count += 1;
+                        }
+                    }
+                    if deleted_count > 0 {
+                        thread::sleep(Duration::from_millis(200));
+                        while let Ok(extra) = rx.try_recv() {
+                            for (ty, p, cid) in extra {
+                                if ty == FILE_CHANGE_DELETED
+                                    && p.to_lowercase().ends_with("/ws")
+                                    && cid == Some(7)
+                                {
+                                    deleted_count += 1;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            assert_eq!(deleted_count, 1, "recursive={recursive}: expected single DELETED");
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while (ch.session_root_count("s") > 0 || ch.session_waiting_count("s") == 0)
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(ch.session_root_count("s"), 0);
+            assert_eq!(ch.session_waiting_count("s"), 1);
+
+            // Recrear sin volver a llamar a watch.
+            let recreate_deadline = Instant::now() + Duration::from_secs(5);
+            while fs::create_dir(&root).is_err() {
+                assert!(
+                    Instant::now() < recreate_deadline,
+                    "recursive={recursive}: could not recreate folder"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+            let mut saw_added = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_added {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED
+                            && p.to_lowercase().ends_with("/ws")
+                            && cid == Some(7)
+                        {
+                            saw_added = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_added, "recursive={recursive}: expected ADDED on recreation");
+
+            thread::sleep(Duration::from_millis(50));
+            fs::write(root.join("after.txt"), b"ok").unwrap();
+            let mut saw_child = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !saw_child {
+                if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+                    for (ty, p, cid) in batch {
+                        if ty == FILE_CHANGE_ADDED
+                            && p.to_lowercase().ends_with("/ws/after.txt")
+                            && cid == Some(7)
+                        {
+                            saw_child = true;
+                        }
+                    }
+                }
+            }
+            assert!(saw_child, "recursive={recursive}: expected events after recreation");
+
+            ch.call(
+                "unwatch",
+                Value::Array(vec![Value::String("s".into()), Value::String("req-1".into())]),
+            )
+            .unwrap();
+            assert_eq!(ch.session_root_count("s"), 0);
+            assert_eq!(ch.session_waiting_count("s"), 0);
+        }
+    }
+
+    #[test]
+    fn watch_unwatch_waiting_request_emits_nothing_and_zeroes_counts() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let missing = tmp.path().join("missing_dir");
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+
+        watch_req(&ch, "s", "req-wait", &missing, true);
+        assert_eq!(ch.session_waiting_count("s"), 1);
+        assert_eq!(ch.session_root_count("s"), 0);
+
+        ch.call(
+            "unwatch",
+            Value::Array(vec![Value::String("s".into()), Value::String("req-wait".into())]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_waiting_count("s"), 0);
+        assert_eq!(ch.session_root_count("s"), 0);
+
+        fs::create_dir(&missing).unwrap();
+        fs::write(missing.join("child.txt"), b"x").unwrap();
+        thread::sleep(Duration::from_millis(250));
+
+        assert!(rx.try_iter().next().is_none(), "unwatched waiting request must not emit");
+        assert_eq!(ch.session_waiting_count("s"), 0);
+        assert_eq!(ch.session_root_count("s"), 0);
+    }
+
+    #[test]
+    fn watch_replacing_req_id_stops_events_for_previous_path() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let dir_a = tmp.path().join("dir_a");
+        let dir_b = tmp.path().join("dir_b");
+        let dir_c = tmp.path().join("dir_c_missing");
+        fs::create_dir(&dir_a).unwrap();
+        fs::create_dir(&dir_b).unwrap();
+
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-x".into()),
+                uri_for(&dir_a),
+                Value::Json(json!({ "recursive": false, "correlationId": 10 })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-x".into()),
+                uri_for(&dir_b),
+                Value::Json(json!({ "recursive": false, "correlationId": 20 })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count("s"), 1);
+
+        thread::sleep(Duration::from_millis(100));
+        fs::write(dir_a.join("a.txt"), b"a").unwrap();
+        fs::write(dir_b.join("b.txt"), b"b").unwrap();
+
+        let mut saw_b = false;
+        let mut saw_a = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(batch) = rx.recv_timeout(Duration::from_millis(150)) {
+                for (_ty, p, cid) in batch {
+                    let pl = p.to_lowercase();
+                    if pl.ends_with("/dir_b/b.txt") && cid == Some(20) {
+                        saw_b = true;
+                    }
+                    if pl.contains("dir_a") || cid == Some(10) {
+                        saw_a = true;
+                    }
+                }
+                if saw_b {
+                    thread::sleep(Duration::from_millis(150));
+                    while let Ok(extra) = rx.try_recv() {
+                        for (_ty, p, cid) in extra {
+                            if p.to_lowercase().contains("dir_a") || cid == Some(10) {
+                                saw_a = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        assert!(saw_b, "expected event for dir_b");
+        assert!(!saw_a, "replaced dir_a must stop emitting");
+
+        // Reemplazar activa por inexistente y luego inexistente por activa
+        watch_req(&ch, "s", "req-x", &dir_c, false);
+        assert_eq!(ch.session_root_count("s"), 0);
+        assert_eq!(ch.session_waiting_count("s"), 1);
+
+        watch_req(&ch, "s", "req-x", &dir_a, false);
+        assert_eq!(ch.session_root_count("s"), 1);
+        assert_eq!(ch.session_waiting_count("s"), 0);
+
+        ch.call(
+            "unwatch",
+            Value::Array(vec![Value::String("s".into()), Value::String("req-x".into())]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count("s"), 0);
+    }
+
+    #[test]
+    fn watch_need_rescan_emits_bounded_updated_and_coalesces_burst() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let dir = tmp.path().join("ws");
+        let ignored = dir.join("ignored");
+        let other = tmp.path().join("other");
+        fs::create_dir_all(&ignored).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(ignored.join("skip.txt"), b"x").unwrap();
+        for i in 0..205 {
+            fs::write(dir.join(format!("kept_{i:03}.txt")), b"x").unwrap();
+        }
+
+        let (sink, rx) = watch_sink_with_cid();
+        let _sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-dir".into()),
+                uri_for(&dir),
+                Value::Json(json!({
+                    "recursive": false,
+                    "excludes": ["ignored"],
+                    "correlationId": 100
+                })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-file".into()),
+                uri_for(&dir.join("kept_000.txt")),
+                Value::Json(json!({ "recursive": false, "correlationId": 200 })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String("s".into()),
+                Value::String("req-add-only".into()),
+                uri_for(&dir),
+                Value::Json(json!({
+                    "recursive": false,
+                    "filter": FILE_CHANGE_FILTER_ADDED,
+                    "correlationId": 300
+                })),
+            ]),
+        )
+        .unwrap();
+
+        let sess = ch.session("s").unwrap();
+        for _ in 0..5 {
+            sess.handle_notify_event(Ok(
+                Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+            ));
+        }
+
+        let mut dir_events = Vec::new();
+        let mut file_events = Vec::new();
+        let mut add_only_events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(batch) = rx.recv_timeout(Duration::from_millis(150)) {
+                for (ty, p, cid) in batch {
+                    match cid {
+                        Some(100) => dir_events.push((ty, p)),
+                        Some(200) => file_events.push((ty, p)),
+                        Some(300) => add_only_events.push((ty, p)),
+                        _ => {}
+                    }
+                }
+                if sess.rescan_pass_count() >= 1 && !dir_events.is_empty() {
+                    thread::sleep(Duration::from_millis(150));
+                    while let Ok(extra) = rx.try_recv() {
+                        for (ty, p, cid) in extra {
+                            match cid {
+                                Some(100) => dir_events.push((ty, p)),
+                                Some(200) => file_events.push((ty, p)),
+                                Some(300) => add_only_events.push((ty, p)),
+                                _ => {}
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        assert_eq!(sess.rescan_pass_count(), 1, "burst of rescans must coalesce into 1 pass");
+        assert_eq!(dir_events.len(), RESCAN_MAX_PER_REQUEST);
+        assert!(dir_events.iter().all(|(ty, _)| *ty == FILE_CHANGE_UPDATED));
+        assert!(dir_events.iter().any(|(_, p)| p.to_lowercase().ends_with("/ws")));
+        assert!(!dir_events.iter().any(|(_, p)| p.to_lowercase().contains("ignored")));
+
+        assert_eq!(file_events.len(), 1);
+        assert_eq!(file_events[0].0, FILE_CHANGE_UPDATED);
+        assert!(file_events[0].1.to_lowercase().ends_with("/ws/kept_000.txt"));
+        assert!(add_only_events.is_empty(), "event filter must exclude UPDATED");
+
+        // Rescan con ruta fuera de las vigiladas no emite para dir.
+        sess.handle_notify_event(Ok(
+            Event::new(EventKind::Other)
+                .set_flag(notify::event::Flag::Rescan)
+                .add_path(other),
+        ));
+        thread::sleep(Duration::from_millis(200));
+        assert!(rx.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn watch_session_shutdown_with_waiting_requests_is_fast() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let (sink, _rx) = watch_sink_with_cid();
+        let sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+
+        for i in 0..5 {
+            watch_req(&ch, "s", &format!("wait-{i}"), &tmp.path().join(format!("m-{i}")), true);
+        }
+        assert_eq!(ch.session_waiting_count("s"), 5);
+
+        let start = Instant::now();
+        drop(sub);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(ch.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn watch_unwatch_concurrent_threads_no_deadlock_and_zero_counts() {
+        let tmp = TempDir::new().unwrap();
+        let ch = Arc::new(FsChannel::new());
+        let existing_dir = tmp.path().join("existing");
+        let existing_file = existing_dir.join("f.txt");
+        fs::create_dir(&existing_dir).unwrap();
+        fs::write(&existing_file, b"0").unwrap();
+
+        let (sink, _rx) = watch_sink_with_cid();
+        let sub = ch
+            .listen("fileChange", Value::Array(vec![Value::String("s".into())]), sink)
+            .unwrap();
+
+        let mut handles = Vec::new();
+        for tid in 0..6 {
+            let ch = Arc::clone(&ch);
+            let dir = existing_dir.clone();
+            let file = existing_file.clone();
+            let missing = tmp.path().join(format!("missing_{tid}"));
+            handles.push(thread::spawn(move || {
+                for step in 0..25 {
+                    let req = format!("req-{tid}-{}", step % 3);
+                    let target = match step % 3 {
+                        0 => &dir,
+                        1 => &file,
+                        _ => &missing,
+                    };
+                    let _ = ch.call(
+                        "watch",
+                        Value::Array(vec![
+                            Value::String("s".into()),
+                            Value::String(req.clone()),
+                            uri_for(target),
+                            Value::Json(json!({ "recursive": step % 2 == 0 })),
+                        ]),
+                    );
+                    let _ = ch.call(
+                        "watch",
+                        Value::Array(vec![
+                            Value::String("s".into()),
+                            Value::String("shared-req".into()),
+                            uri_for(target),
+                            Value::Json(json!({ "recursive": false })),
+                        ]),
+                    );
+                    if step % 4 == 0 {
+                        let _ = ch.call(
+                            "unwatch",
+                            Value::Array(vec![Value::String("s".into()), Value::String(req)]),
+                        );
+                    }
+                }
+            }));
+        }
+
+        if let Some(sess) = ch.session("s") {
+            for _ in 0..5 {
+                let _ = fs::write(&existing_file, b"1");
+                sess.handle_notify_event(Ok(
+                    Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+                ));
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        for tid in 0..6 {
+            for k in 0..3 {
+                ch.call(
+                    "unwatch",
+                    Value::Array(vec![
+                        Value::String("s".into()),
+                        Value::String(format!("req-{tid}-{k}")),
+                    ]),
+                )
+                .unwrap();
+            }
+        }
+        ch.call(
+            "unwatch",
+            Value::Array(vec![Value::String("s".into()), Value::String("shared-req".into())]),
+        )
+        .unwrap();
+
+        assert_eq!(ch.session_root_count("s"), 0);
+        assert_eq!(ch.session_waiting_count("s"), 0);
+
+        drop(sub);
+        assert!(ch.sessions.lock().unwrap().is_empty());
     }
 }

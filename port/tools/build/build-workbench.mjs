@@ -10,7 +10,7 @@ import { createNls } from './nls-plugin.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
-	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]);
+	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)[1]);
 
 // Valor por defecto de OBSIDIUM_DEFER (vacio = bundle original sin diferir nada).
 const DEFER_DEFAULT = '';
@@ -136,7 +136,7 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		if (handleWebMain) {
 			build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
 				const text = readFileSync(args.path, 'utf8');
-				const own = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts']
+				const own = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts']
 					.map(name => `import ${JSON.stringify(join(portWorkbench, name).replaceAll('\\', '/'))};\n`);
 				return { contents: `${text}\n${own.join('')}`, loader: 'ts' };
 			});

@@ -10,7 +10,7 @@ import { VSCODE_NAME } from './product-name.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const source = join(resolve(root, process.env.VSCODE_SRC
-	?? readFileSync(join(root, '.cargo/config.toml'), 'utf8').match(/VSCODE_SRC\s*=\s*"([^"]+)"/)[1]), 'extensions');
+	?? readFileSync(join(root, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)[1]), 'extensions');
 const target = join(root, 'out-workbench/extensions');
 // En vendor/ ya vienen empaquetadas.
 if (!existsSync(join(source, 'package.json'))) {
@@ -119,6 +119,19 @@ const typescript = join(target, 'node_modules/typescript');
 rmSync(typescript, { recursive: true, force: true });
 for (const path of ['lib', 'package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
 	cpSync(join(source, 'node_modules/typescript', path), join(typescript, path), { recursive: true, dereference: true });
+}
+
+// Con Bun, el tope de memoria del servidor de TypeScript lo pone `memory-limit.cjs`. `--require` vale tambien para Node.
+const typescriptClient = join(target, 'typescript-language-features/dist');
+if (existsSync(typescriptClient)) {
+	const file = join(typescriptClient, 'extension.js');
+	const code = readFileSync(file, 'utf8');
+	const limited = code.replace(/(\w+\.push\(`--max-old-space-size=\$\{\w+\.maxTsServerMemory\}`)\)/, '$1,"--require",require("path").join(__dirname,"memory-limit.cjs"))');
+	if (limited === code && !code.includes('memory-limit.cjs')) {
+		throw new Error('typescript-language-features: no se encontro el limite de memoria');
+	}
+	writeFileSync(file, limited);
+	cpSync(join(import.meta.dirname, 'memory-limit.cjs'), join(typescriptClient, 'memory-limit.cjs'));
 }
 
 // Los textos de las extensiones integradas, con nuestro nombre.

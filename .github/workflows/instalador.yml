@@ -153,7 +153,7 @@ jobs:
       # Solo cambia con los parches y los scripts: se guarda ya hecha.
       - name: Recuperar la interfaz ya empaquetada
         id: interfaz
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             out-workbench
@@ -176,7 +176,7 @@ jobs:
           rm -rf out-exthost/build
       - name: Guardar la interfaz
         if: steps.interfaz.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: |
             out-workbench
@@ -222,7 +222,7 @@ jobs:
         shell: pwsh
         run: ./src-tauri/installer/comprobar.ps1
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: obsidium-windows-${{ env.VERSION }}
@@ -240,7 +240,7 @@ jobs:
       actions: read
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: obsidium-windows-${{ needs.plan.outputs.version }}
           path: entrega
