@@ -17,8 +17,15 @@ import {
 } from 'vs/workbench/common/contributions.js';
 
 const REDUCE_MEMORY_KEY = 'obsidium.performance.reduceMemoryWhenMinimized';
+const REDUCE_MEMORY_INACTIVE_KEY = 'obsidium.performance.reduceMemoryWhenInactive';
+const INACTIVE_MINUTES_KEY = 'obsidium.performance.inactiveMinutes';
 const SOFTWARE_RASTERIZATION_KEY = 'obsidium.performance.softwareRasterization';
 const COMPACT_JS_MEMORY_KEY = 'obsidium.performance.compactJavaScriptMemory';
+
+const DEFAULT_INACTIVE_MINUTES = 5;
+const MIN_INACTIVE_MINUTES = 1;
+const MAX_INACTIVE_MINUTES = 120;
+const LOW_INACTIVE_MINUTES_WARN_THRESHOLD = 3;
 
 type TauriInternals = {
 	invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -26,6 +33,8 @@ type TauriInternals = {
 
 type PerformanceSettings = {
 	reduceMemoryWhenMinimized: boolean;
+	reduceMemoryWhenInactive: boolean;
+	inactiveMinutes: number;
 	softwareRasterization: boolean;
 	compactJavaScriptMemory: boolean;
 };
@@ -47,6 +56,26 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			description: localize(
 				'obsidium.performance.reduceMemoryWhenMinimized',
 				'Reduce WebView2 memory usage when the window is minimized. Background tasks, terminals, and agents keep running.',
+			),
+		},
+		[REDUCE_MEMORY_INACTIVE_KEY]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize(
+				'obsidium.performance.reduceMemoryWhenInactive',
+				'Reduce WebView2 memory usage after the window remains unfocused for the configured minutes. Background tasks, terminals, and agents keep running.',
+			),
+		},
+		[INACTIVE_MINUTES_KEY]: {
+			type: 'integer',
+			default: DEFAULT_INACTIVE_MINUTES,
+			minimum: MIN_INACTIVE_MINUTES,
+			maximum: MAX_INACTIVE_MINUTES,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize(
+				'obsidium.performance.inactiveMinutes',
+				'Minutes without focus before reducing WebView2 memory usage. Low values (below 3) may cause stutter when returning to the window while Windows pages memory back in.',
 			),
 		},
 		[SOFTWARE_RASTERIZATION_KEY]: {
@@ -84,12 +113,31 @@ class PerformanceSettingsContribution extends Disposable implements IWorkbenchCo
 				if (!e.affectsConfiguration('obsidium.performance')) {
 					return;
 				}
+				if (
+					e.affectsConfiguration(INACTIVE_MINUTES_KEY) &&
+					this.readInactiveMinutes() < LOW_INACTIVE_MINUTES_WARN_THRESHOLD
+				) {
+					this.notificationService.warn(
+						localize(
+							'obsidium.performance.inactiveMinutesLowWarning',
+							'Setting inactive minutes below 3 may cause stutter when returning to the window while Windows pages memory back in.',
+						),
+					);
+				}
 				const restartSettingChanged =
 					e.affectsConfiguration(SOFTWARE_RASTERIZATION_KEY) ||
 					e.affectsConfiguration(COMPACT_JS_MEMORY_KEY);
 				void this.sync(restartSettingChanged);
 			}),
 		);
+	}
+
+	private readInactiveMinutes(): number {
+		const value = this.configurationService.getValue<unknown>(INACTIVE_MINUTES_KEY);
+		if (typeof value !== 'number' || !Number.isFinite(value)) {
+			return DEFAULT_INACTIVE_MINUTES;
+		}
+		return Math.min(MAX_INACTIVE_MINUTES, Math.max(MIN_INACTIVE_MINUTES, Math.trunc(value)));
 	}
 
 	private readSettings(): PerformanceSettings {
@@ -99,6 +147,8 @@ class PerformanceSettingsContribution extends Disposable implements IWorkbenchCo
 		};
 		return {
 			reduceMemoryWhenMinimized: readBool(REDUCE_MEMORY_KEY, true),
+			reduceMemoryWhenInactive: readBool(REDUCE_MEMORY_INACTIVE_KEY, true),
+			inactiveMinutes: this.readInactiveMinutes(),
 			softwareRasterization: readBool(SOFTWARE_RASTERIZATION_KEY, false),
 			compactJavaScriptMemory: readBool(COMPACT_JS_MEMORY_KEY, false),
 		};

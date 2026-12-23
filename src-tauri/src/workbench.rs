@@ -9,13 +9,14 @@ pub(crate) mod state;
 
 use state::{
     MIN_HEIGHT, MIN_WIDTH, MonitorRect, PerformanceSettings, StartupFlags, StateStore, WindowBounds,
-    clamp_bounds_to_monitors, clamp_zoom, encode_base64, folder_key_from_url, parse_hex_color,
-    restorable, url_for_key, zoom_factor,
+    clamp_bounds_to_monitors, clamp_inactive_minutes, clamp_zoom, encode_base64,
+    folder_key_from_url, parse_hex_color, restorable, url_for_key, zoom_factor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -39,10 +40,86 @@ pub(crate) fn build_webview2_browser_args(flags: StartupFlags) -> String {
     args
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
+struct WindowMemoryTarget {
+    desired_low: AtomicBool,
+    applied_low: AtomicBool,
+}
+
+#[derive(Debug, Clone, Default)]
 struct WindowMemoryState {
     minimized: bool,
+    unfocused_since: Option<Instant>,
     low_memory: bool,
+    target: Arc<WindowMemoryTarget>,
+}
+
+struct MemoryState {
+    settings: PerformanceSettings,
+    windows: HashMap<String, WindowMemoryState>,
+}
+
+impl MemoryState {
+    fn next_inactive_deadline(&self) -> Option<Instant> {
+        if !self.settings.reduce_memory_when_inactive {
+            return None;
+        }
+        let timeout = inactive_timeout(self.settings);
+        self.windows
+            .values()
+            .filter(|entry| !entry.low_memory)
+            .filter_map(|entry| entry.unfocused_since?.checked_add(timeout))
+            .min()
+    }
+
+    fn collect_due_changes(&mut self, now: Instant) -> Vec<(String, Arc<WindowMemoryTarget>)> {
+        let settings = self.settings;
+        let mut changes = Vec::new();
+        for (label, entry) in &mut self.windows {
+            let unfocused_for = entry
+                .unfocused_since
+                .map(|since| now.saturating_duration_since(since));
+            let next_low = should_use_low_memory(entry.minimized, unfocused_for, settings);
+            if entry.low_memory != next_low {
+                entry.low_memory = next_low;
+                entry.target.desired_low.store(next_low, Ordering::Release);
+                changes.push((label.clone(), Arc::clone(&entry.target)));
+            }
+        }
+        changes
+    }
+}
+
+struct MemoryCoordinator {
+    state: Mutex<MemoryState>,
+    wakeup: Condvar,
+}
+
+impl MemoryCoordinator {
+    fn new(settings: PerformanceSettings) -> Self {
+        Self {
+            state: Mutex::new(MemoryState {
+                settings,
+                windows: HashMap::new(),
+            }),
+            wakeup: Condvar::new(),
+        }
+    }
+}
+
+fn inactive_timeout(settings: PerformanceSettings) -> Duration {
+    Duration::from_secs(u64::from(clamp_inactive_minutes(settings.inactive_minutes)) * 60)
+}
+
+/// Unica funcion pura que decide el nivel de memoria: con foco (`unfocused_for == None`) nunca es inactiva.
+fn should_use_low_memory(
+    minimized: bool,
+    unfocused_for: Option<Duration>,
+    settings: PerformanceSettings,
+) -> bool {
+    let inactive = unfocused_for.is_some_and(|elapsed| elapsed >= inactive_timeout(settings));
+    (minimized && settings.reduce_memory_when_minimized)
+        || (inactive && settings.reduce_memory_when_inactive)
 }
 
 fn icon_data_url() -> &'static str {
@@ -64,13 +141,12 @@ pub(crate) struct WorkbenchRuntime {
     browser_args: String,
     /// Flags activos en este arranque para detectar si un cambio requiere reiniciar.
     active_flags: StartupFlags,
-    reduce_memory_when_minimized: AtomicBool,
+    /// Estado de foco/minimizado y temporizador compartido de ahorro por inactividad.
+    memory: Arc<MemoryCoordinator>,
     /// Carpeta abierta actualmente en cada etiqueta de ventana.
     folders: Mutex<HashMap<String, String>>,
     /// Ultima geometria normal (no maximizada ni minimizada) de cada ventana, sin escribir en disco al redimensionar.
     normal_bounds: Mutex<HashMap<String, WindowBounds>>,
-    /// Estado minimizado y nivel de memoria aplicado por etiqueta de ventana.
-    memory_states: Mutex<HashMap<String, WindowMemoryState>>,
 }
 
 impl WorkbenchRuntime {
@@ -108,6 +184,29 @@ impl WorkbenchRuntime {
             "workbench".into()
         } else {
             format!("workbench-{}", n + 1)
+        }
+    }
+
+    fn register_window_memory(&self, label: &str) {
+        self.memory
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .windows
+            .insert(label.to_owned(), WindowMemoryState::default());
+    }
+
+    fn forget_window_memory(&self, label: &str) {
+        let removed = self
+            .memory
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .windows
+            .remove(label)
+            .is_some();
+        if removed {
+            self.memory.wakeup.notify_one();
         }
     }
 }
@@ -204,6 +303,8 @@ fn devtools_allowed(app: &AppHandle) -> bool {
 #[serde(rename_all = "camelCase")]
 struct PerformanceSettingsInput {
     reduce_memory_when_minimized: bool,
+    reduce_memory_when_inactive: bool,
+    inactive_minutes: u32,
     software_rasterization: bool,
     #[serde(rename = "compactJavaScriptMemory")]
     compact_js_memory: bool,
@@ -219,15 +320,45 @@ fn set_performance(
     ensure_workbench_window(&window)?;
     let next = PerformanceSettings {
         reduce_memory_when_minimized: settings.reduce_memory_when_minimized,
+        reduce_memory_when_inactive: settings.reduce_memory_when_inactive,
+        inactive_minutes: clamp_inactive_minutes(settings.inactive_minutes),
         software_rasterization: settings.software_rasterization,
         compact_js_memory: settings.compact_js_memory,
     };
-    runtime
-        .reduce_memory_when_minimized
-        .store(next.reduce_memory_when_minimized, Ordering::Release);
     runtime.state.set_performance(next);
-    for win in app.webview_windows().values() {
-        sync_window_memory_usage(win, &runtime);
+    let snapshots: Vec<(String, WebviewWindow, bool)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("workbench"))
+        .map(|(label, win)| {
+            let iconic = is_window_minimized(&win);
+            (label, win, iconic)
+        })
+        .collect();
+    let to_apply = {
+        let now = Instant::now();
+        let mut guard = runtime.memory.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.settings = next;
+        let mut changes = Vec::new();
+        for (label, win, iconic) in snapshots {
+            if let Some(entry) = guard.windows.get_mut(&label) {
+                entry.minimized = iconic;
+                let unfocused_for = entry
+                    .unfocused_since
+                    .map(|since| now.saturating_duration_since(since));
+                let next_low = should_use_low_memory(entry.minimized, unfocused_for, next);
+                if entry.low_memory != next_low {
+                    entry.low_memory = next_low;
+                    entry.target.desired_low.store(next_low, Ordering::Release);
+                    changes.push((win, Arc::clone(&entry.target)));
+                }
+            }
+        }
+        changes
+    };
+    runtime.memory.wakeup.notify_one();
+    for (win, target) in to_apply {
+        set_webview_memory_target(&win, target);
     }
     Ok(next.software_rasterization != runtime.active_flags.software_rasterization
         || next.compact_js_memory != runtime.active_flags.compact_js_memory)
@@ -290,7 +421,7 @@ fn is_window_minimized(window: &WebviewWindow) -> bool {
     window.is_minimized().unwrap_or(false)
 }
 
-fn set_webview_memory_target(window: &WebviewWindow, low: bool) {
+fn set_webview_memory_target(window: &WebviewWindow, target: Arc<WindowMemoryTarget>) {
     #[cfg(windows)]
     {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -299,12 +430,16 @@ fn set_webview_memory_target(window: &WebviewWindow, low: bool) {
         };
         use windows::core::Interface;
 
-        let level = if low {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-        } else {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-        };
         let _ = window.with_webview(move |webview| {
+            let low = target.desired_low.load(Ordering::Acquire);
+            if target.applied_low.swap(low, Ordering::AcqRel) == low {
+                return;
+            }
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
             // SAFETY: se ejecuta en el hilo UI de WebView2; si falta ICoreWebView2_19 se ignora.
             unsafe {
                 if let Ok(core) = webview.controller().CoreWebView2() {
@@ -317,32 +452,95 @@ fn set_webview_memory_target(window: &WebviewWindow, low: bool) {
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, low);
+        let low = target.desired_low.load(Ordering::Acquire);
+        let _ = (window, target.applied_low.swap(low, Ordering::AcqRel));
     }
 }
 
-fn sync_window_memory_usage(window: &WebviewWindow, runtime: &WorkbenchRuntime) {
+fn sync_window_memory_usage(
+    window: &WebviewWindow,
+    runtime: &WorkbenchRuntime,
+    focus_change: Option<bool>,
+) {
     let label = window.label();
     if !label.starts_with("workbench") {
         return;
     }
-    let iconic = is_window_minimized(window);
-    let reduce = runtime.reduce_memory_when_minimized.load(Ordering::Acquire);
-    let next = WindowMemoryState {
-        minimized: iconic,
-        low_memory: iconic && reduce,
+    let iconic = if focus_change == Some(true) {
+        false
+    } else {
+        is_window_minimized(window)
     };
-    let apply = {
-        let mut states = runtime.memory_states.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = states.get(label).copied().unwrap_or_default();
-        if prev == next {
+    let now = Instant::now();
+    let (apply, wake) = {
+        let mut guard = runtime.memory.state.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = guard.settings;
+        let Some(entry) = guard.windows.get_mut(label) else {
             return;
+        };
+        let prev_unfocused = entry.unfocused_since;
+        let prev_low = entry.low_memory;
+        entry.minimized = iconic;
+        match focus_change {
+            Some(true) => entry.unfocused_since = None,
+            Some(false) => {
+                entry.unfocused_since.get_or_insert(now);
+            }
+            None => {}
         }
-        states.insert(label.to_owned(), next);
-        prev.low_memory != next.low_memory
+        let unfocused_for = entry
+            .unfocused_since
+            .map(|since| now.saturating_duration_since(since));
+        let next_low = should_use_low_memory(entry.minimized, unfocused_for, settings);
+        let apply = if prev_low != next_low {
+            entry.low_memory = next_low;
+            entry.target.desired_low.store(next_low, Ordering::Release);
+            Some(Arc::clone(&entry.target))
+        } else {
+            None
+        };
+        let wake = prev_unfocused != entry.unfocused_since || prev_low != entry.low_memory;
+        (apply, wake)
     };
-    if apply {
-        set_webview_memory_target(window, next.low_memory);
+    if wake {
+        runtime.memory.wakeup.notify_one();
+    }
+    if let Some(target) = apply {
+        set_webview_memory_target(window, target);
+    }
+}
+
+/// Unico hilo de inactividad: duerme en `Condvar` hasta el proximo vencimiento sin sondeo.
+fn run_inactive_memory_timer(app: AppHandle, memory: Arc<MemoryCoordinator>) {
+    let mut guard = memory.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now = Instant::now();
+        match guard.next_inactive_deadline() {
+            None => {
+                guard = memory.wakeup.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            Some(deadline) if deadline > now => {
+                let wait = deadline.saturating_duration_since(now);
+                let (next_guard, _) = memory
+                    .wakeup
+                    .wait_timeout(guard, wait)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = next_guard;
+            }
+            Some(_) => {
+                let changes = guard.collect_due_changes(now);
+                drop(guard);
+                if !changes.is_empty() {
+                    let windows = app.webview_windows();
+                    for (label, target) in changes {
+                        if let Some(win) = windows.get(&label) {
+                            set_webview_memory_target(win, target);
+                        }
+                    }
+                }
+                guard = memory.state.lock().unwrap_or_else(|e| e.into_inner());
+            }
+        }
     }
 }
 
@@ -465,6 +663,8 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         })
         .build()?;
 
+    runtime.register_window_memory(&label);
+
     if let Err(error) = snap::attach(&window) {
         eprintln!("[workbench] no se pudo activar Snap Layouts: {error}");
     }
@@ -498,8 +698,12 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         }
         WindowEvent::Resized(_) => {
             let rt = tracked_app.state::<WorkbenchRuntime>();
-            sync_window_memory_usage(&tracked_window, &rt);
+            sync_window_memory_usage(&tracked_window, &rt, None);
             record_normal_bounds(&tracked_app, &tracked_window, &tracked_label);
+        }
+        WindowEvent::Focused(focused) => {
+            let rt = tracked_app.state::<WorkbenchRuntime>();
+            sync_window_memory_usage(&tracked_window, &rt, Some(*focused));
         }
         WindowEvent::CloseRequested { .. } => {
             let rt = tracked_app.state::<WorkbenchRuntime>();
@@ -534,10 +738,7 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&tracked_label);
-            rt.memory_states
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&tracked_label);
+            rt.forget_window_memory(&tracked_label);
             let last = {
                 let mut folders = rt.folders.lock().unwrap_or_else(|e| e.into_inner());
                 if folders.len() > 1 {
@@ -549,6 +750,11 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
             if last {
                 rt.folders.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
+        }
+        WindowEvent::Destroyed => {
+            tracked_app
+                .state::<WorkbenchRuntime>()
+                .forget_window_memory(&tracked_label);
         }
         _ => {}
     });
@@ -614,6 +820,13 @@ pub fn run(folder: Option<PathBuf>) {
                 .unwrap_or_default();
             std::thread::Builder::new().name("workbench-server".into()).spawn(move || server.run())?;
 
+            let memory = Arc::new(MemoryCoordinator::new(initial_perf));
+            let timer_app = app.handle().clone();
+            let timer_memory = Arc::clone(&memory);
+            std::thread::Builder::new()
+                .name("workbench-memory".into())
+                .spawn(move || run_inactive_memory_timer(timer_app, timer_memory))?;
+
             app.manage(WorkbenchRuntime {
                 state,
                 origin,
@@ -622,10 +835,9 @@ pub fn run(folder: Option<PathBuf>) {
                 remembers,
                 browser_args,
                 active_flags,
-                reduce_memory_when_minimized: AtomicBool::new(initial_perf.reduce_memory_when_minimized),
+                memory,
                 folders: Mutex::new(HashMap::new()),
                 normal_bounds: Mutex::new(HashMap::new()),
-                memory_states: Mutex::new(HashMap::new()),
             });
 
             if restored.is_empty() {
@@ -739,11 +951,106 @@ mod tests {
 
     #[test]
     fn ajustes_de_rendimiento_usan_los_nombres_de_la_pagina() {
-        let input: PerformanceSettingsInput = serde_json::from_str(
-            r#"{"reduceMemoryWhenMinimized":false,"softwareRasterization":true,"compactJavaScriptMemory":true}"#,
-        )
-        .unwrap();
-        assert!(!input.reduce_memory_when_minimized && input.software_rasterization && input.compact_js_memory);
+        let raw = r#"{"reduceMemoryWhenMinimized":false,"reduceMemoryWhenInactive":false,"inactiveMinutes":15,"softwareRasterization":true,"compactJavaScriptMemory":true}"#;
+        let input: PerformanceSettingsInput = serde_json::from_str(raw).unwrap();
+        assert!(
+            !input.reduce_memory_when_minimized
+                && !input.reduce_memory_when_inactive
+                && input.inactive_minutes == 15
+                && input.software_rasterization
+                && input.compact_js_memory
+        );
+        let ts = include_str!("../../port/workbench/performanceSettings.ts");
+        let obj: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for key in obj.as_object().unwrap().keys() {
+            assert!(ts.contains(&format!("{key}:")), "falta {key} en performanceSettings.ts");
+        }
+    }
+
+    #[test]
+    fn decide_memoria_baja_por_minimizado_o_inactividad() {
+        let all_on = PerformanceSettings {
+            reduce_memory_when_minimized: true,
+            reduce_memory_when_inactive: true,
+            inactive_minutes: 5,
+            software_rasterization: false,
+            compact_js_memory: false,
+        };
+        // Con foco (`None`): nunca se considera inactiva.
+        assert!(!should_use_low_memory(false, None, all_on));
+        assert!(should_use_low_memory(true, None, all_on));
+
+        // Sin foco pero antes del umbral: sigue en NORMAL salvo que este minimizada.
+        assert!(!should_use_low_memory(false, Some(Duration::from_secs(299)), all_on));
+        assert!(should_use_low_memory(false, Some(Duration::from_secs(300)), all_on));
+        assert!(should_use_low_memory(true, Some(Duration::from_secs(10)), all_on));
+
+        // Con foco no es inactiva aunque el ajuste de minimizado este apagado.
+        let only_inactive = PerformanceSettings {
+            reduce_memory_when_minimized: false,
+            ..all_on
+        };
+        assert!(!should_use_low_memory(true, None, only_inactive));
+        assert!(!should_use_low_memory(true, Some(Duration::from_secs(60)), only_inactive));
+        assert!(should_use_low_memory(true, Some(Duration::from_secs(300)), only_inactive));
+
+        let only_minimized = PerformanceSettings {
+            reduce_memory_when_inactive: false,
+            ..all_on
+        };
+        assert!(!should_use_low_memory(false, Some(Duration::from_secs(600)), only_minimized));
+        assert!(should_use_low_memory(true, Some(Duration::from_secs(600)), only_minimized));
+
+        let both_off = PerformanceSettings {
+            reduce_memory_when_minimized: false,
+            reduce_memory_when_inactive: false,
+            ..all_on
+        };
+        assert!(!should_use_low_memory(true, Some(Duration::from_secs(3600)), both_off));
+    }
+
+    #[test]
+    fn recalcula_espera_de_inactividad_y_olvida_ventanas_cerradas() {
+        let t0 = Instant::now();
+        let mut state = MemoryState {
+            settings: PerformanceSettings::default(),
+            windows: HashMap::new(),
+        };
+        assert_eq!(state.next_inactive_deadline(), None);
+
+        state.windows.insert(
+            "workbench".into(),
+            WindowMemoryState {
+                unfocused_since: Some(t0 + Duration::from_secs(60)),
+                ..WindowMemoryState::default()
+            },
+        );
+        state.windows.insert(
+            "workbench-2".into(),
+            WindowMemoryState {
+                unfocused_since: Some(t0),
+                ..WindowMemoryState::default()
+            },
+        );
+        assert_eq!(state.next_inactive_deadline(), Some(t0 + Duration::from_secs(300)));
+
+        // Cambiar los minutos o desactivar el ajuste recalcula la espera al momento.
+        state.settings.inactive_minutes = 2;
+        assert_eq!(state.next_inactive_deadline(), Some(t0 + Duration::from_secs(120)));
+        state.settings.reduce_memory_when_inactive = false;
+        assert_eq!(state.next_inactive_deadline(), None);
+        state.settings.reduce_memory_when_inactive = true;
+
+        // Vence la primera ventana: cambia una sola vez y la espera pasa a la siguiente.
+        let changes = state.collect_due_changes(t0 + Duration::from_secs(120));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0, "workbench-2");
+        assert!(state.collect_due_changes(t0 + Duration::from_secs(120)).is_empty());
+        assert_eq!(state.next_inactive_deadline(), Some(t0 + Duration::from_secs(180)));
+
+        // Al cerrar la ventana pendiente se olvida su estado y no queda espera activa.
+        state.windows.remove("workbench");
+        assert_eq!(state.next_inactive_deadline(), None);
     }
 
     #[test]
@@ -757,6 +1064,8 @@ mod tests {
 
         first.set_performance(PerformanceSettings {
             reduce_memory_when_minimized: false,
+            reduce_memory_when_inactive: false,
+            inactive_minutes: 10,
             software_rasterization: true,
             compact_js_memory: true,
         });
