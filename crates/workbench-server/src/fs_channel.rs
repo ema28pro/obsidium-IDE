@@ -7,7 +7,7 @@ use crate::value::Value;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -850,8 +850,253 @@ impl PendingChanges {
     }
 }
 
+struct WatchRoot {
+    path: PathBuf,
+    recursive: bool,
+    count: usize,
+}
+
+struct WatcherCtl {
+    stopped: bool,
+    watcher: Option<RecommendedWatcher>,
+    roots: BTreeMap<String, WatchRoot>,
+}
+
+struct SubEntry {
+    req_id: String,
+    filter: WatchFilterConfig,
+    requested_path: PathBuf,
+    canonical_path: PathBuf,
+}
+
+#[derive(Default)]
+struct Subs {
+    by_path: HashMap<String, Vec<SubEntry>>,
+    by_req: HashMap<String, String>,
+}
+
+impl Subs {
+    fn insert_replacing(&mut self, key: String, entry: SubEntry) -> Option<PathBuf> {
+        let old = self.remove(&entry.req_id);
+        self.by_req.insert(entry.req_id.clone(), key.clone());
+        self.by_path.entry(key).or_default().push(entry);
+        old
+    }
+
+    fn remove(&mut self, req_id: &str) -> Option<PathBuf> {
+        let key = self.by_req.remove(req_id)?;
+        let entries = self.by_path.get_mut(&key)?;
+        let pos = entries.iter().position(|e| e.req_id == req_id)?;
+        let removed = entries.swap_remove(pos);
+        if entries.is_empty() {
+            self.by_path.remove(&key);
+        }
+        Some(removed.canonical_path)
+    }
+
+    fn clear(&mut self) {
+        self.by_path.clear();
+        self.by_req.clear();
+    }
+}
+
+fn child_prefix(key: &str) -> String {
+    if key.ends_with('/') {
+        key.to_string()
+    } else {
+        format!("{key}/")
+    }
+}
+
+impl WatcherCtl {
+    fn absorb_covered(&mut self, parent_key: &str) -> usize {
+        let prefix = child_prefix(parent_key);
+        let covered: Vec<String> = self
+            .roots
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .filter(|(k, _)| k.as_str() != parent_key)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut absorbed = 0usize;
+        for k in covered {
+            if let Some(root) = self.roots.remove(&k) {
+                if let Some(w) = self.watcher.as_mut() {
+                    let _ = w.unwatch(&root.path);
+                }
+                absorbed += root.count;
+            }
+        }
+        absorbed
+    }
+
+    fn acquire_root(&mut self, canonical: &Path, want_recursive: bool) -> Result<(), IpcError> {
+        let key = path_lock_key(canonical);
+
+        for (idx, anc) in canonical.ancestors().enumerate() {
+            let anc_key = if idx == 0 {
+                key.clone()
+            } else {
+                path_lock_key(anc)
+            };
+            let Some(existing) = self.roots.get(&anc_key) else {
+                continue;
+            };
+            if idx == 0 {
+                if existing.recursive || !want_recursive {
+                    // Si la carpeta se borro y se creo otra vez, notify ya la solto: se engancha de nuevo.
+                    if !existing.recursive {
+                        if let Some(w) = self.watcher.as_mut() {
+                            let _ = w.unwatch(&existing.path);
+                            let _ = w.watch(canonical, RecursiveMode::NonRecursive);
+                        }
+                    }
+                    if let Some(root) = self.roots.get_mut(&anc_key) {
+                        root.count += 1;
+                    }
+                    return Ok(());
+                }
+                // Sustituir raiz no recursiva en la misma ruta; unwatch antes para evitar conflictos en notify.
+                let old_path = existing.path.clone();
+                if let Some(w) = self.watcher.as_mut() {
+                    let _ = w.unwatch(&old_path);
+                    if let Err(e) = w.watch(canonical, RecursiveMode::Recursive) {
+                        let _ = w.watch(&old_path, RecursiveMode::NonRecursive);
+                        return Err(fs_error(FsErrorCode::Unknown, e.to_string()));
+                    }
+                }
+                let absorbed = self.absorb_covered(&key);
+                if let Some(root) = self.roots.get_mut(&key) {
+                    root.path = canonical.to_path_buf();
+                    root.recursive = true;
+                    root.count += 1 + absorbed;
+                }
+                return Ok(());
+            } else if existing.recursive {
+                if let Some(root) = self.roots.get_mut(&anc_key) {
+                    root.count += 1;
+                }
+                return Ok(());
+            }
+        }
+
+        let mode = if want_recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        if let Some(w) = self.watcher.as_mut() {
+            w.watch(canonical, mode)
+                .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
+        }
+        let absorbed = if want_recursive {
+            self.absorb_covered(&key)
+        } else {
+            0
+        };
+        self.roots.insert(
+            key,
+            WatchRoot {
+                path: canonical.to_path_buf(),
+                recursive: want_recursive,
+                count: 1 + absorbed,
+            },
+        );
+        Ok(())
+    }
+
+    fn release_root(&mut self, canonical: &Path) {
+        for (idx, anc) in canonical.ancestors().enumerate() {
+            let anc_key = path_lock_key(anc);
+            let matches = self
+                .roots
+                .get(&anc_key)
+                .is_some_and(|r| idx == 0 || r.recursive);
+            if !matches {
+                continue;
+            }
+            let remove = if let Some(root) = self.roots.get_mut(&anc_key) {
+                root.count = root.count.saturating_sub(1);
+                root.count == 0
+            } else {
+                false
+            };
+            if remove {
+                if let Some(removed) = self.roots.remove(&anc_key) {
+                    if let Some(w) = self.watcher.as_mut() {
+                        let _ = w.unwatch(&removed.path);
+                    }
+                }
+            }
+            return;
+        }
+    }
+}
+
+fn start_watcher(
+    subs: Arc<Mutex<Subs>>,
+    pending: Arc<(Mutex<PendingChanges>, Condvar)>,
+) -> Result<RecommendedWatcher, IpcError> {
+    notify::recommended_watcher(move |res: notify::Result<Event>| {
+        let Ok(event) = res else {
+            return;
+        };
+        let mapped = map_notify_event(&event);
+        if mapped.is_empty() {
+            return;
+        }
+        let mut collected = Vec::new();
+        {
+            let subs_guard = subs.lock().unwrap_or_else(|e| e.into_inner());
+            if !subs_guard.by_path.is_empty() {
+                for (change_type, ev_path) in mapped {
+                    let cleaned = strip_verbatim_prefix(&ev_path);
+                    for anc in cleaned.ancestors() {
+                        let anc_key = path_lock_key(anc);
+                        let Some(entries) = subs_guard.by_path.get(&anc_key) else {
+                            continue;
+                        };
+                        for entry in entries {
+                            if !entry.filter.accepts_change_type(change_type) {
+                                continue;
+                            }
+                            if let Some(rel) = entry.filter.matches_and_rel(&cleaned) {
+                                // Con la ruta que pidio el cliente: la real no coincide si la carpeta es un enlace.
+                                let reported = if rel.is_empty() {
+                                    entry.requested_path.clone()
+                                } else {
+                                    entry.requested_path.join(rel)
+                                };
+                                collected.push((
+                                    change_type,
+                                    reported,
+                                    entry.filter.correlation_id,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if collected.is_empty() {
+            return;
+        }
+        let (lock, cvar) = &*pending;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
+            return;
+        }
+        for (change_type, reported, c_id) in collected {
+            state.push(change_type, reported, c_id);
+        }
+        cvar.notify_one();
+    })
+    .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))
+}
+
 struct WatchSession {
-    watches: Mutex<HashMap<String, RecommendedWatcher>>,
+    watcher_ctl: Mutex<WatcherCtl>,
+    subs: Arc<Mutex<Subs>>,
     pending: Arc<(Mutex<PendingChanges>, Condvar)>,
     coalescer_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -864,7 +1109,12 @@ impl WatchSession {
     ) -> Arc<Self> {
         let pending = Arc::new((Mutex::new(PendingChanges::new()), Condvar::new()));
         let session = Arc::new(Self {
-            watches: Mutex::new(HashMap::new()),
+            watcher_ctl: Mutex::new(WatcherCtl {
+                stopped: false,
+                watcher: None,
+                roots: BTreeMap::new(),
+            }),
+            subs: Arc::new(Mutex::new(Subs::default())),
             pending: Arc::clone(&pending),
             coalescer_thread: Mutex::new(None),
         });
@@ -957,14 +1207,33 @@ impl WatchSession {
 
     fn stop_watchers_and_queue(&self) {
         {
-            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-            watches.clear();
+            let (lock, cvar) = &*self.pending;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.stopped = true;
+            state.drain();
+            cvar.notify_all();
         }
-        let (lock, cvar) = &*self.pending;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        state.stopped = true;
-        state.drain();
-        cvar.notify_all();
+        // Soltar el vigilante fuera de subs y pending para evitar interbloqueos con el hilo de notify.
+        let watcher = {
+            let mut ctl = self.watcher_ctl.lock().unwrap_or_else(|e| e.into_inner());
+            ctl.stopped = true;
+            ctl.roots.clear();
+            ctl.watcher.take()
+        };
+        {
+            let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+            subs.clear();
+        }
+        drop(watcher);
+    }
+
+    #[cfg(test)]
+    fn root_count(&self) -> usize {
+        self.watcher_ctl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .roots
+            .len()
     }
 
     fn shutdown(&self) {
@@ -2025,50 +2294,39 @@ impl FsChannel {
             event_filter,
         };
 
-        let pending = Arc::clone(&session.pending);
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            let Ok(event) = res else {
-                return;
-            };
-            let mapped = map_notify_event(&event);
-            if mapped.is_empty() {
-                return;
-            }
-            let (lock, cvar) = &*pending;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if state.stopped {
-                return;
-            }
-            let mut pushed = false;
-            for (change_type, ev_path) in mapped {
-                if !filter_cfg.accepts_change_type(change_type) {
-                    continue;
-                }
-                let cleaned = strip_verbatim_prefix(&ev_path);
-                if let Some(rel) = filter_cfg.matches_and_rel(&cleaned) {
-                    // Con la ruta que pidio el cliente: la real no coincide si la carpeta es un enlace.
-                    let reported = if rel.is_empty() { path.clone() } else { path.join(rel) };
-                    state.push(change_type, reported, filter_cfg.correlation_id);
-                    pushed = true;
-                }
-            }
-            if pushed {
-                cvar.notify_one();
-            }
-        })
-        .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
+        let effective_recursive = recursive && watched_is_dir;
+        let key = path_lock_key(&canonical_watch);
 
-        let mode = if recursive {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
+        let mut ctl = session
+            .watcher_ctl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ctl.stopped {
+            return Ok(Value::Undefined);
+        }
+        if ctl.watcher.is_none() {
+            ctl.watcher = Some(start_watcher(
+                Arc::clone(&session.subs),
+                Arc::clone(&session.pending),
+            )?);
+        }
+        ctl.acquire_root(&canonical_watch, effective_recursive)?;
+
+        let old_canonical = {
+            let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
+            subs.insert_replacing(
+                key,
+                SubEntry {
+                    req_id,
+                    filter: filter_cfg,
+                    requested_path: path,
+                    canonical_path: canonical_watch,
+                },
+            )
         };
-        watcher
-            .watch(&canonical_watch, mode)
-            .map_err(|e| fs_error(FsErrorCode::Unknown, e.to_string()))?;
-
-        let mut watches = session.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches.insert(req_id, watcher);
+        if let Some(old) = old_canonical {
+            ctl.release_root(&old);
+        }
 
         Ok(Value::Undefined)
     }
@@ -2083,11 +2341,33 @@ impl FsChannel {
         };
 
         if let Some(session) = session {
-            let mut watches = session.watches.lock().unwrap_or_else(|e| e.into_inner());
-            watches.remove(&req_id);
+            let mut ctl = session
+                .watcher_ctl
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !ctl.stopped {
+                let old_canonical = {
+                    let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
+                    subs.remove(&req_id)
+                };
+                if let Some(old) = old_canonical {
+                    ctl.release_root(&old);
+                }
+            }
         }
 
         Ok(Value::Undefined)
+    }
+
+    #[cfg(test)]
+    fn session_root_count(&self, session_id: &str) -> usize {
+        let sess = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned();
+        sess.map_or(0, |s| s.root_count())
     }
 
     fn listen_read_file_stream(
@@ -3217,5 +3497,437 @@ mod tests {
             "/w/a/not_ignored/file.txt",
             &["**/ignored/**".to_string(), "node_modules".to_string()]
         ));
+    }
+
+    fn watch_sink_with_cid() -> (EventSink, mpsc::Receiver<Vec<(i32, String, Option<i64>)>>) {
+        let (tx, rx) = mpsc::channel::<Vec<(i32, String, Option<i64>)>>();
+        let sink: EventSink = Arc::new(move |val| {
+            if let Value::Json(JsonValue::Array(arr)) = val {
+                let parsed: Vec<(i32, String, Option<i64>)> = arr
+                    .into_iter()
+                    .filter_map(|item| {
+                        let ty = item.get("type")?.as_i64()? as i32;
+                        let p = item.get("resource")?.get("path")?.as_str()?.to_string();
+                        let cid = item.get("cId").and_then(|v| v.as_i64());
+                        Some((ty, p, cid))
+                    })
+                    .collect();
+                return tx.send(parsed).is_ok();
+            }
+            true
+        });
+        (sink, rx)
+    }
+
+    #[test]
+    fn watch_single_root_for_recursive_and_500_subfolders() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let root = tmp.path().join("ws");
+        fs::create_dir(&root).unwrap();
+
+        let mut subs = Vec::with_capacity(500);
+        for i in 0..500 {
+            let sub_dir = root.join(format!("sub_{i:03}"));
+            fs::create_dir(&sub_dir).unwrap();
+            subs.push(sub_dir);
+        }
+
+        let (sink, rx) = watch_sink_with_cid();
+        let session_id = "sess-500".to_string();
+        let _sub = ch
+            .listen(
+                "fileChange",
+                Value::Array(vec![Value::String(session_id.clone())]),
+                sink,
+            )
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-rec".to_string()),
+                uri_for(&root),
+                Value::Json(json!({ "recursive": true, "correlationId": 1000 })),
+            ]),
+        )
+        .unwrap();
+
+        for (i, sub_dir) in subs.iter().enumerate() {
+            ch.call(
+                "watch",
+                Value::Array(vec![
+                    Value::String(session_id.clone()),
+                    Value::String(format!("req-{i}")),
+                    uri_for(sub_dir),
+                    Value::Json(json!({ "recursive": false, "correlationId": i as i64 })),
+                ]),
+            )
+            .unwrap();
+        }
+        assert_eq!(ch.session_root_count(&session_id), 1);
+
+        thread::sleep(Duration::from_millis(100));
+        fs::write(subs[42].join("one.txt"), b"hi").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_small = false;
+        let mut saw_rec = false;
+        while Instant::now() < deadline && !(saw_small && saw_rec) {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/sub_042/one.txt") && ty == FILE_CHANGE_ADDED {
+                            if cid == Some(42) {
+                                saw_small = true;
+                            } else if cid == Some(1000) {
+                                saw_rec = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_small, "expected event for sub_042 cId");
+        assert!(saw_rec, "expected event for recursive cId");
+
+        // Quitar la recursiva mantiene la raiz activa para las 500 pequenas.
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-rec".to_string()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+
+        fs::write(subs[123].join("two.txt"), b"ok").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_after = false;
+        let mut saw_removed_rec = false;
+        while Instant::now() < deadline && !saw_after {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (_ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/sub_123/two.txt") {
+                            if cid == Some(123) {
+                                saw_after = true;
+                            } else if cid == Some(1000) {
+                                saw_removed_rec = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_after, "expected event for sub_123 after unwatching recursive");
+        assert!(!saw_removed_rec, "unwatched recursive request must not emit");
+
+        for i in 0..500 {
+            ch.call(
+                "unwatch",
+                Value::Array(vec![
+                    Value::String(session_id.clone()),
+                    Value::String(format!("req-{i}")),
+                ]),
+            )
+            .unwrap();
+        }
+        assert_eq!(ch.session_root_count(&session_id), 0);
+    }
+
+    #[test]
+    fn watch_prefix_respects_directory_boundary() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let dir_a = tmp.path().join("a");
+        let dir_ab = tmp.path().join("ab");
+        fs::create_dir(&dir_a).unwrap();
+        fs::create_dir(&dir_ab).unwrap();
+
+        let (sink, rx) = watch_sink_with_cid();
+        let session_id = "sess-boundary".to_string();
+        let _sub = ch
+            .listen(
+                "fileChange",
+                Value::Array(vec![Value::String(session_id.clone())]),
+                sink,
+            )
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-a".to_string()),
+                uri_for(&dir_a),
+                Value::Json(json!({ "recursive": true, "correlationId": 1 })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-ab".to_string()),
+                uri_for(&dir_ab),
+                Value::Json(json!({ "recursive": false, "correlationId": 2 })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 2);
+
+        thread::sleep(Duration::from_millis(100));
+        fs::write(dir_ab.join("file.txt"), b"x").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_ab = false;
+        let mut saw_a = false;
+        while Instant::now() < deadline && !saw_ab {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (_ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/ab/file.txt") {
+                            if cid == Some(2) {
+                                saw_ab = true;
+                            } else if cid == Some(1) {
+                                saw_a = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_ab, "expected event for ab/file.txt");
+        assert!(!saw_a, "dir_a must not match dir_ab");
+
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-a".to_string()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-ab".to_string()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 0);
+    }
+
+    #[test]
+    fn watch_recursive_excludes_do_not_hide_nested_sub() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let root = tmp.path().join("ws");
+        let ignored = root.join("node_modules");
+        fs::create_dir_all(&ignored).unwrap();
+
+        let (sink, rx) = watch_sink_with_cid();
+        let session_id = "sess-excl".to_string();
+        let _sub = ch
+            .listen(
+                "fileChange",
+                Value::Array(vec![Value::String(session_id.clone())]),
+                sink,
+            )
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-rec".to_string()),
+                uri_for(&root),
+                Value::Json(json!({
+                    "recursive": true,
+                    "excludes": ["node_modules"],
+                    "correlationId": 1
+                })),
+            ]),
+        )
+        .unwrap();
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-small".to_string()),
+                uri_for(&ignored),
+                Value::Json(json!({ "recursive": false, "correlationId": 2 })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+
+        thread::sleep(Duration::from_millis(100));
+        fs::write(ignored.join("pkg.js"), b"module").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_small = false;
+        let mut saw_rec = false;
+        while Instant::now() < deadline && !saw_small {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (_ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/node_modules/pkg.js") {
+                            if cid == Some(2) {
+                                saw_small = true;
+                            } else if cid == Some(1) {
+                                saw_rec = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_small, "expected event for nested request inside excluded folder");
+        assert!(!saw_rec, "recursive excludes must still filter recursive request");
+    }
+
+    #[test]
+    fn watch_small_before_large_absorbs_without_loss_or_false_types() {
+        let tmp = TempDir::new().unwrap();
+        let ch = FsChannel::new();
+        let root = tmp.path().join("ws");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+
+        let (sink, rx) = watch_sink_with_cid();
+        let session_id = "sess-order".to_string();
+        let _sub = ch
+            .listen(
+                "fileChange",
+                Value::Array(vec![Value::String(session_id.clone())]),
+                sink,
+            )
+            .unwrap();
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-small".to_string()),
+                uri_for(&sub),
+                Value::Json(json!({ "recursive": false, "correlationId": 1 })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+
+        ch.call(
+            "watch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-big".to_string()),
+                uri_for(&root),
+                Value::Json(json!({ "recursive": true, "correlationId": 2 })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+
+        thread::sleep(Duration::from_millis(100));
+
+        // Crear y borrar rapido en sub no debe producir un DELETED falso por raices duplicadas.
+        let transient = sub.join("transient.txt");
+        fs::write(&transient, b"tmp").unwrap();
+        fs::remove_file(&transient).unwrap();
+
+        let target = sub.join("kept.txt");
+        fs::write(&target, b"hello").unwrap();
+
+        let mut saw_transient_added = false;
+        let mut saw_transient_deleted_without_add = false;
+        let mut saw_small_add = false;
+        let mut saw_big_add = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !(saw_small_add && saw_big_add) {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (ty, p, cid) in batch {
+                        let pl = p.to_lowercase();
+                        if pl.ends_with("/sub/transient.txt") {
+                            if ty == FILE_CHANGE_ADDED {
+                                saw_transient_added = true;
+                            } else if ty == FILE_CHANGE_DELETED && !saw_transient_added {
+                                saw_transient_deleted_without_add = true;
+                            }
+                        }
+                        if pl.ends_with("/sub/kept.txt") && ty == FILE_CHANGE_ADDED {
+                            if cid == Some(1) {
+                                saw_small_add = true;
+                            } else if cid == Some(2) {
+                                saw_big_add = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            !saw_transient_deleted_without_add,
+            "unexpected false DELETED from duplicate roots"
+        );
+        assert!(saw_small_add && saw_big_add, "expected ADDED for both requests");
+
+        fs::remove_file(&target).unwrap();
+        let mut saw_small_del = false;
+        let mut saw_big_del = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !(saw_small_del && saw_big_del) {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(batch) => {
+                    for (ty, p, cid) in batch {
+                        if p.to_lowercase().ends_with("/sub/kept.txt") && ty == FILE_CHANGE_DELETED {
+                            if cid == Some(1) {
+                                saw_small_del = true;
+                            } else if cid == Some(2) {
+                                saw_big_del = true;
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_small_del && saw_big_del, "expected DELETED for both requests");
+
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-big".to_string()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 1);
+        ch.call(
+            "unwatch",
+            Value::Array(vec![
+                Value::String(session_id.clone()),
+                Value::String("req-small".to_string()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ch.session_root_count(&session_id), 0);
     }
 }
