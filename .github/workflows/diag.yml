@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        motor: [bun, bun-smol, node, electron]
+        motor: [bun-ram2, bun-crece, bun-purga, bun-sinjit, bun-todo]
     defaults:
       run:
         shell: pwsh
@@ -33,7 +33,10 @@ jobs:
           7z x "$t\o.7z" "-o$t\o" -y -bso0 -bsp0
           $app = "$t\o\Obsidium"
           $rt = switch ($env:MOTOR) { 'node' { (Get-Command node).Source } default { "$app\bun.exe" } }
-          if ($env:MOTOR -eq 'bun-smol') { $env:BUN_OPTIONS = '--smol' }
+          if ($env:MOTOR -in 'bun-ram2','bun-todo') { $env:BUN_JSC_forceRAMSize = '2147483648' }
+          if ($env:MOTOR -in 'bun-crece','bun-todo') { $env:BUN_JSC_largeHeapGrowthFactor = '1.1'; $env:BUN_JSC_mediumHeapGrowthFactor = '1.2'; $env:BUN_JSC_smallHeapGrowthFactor = '1.4' }
+          if ($env:MOTOR -in 'bun-purga','bun-todo') { $env:MIMALLOC_PURGE_DELAY = '0' }
+          if ($env:MOTOR -eq 'bun-sinjit') { $env:BUN_JSC_useDFGJIT = '0' }
           if ($env:MOTOR -eq 'electron') {
             curl.exe -fsSL --retry 3 -L -o "$t\v.zip" https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable
             7z x "$t\v.zip" "-o$t\v" -y -bso0 -bsp0
