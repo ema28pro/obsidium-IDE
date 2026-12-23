@@ -146,6 +146,43 @@ impl WindowEntry {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PerformanceSettings {
+    #[serde(default = "default_true")]
+    pub reduce_memory_when_minimized: bool,
+    #[serde(default)]
+    pub software_rasterization: bool,
+    #[serde(default)]
+    pub compact_js_memory: bool,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            reduce_memory_when_minimized: true,
+            software_rasterization: false,
+            compact_js_memory: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartupFlags {
+    #[serde(default)]
+    pub software_rasterization: bool,
+    #[serde(default)]
+    pub compact_js_memory: bool,
+}
+
+impl From<PerformanceSettings> for StartupFlags {
+    fn from(s: PerformanceSettings) -> Self {
+        Self {
+            software_rasterization: s.software_rasterization,
+            compact_js_memory: s.compact_js_memory,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StateFile {
     #[serde(default = "default_version")]
@@ -158,12 +195,22 @@ pub struct StateFile {
     /// Donde estaba el selector al abrir la ultima carpeta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_dir: Option<String>,
+    /// Opciones de rendimiento guardadas para los proximos arranques.
+    #[serde(default)]
+    pub performance: PerformanceSettings,
+    /// Flags activos en la primera instancia, para que una segunda instancia los comparta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_performance: Option<StartupFlags>,
     #[serde(default)]
     pub windows: BTreeMap<String, WindowEntry>,
 }
 
 fn default_version() -> u32 {
     1
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Normaliza una ruta o URI de carpeta a una clave estable por ventana.
@@ -306,6 +353,29 @@ impl StateStore {
 
     pub fn set_last_dir(&self, dir: String) {
         self.update(|data| data.last_dir = Some(dir));
+    }
+
+    pub fn performance(&self) -> PerformanceSettings {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).performance
+    }
+
+    pub fn set_performance(&self, performance: PerformanceSettings) {
+        self.update(|data| data.performance = performance);
+    }
+
+    pub fn active_performance(&self) -> Option<StartupFlags> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).active_performance
+    }
+
+    /// La primera instancia (`remembers`) escribe sus flags activos; la segunda los lee sin usar cambios posteriores.
+    pub fn resolve_startup_flags(&self, remembers: bool) -> StartupFlags {
+        if remembers {
+            let flags = StartupFlags::from(self.performance());
+            self.update(|data| data.active_performance = Some(flags));
+            flags
+        } else {
+            self.active_performance().unwrap_or_else(|| StartupFlags::from(self.performance()))
+        }
     }
 
     fn update(&self, f: impl FnOnce(&mut StateFile)) {
@@ -487,5 +557,77 @@ mod tests {
         assert_eq!(encode_base64(b"fo"), "Zm8=");
         assert_eq!(encode_base64(b"foo"), "Zm9v");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn archivo_viejo_usa_valores_por_defecto_de_rendimiento() {
+        let dir = std::env::temp_dir().join(format!("obsidium-old-perf-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window-state.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"open":["/c:/repo"],"windows":{"/c:/repo":{"zoom":1,"maximized":true}}}"#,
+        )
+        .unwrap();
+
+        let store = StateStore::load(path.clone());
+        assert_eq!(
+            store.performance(),
+            PerformanceSettings {
+                reduce_memory_when_minimized: true,
+                software_rasterization: false,
+                compact_js_memory: false,
+            }
+        );
+        assert_eq!(store.active_performance(), None);
+        assert_eq!(store.get("/c:/repo").zoom, 1);
+
+        // Archivo con campo parcial conserva los defectos en los faltantes.
+        fs::write(&path, r#"{"version":1,"performance":{"software_rasterization":true}}"#).unwrap();
+        let partial = StateStore::load(path);
+        assert_eq!(
+            partial.performance(),
+            PerformanceSettings {
+                reduce_memory_when_minimized: true,
+                software_rasterization: true,
+                compact_js_memory: false,
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segunda_instancia_usa_flags_activos_de_la_primera() {
+        let dir = std::env::temp_dir().join(format!("obsidium-second-inst-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("window-state.json");
+
+        // Primera instancia arranca con valores por defecto y los deja escritos como activos.
+        let first = StateStore::load(path.clone());
+        let first_flags = first.resolve_startup_flags(true);
+        assert_eq!(first_flags, StartupFlags::default());
+
+        // El usuario cambia ajustes mientras la primera instancia sigue abierta.
+        first.set_performance(PerformanceSettings {
+            reduce_memory_when_minimized: false,
+            software_rasterization: true,
+            compact_js_memory: true,
+        });
+
+        // Segunda instancia (`remembers == false`) debe usar los activos de la primera, no los nuevos guardados.
+        let second = StateStore::load(path.clone());
+        assert_eq!(second.resolve_startup_flags(false), first_flags);
+
+        // Al reiniciar como instancia principal (`remembers == true`), ahora si adopta los guardados.
+        let restarted = StateStore::load(path);
+        assert_eq!(
+            restarted.resolve_startup_flags(true),
+            StartupFlags {
+                software_rasterization: true,
+                compact_js_memory: true,
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

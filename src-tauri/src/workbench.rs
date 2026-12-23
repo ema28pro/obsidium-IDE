@@ -8,12 +8,13 @@ pub(crate) mod snap;
 pub(crate) mod state;
 
 use state::{
-    MIN_HEIGHT, MIN_WIDTH, MonitorRect, StateStore, WindowBounds, clamp_bounds_to_monitors,
-    clamp_zoom, encode_base64, folder_key_from_url, parse_hex_color, restorable, url_for_key, zoom_factor,
+    MIN_HEIGHT, MIN_WIDTH, MonitorRect, PerformanceSettings, StartupFlags, StateStore, WindowBounds,
+    clamp_bounds_to_monitors, clamp_zoom, encode_base64, folder_key_from_url, parse_hex_color,
+    restorable, url_for_key, zoom_factor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -25,6 +26,24 @@ const PORT: u16 = 28549;
 /// y amplia la cache de disco a 1 GiB para que Chromium retenga `workbench.js` entre cierres.
 const WEBVIEW2_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disk-cache-size=1073741824";
+
+/// Arma los argumentos de WebView2 a partir de los flags activos en este arranque.
+pub(crate) fn build_webview2_browser_args(flags: StartupFlags) -> String {
+    let mut args = String::from(WEBVIEW2_BROWSER_ARGS);
+    if flags.software_rasterization {
+        args.push_str(" --disable-gpu-rasterization");
+    }
+    if flags.compact_js_memory {
+        args.push_str(" --js-flags=--max-semi-space-size=1");
+    }
+    args
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WindowMemoryState {
+    minimized: bool,
+    low_memory: bool,
+}
 
 fn icon_data_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
@@ -41,10 +60,17 @@ pub(crate) struct WorkbenchRuntime {
     next_window: AtomicUsize,
     /// Solo la primera instancia recuerda lo abierto: las dos escribirian el mismo archivo.
     remembers: bool,
+    /// Argumentos de WebView2 fijados al arrancar: todas las ventanas deben usar los mismos.
+    browser_args: String,
+    /// Flags activos en este arranque para detectar si un cambio requiere reiniciar.
+    active_flags: StartupFlags,
+    reduce_memory_when_minimized: AtomicBool,
     /// Carpeta abierta actualmente en cada etiqueta de ventana.
     folders: Mutex<HashMap<String, String>>,
     /// Ultima geometria normal (no maximizada ni minimizada) de cada ventana, sin escribir en disco al redimensionar.
     normal_bounds: Mutex<HashMap<String, WindowBounds>>,
+    /// Estado minimizado y nivel de memoria aplicado por etiqueta de ventana.
+    memory_states: Mutex<HashMap<String, WindowMemoryState>>,
 }
 
 impl WorkbenchRuntime {
@@ -174,6 +200,39 @@ fn devtools_allowed(app: &AppHandle) -> bool {
     app.path().app_data_dir().is_ok_and(|dir| dir.join("workbench/devtools").is_file())
 }
 
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PerformanceSettingsInput {
+    reduce_memory_when_minimized: bool,
+    software_rasterization: bool,
+    #[serde(rename = "compactJavaScriptMemory")]
+    compact_js_memory: bool,
+}
+
+#[tauri::command]
+fn set_performance(
+    window: WebviewWindow,
+    app: AppHandle,
+    runtime: tauri::State<'_, WorkbenchRuntime>,
+    settings: PerformanceSettingsInput,
+) -> Result<bool, String> {
+    ensure_workbench_window(&window)?;
+    let next = PerformanceSettings {
+        reduce_memory_when_minimized: settings.reduce_memory_when_minimized,
+        software_rasterization: settings.software_rasterization,
+        compact_js_memory: settings.compact_js_memory,
+    };
+    runtime
+        .reduce_memory_when_minimized
+        .store(next.reduce_memory_when_minimized, Ordering::Release);
+    runtime.state.set_performance(next);
+    for win in app.webview_windows().values() {
+        sync_window_memory_usage(win, &runtime);
+    }
+    Ok(next.software_rasterization != runtime.active_flags.software_rasterization
+        || next.compact_js_memory != runtime.active_flags.compact_js_memory)
+}
+
 #[tauri::command]
 fn toggle_devtools(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     ensure_workbench_window(&window)?;
@@ -219,6 +278,94 @@ fn is_window_maximized(window: &WebviewWindow) -> bool {
         return unsafe { IsZoomed(HWND(hwnd.0)).as_bool() };
     }
     window.is_maximized().unwrap_or(false)
+}
+
+fn is_window_minimized(window: &WebviewWindow) -> bool {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        return unsafe { IsIconic(HWND(hwnd.0)).as_bool() };
+    }
+    window.is_minimized().unwrap_or(false)
+}
+
+fn set_webview_memory_target(window: &WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows::core::Interface;
+
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = window.with_webview(move |webview| {
+            // SAFETY: se ejecuta en el hilo UI de WebView2; si falta ICoreWebView2_19 se ignora.
+            unsafe {
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                        let _ = core19.SetMemoryUsageTargetLevel(level);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, low);
+    }
+}
+
+fn sync_window_memory_usage(window: &WebviewWindow, runtime: &WorkbenchRuntime) {
+    let label = window.label();
+    if !label.starts_with("workbench") {
+        return;
+    }
+    let iconic = is_window_minimized(window);
+    let reduce = runtime.reduce_memory_when_minimized.load(Ordering::Acquire);
+    let next = WindowMemoryState {
+        minimized: iconic,
+        low_memory: iconic && reduce,
+    };
+    let apply = {
+        let mut states = runtime.memory_states.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = states.get(label).copied().unwrap_or_default();
+        if prev == next {
+            return;
+        }
+        states.insert(label.to_owned(), next);
+        prev.low_memory != next.low_memory
+    };
+    if apply {
+        set_webview_memory_target(window, next.low_memory);
+    }
+}
+
+fn record_normal_bounds(app: &AppHandle, window: &WebviewWindow, label: &str) {
+    if is_window_normal(window) {
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+            if size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT {
+                app.state::<WorkbenchRuntime>()
+                    .normal_bounds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        label.to_owned(),
+                        WindowBounds {
+                            x: pos.x,
+                            y: pos.y,
+                            width: size.width,
+                            height: size.height,
+                        },
+                    );
+            }
+        }
+    }
 }
 
 fn available_monitor_rects(app: &AppHandle) -> Vec<MonitorRect> {
@@ -272,7 +419,7 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         .decorations(false)
         .shadow(true)
         .background_color(tauri::window::Color(bg_r, bg_g, bg_b, 255))
-        .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        .additional_browser_args(&runtime.browser_args)
         .visible(false)
         .devtools(devtools)
         .initialization_script(init_boot_script)
@@ -346,27 +493,13 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
     let tracked_app = app.clone();
     let tracked_label = label.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-            if is_window_normal(&tracked_window) {
-                if let (Ok(pos), Ok(size)) = (tracked_window.outer_position(), tracked_window.inner_size()) {
-                    if size.width >= MIN_WIDTH && size.height >= MIN_HEIGHT {
-                        tracked_app
-                            .state::<WorkbenchRuntime>()
-                            .normal_bounds
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(
-                                tracked_label.clone(),
-                                WindowBounds {
-                                    x: pos.x,
-                                    y: pos.y,
-                                    width: size.width,
-                                    height: size.height,
-                                },
-                            );
-                    }
-                }
-            }
+        WindowEvent::Moved(_) => {
+            record_normal_bounds(&tracked_app, &tracked_window, &tracked_label);
+        }
+        WindowEvent::Resized(_) => {
+            let rt = tracked_app.state::<WorkbenchRuntime>();
+            sync_window_memory_usage(&tracked_window, &rt);
+            record_normal_bounds(&tracked_app, &tracked_window, &tracked_label);
         }
         WindowEvent::CloseRequested { .. } => {
             let rt = tracked_app.state::<WorkbenchRuntime>();
@@ -398,6 +531,10 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
                 }
             });
             rt.normal_bounds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&tracked_label);
+            rt.memory_states
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&tracked_label);
@@ -443,6 +580,7 @@ pub fn run(folder: Option<PathBuf>) {
             save_theme,
             toggle_devtools,
             snap::update_maximize_rect,
+            set_performance,
         ])
         .build();
     tauri::Builder::default()
@@ -457,6 +595,9 @@ pub fn run(folder: Option<PathBuf>) {
             // En depuracion se puede cambiar, para probar sin chocar con el Obsidium de diario.
             let port = std::env::var("OBSIDIUM_PORT").ok().filter(|_| cfg!(debug_assertions)).and_then(|p| p.parse().ok()).unwrap_or(PORT);
             let (server, remembers) = bind(port).map(|server| (server, true)).or_else(|_| bind(0).map(|server| (server, false)))?;
+            let initial_perf = state.performance();
+            let active_flags = state.resolve_startup_flags(remembers);
+            let browser_args = build_webview2_browser_args(active_flags);
             let url: tauri::Url = server.url(folder.as_deref().map(workbench_server::environment::uri_path).as_deref()).parse()?;
             // Sin carpeta pedida se vuelve a donde se estaba.
             let restored = if folder.is_none() && remembers {
@@ -479,8 +620,12 @@ pub fn run(folder: Option<PathBuf>) {
                 token,
                 next_window: AtomicUsize::new(0),
                 remembers,
+                browser_args,
+                active_flags,
+                reduce_memory_when_minimized: AtomicBool::new(initial_perf.reduce_memory_when_minimized),
                 folders: Mutex::new(HashMap::new()),
                 normal_bounds: Mutex::new(HashMap::new()),
+                memory_states: Mutex::new(HashMap::new()),
             });
 
             if restored.is_empty() {
@@ -552,9 +697,74 @@ mod tests {
     }
 
     #[test]
-    fn argumentos_webview2_conservan_defectos_wry_y_cache() {
-        assert!(WEBVIEW2_BROWSER_ARGS.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
-        assert!(WEBVIEW2_BROWSER_ARGS.contains("--disk-cache-size=1073741824"));
+    fn argumentos_webview2_cubren_los_cuatro_casos() {
+        let base = build_webview2_browser_args(StartupFlags {
+            software_rasterization: false,
+            compact_js_memory: false,
+        });
+        assert_eq!(base, WEBVIEW2_BROWSER_ARGS);
+        assert!(base.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(base.contains("--disk-cache-size=1073741824"));
+        assert!(!base.contains("--disable-gpu-rasterization"));
+        assert!(!base.contains("--js-flags"));
+        assert!(!base.contains("--expose-gc"));
+
+        let sw = build_webview2_browser_args(StartupFlags {
+            software_rasterization: true,
+            compact_js_memory: false,
+        });
+        assert!(sw.starts_with(WEBVIEW2_BROWSER_ARGS));
+        assert!(sw.contains("--disable-gpu-rasterization"));
+        assert!(!sw.contains("--js-flags"));
+        assert!(!sw.contains("--expose-gc"));
+
+        let compact = build_webview2_browser_args(StartupFlags {
+            software_rasterization: false,
+            compact_js_memory: true,
+        });
+        assert!(compact.starts_with(WEBVIEW2_BROWSER_ARGS));
+        assert!(!compact.contains("--disable-gpu-rasterization"));
+        assert!(compact.contains("--js-flags=--max-semi-space-size=1"));
+        assert!(!compact.contains("--expose-gc"));
+
+        let both = build_webview2_browser_args(StartupFlags {
+            software_rasterization: true,
+            compact_js_memory: true,
+        });
+        assert!(both.starts_with(WEBVIEW2_BROWSER_ARGS));
+        assert!(both.contains("--disable-gpu-rasterization"));
+        assert!(both.contains("--js-flags=--max-semi-space-size=1"));
+        assert!(!both.contains("--expose-gc"));
+    }
+
+    #[test]
+    fn ajustes_de_rendimiento_usan_los_nombres_de_la_pagina() {
+        let input: PerformanceSettingsInput = serde_json::from_str(
+            r#"{"reduceMemoryWhenMinimized":false,"softwareRasterization":true,"compactJavaScriptMemory":true}"#,
+        )
+        .unwrap();
+        assert!(!input.reduce_memory_when_minimized && input.software_rasterization && input.compact_js_memory);
+    }
+
+    #[test]
+    fn segunda_instancia_conserva_argumentos_webview2_activos() {
+        let dir = std::env::temp_dir().join(format!("obsidium-args-second-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("window-state.json");
+
+        let first = StateStore::load(path.clone());
+        let first_args = build_webview2_browser_args(first.resolve_startup_flags(true));
+
+        first.set_performance(PerformanceSettings {
+            reduce_memory_when_minimized: false,
+            software_rasterization: true,
+            compact_js_memory: true,
+        });
+
+        let second = StateStore::load(path);
+        let second_args = build_webview2_browser_args(second.resolve_startup_flags(false));
+        assert_eq!(second_args, first_args);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
