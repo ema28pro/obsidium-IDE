@@ -404,12 +404,13 @@ namespace BenchWin {
 
 function Get-WorkingSetPrivateMB {
     param([uint32[]]$Pids)
-    if (-not $Pids -or $Pids.Count -eq 0) { return 0.0 }
+    # Sin lectura devuelve $null, nunca 0: pareceria que no gasta memoria.
+    if (-not $Pids -or $Pids.Count -eq 0) { return $null }
     $filter = ($Pids | ForEach-Object { "IDProcess=$_" }) -join ' OR '
     $rows = Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter $filter -Property IDProcess, WorkingSetPrivate -ErrorAction SilentlyContinue
-    if (-not $rows) { return 0.0 }
+    if (-not $rows) { return $null }
     $sum = ($rows | Measure-Object -Property WorkingSetPrivate -Sum).Sum
-    if (-not $sum) { return 0.0 }
+    if (-not $sum) { return $null }
     return [double]$sum / 1MB
 }
 
@@ -468,6 +469,7 @@ function Invoke-Warmup {
                 New-Item -Force $policyPath | Out-Null
                 Set-ItemProperty $policyPath $ObsidiumNombre "--remote-debugging-port=$CdpPort"
             } catch {
+                $previo = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
                 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CdpPort"
                 $usedEnvPolicy = $true
             }
@@ -499,7 +501,7 @@ function Invoke-Warmup {
     } finally {
         if ($Programa -eq 'obsidium') {
             if ($usedEnvPolicy) {
-                Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+                $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previo
             } else {
                 if ($policyExisted) {
                     Remove-ItemProperty $policyPath $ObsidiumNombre -ErrorAction SilentlyContinue
@@ -509,6 +511,7 @@ function Invoke-Warmup {
             }
         }
         if ($tracker) {
+            $tracker.Sample()
             if ($tracker.ActiveCount -gt 0) { $tracker.KillRemaining() }
             $tracker.Dispose()
         }
@@ -566,6 +569,9 @@ function Invoke-Sample {
 
         if ($null -eq $ventanaS -and -not $failReason) {
             $failReason = 'No mostro ventana visible en 120 s'
+        } elseif ($ventanaS -ge 44.0) {
+            # Las lecturas de los 45 y 60 s se toman despues de la ventana.
+            $failReason = 'La ventana tardo demasiado para medir a los 45 y 60 s'
         }
 
         # Fase 2: esperar calma (2 s seguidos < 10% de un nucleo en tramos de 0.5 s) y foto de 60 s.
@@ -635,6 +641,10 @@ function Invoke-Sample {
                     $pids60 = $tracker.ActivePids()
                     $procs60 = $pids60.Count
                     $mem60 = Get-WorkingSetPrivateMB $pids60
+                    if ($null -eq $mem60) {
+                        $failReason = 'Sin lectura de memoria a los 60 s'
+                        break
+                    }
                     if ($mem60 -gt $picoMb) { $picoMb = $mem60 }
                     $lastMemPollS = $curTime
                     $res60 = [double]$tracker.TotalPrivateBytes() / 1MB
@@ -659,6 +669,7 @@ function Invoke-Sample {
         if (-not $failReason) { $failReason = [string]$_.Exception.Message }
     } finally {
         if ($tracker) {
+            $tracker.Sample()
             if ($tracker.ActiveCount -gt 0) { $tracker.KillRemaining() }
             $tracker.Dispose()
         }
