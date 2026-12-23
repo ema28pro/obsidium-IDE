@@ -4,15 +4,16 @@ name: Instalador
 # En un PR: compila, prueba y deja el instalador como archivo de la ejecucion.
 # Al fusionar en main: publica el release, si la version de package.json es nueva. Usa el instalador que ya se probo en el PR;
 # solo compila otra vez si el codigo no es exactamente el mismo.
-# Los cambios que solo tocan .github o la documentacion no lo lanzan: para probarlos, "Run workflow" sobre la rama.
+# Los cambios que solo tocan .github, la documentacion o las pruebas manuales no lo lanzan: para eso, "Run workflow" sobre la rama.
+# Las pruebas de Rust se saltan en un PR que no toca nada de lo que compilan.
 on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', '.github/**']
+    paths-ignore: ['**.md', '.github/**', 'port/tools/e2e/**', 'port/tools/parity/**']
   push:
     branches: [main]
-    paths-ignore: ['**.md', '.github/**']
+    paths-ignore: ['**.md', '.github/**', 'port/tools/e2e/**', 'port/tools/parity/**']
 
 permissions:
   contents: read
@@ -35,7 +36,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
+      rust: ${{ steps.plan.outputs.rust }}
       version: ${{ steps.plan.outputs.version }}
       nueva: ${{ steps.plan.outputs.nueva }}
       probado: ${{ steps.plan.outputs.probado }}
@@ -44,6 +47,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           version=$(jq -r .version package.json)
           nueva=true
@@ -62,7 +66,16 @@ jobs:
             fi
           fi
 
-          printf '%s\n' "version=$version" "nueva=$nueva" "probado=$probado" | tee -a "$GITHUB_OUTPUT"
+          rust=true
+          if [ -n "$PR" ]; then
+            archivos=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            if ! grep -qE '^(crates/|src-tauri/|\.cargo/|Cargo\.|port/product\.json$)' <<< "$archivos"; then
+              rust=false
+              echo "::notice title=Pruebas::Sin cambios en Rust: se saltan sus pruebas"
+            fi
+          fi
+
+          printf '%s\n' "version=$version" "nueva=$nueva" "probado=$probado" "rust=$rust" | tee -a "$GITHUB_OUTPUT"
           if [ "$nueva" = true ]; then
             echo "::notice title=Version::Al fusionar en main se publica Obsidium $version"
           else
@@ -71,7 +84,7 @@ jobs:
 
   pruebas:
     needs: plan
-    if: needs.plan.outputs.probado == ''
+    if: needs.plan.outputs.probado == '' && needs.plan.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

@@ -1,0 +1,17 @@
+name: Etiquetas
+
+# `pull_request_target` puede etiquetar tambien los PR de forks. Usa las reglas de main y nunca descarga el codigo del PR.
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  etiquetar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@v7
