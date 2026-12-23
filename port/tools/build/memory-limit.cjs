@@ -4,9 +4,12 @@
 const { Worker, isMainThread, workerData } = require('node:worker_threads');
 
 if (process.versions.bun && isMainThread) {
-	const limit = Number(process.execArgv.join(' ').match(/--max-old-space-size=(\d+)/)?.[1]);
-	if (limit > 0) {
-		new Worker(__filename, { workerData: { memoryLimitMB: limit } }).unref();
+	const asked = Number(process.execArgv.join(' ').match(/--max-old-space-size=(\d+)/)?.[1]);
+	if (asked > 0) {
+		// Con el mismo proyecto Bun ocupa el doble que VS Code: el doble de tope, sin pasar de media RAM ni bajar de lo pedido.
+		const halfRam = Math.floor(require('node:os').totalmem() / 1048576 / 2);
+		const memoryLimitMB = Math.max(asked, Math.min(asked * 2, halfRam));
+		new Worker(__filename, { workerData: { memoryLimitMB } }).unref();
 	}
 } else if (workerData?.memoryLimitMB) {
 	const limit = workerData.memoryLimitMB;
