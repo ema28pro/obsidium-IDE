@@ -69,6 +69,13 @@ const metricas = [
 		def: 'Porcentaje medio de un núcleo de CPU consumido por el árbol entre los segundos 45 y 60.',
 	},
 	{
+		campo: 'reposo_tarde_pct',
+		nombre: 'CPU en reposo (90-105 s)',
+		unidad: '% núcleo',
+		dec: 2,
+		def: 'Lo mismo entre los segundos 90 y 105, cuando ya no queda nada del arranque.',
+	},
+	{
 		campo: 'cierre_s',
 		nombre: 'Cierre',
 		unidad: 's',

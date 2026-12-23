@@ -539,6 +539,7 @@ function Invoke-Sample {
     $procs60 = $null
     $picoMb = 0.0
     $reposoPct = $null
+    $reposoTardePct = $null
     $cierreS = $null
 
     try {
@@ -585,9 +586,11 @@ function Invoke-Sample {
             $t45 = $null
             $cpu60 = $null
             $t60 = $null
+            $cpu90 = $null
+            $t90 = $null
 
             while ($true) {
-                if (($null -ne $listaS) -and ($null -ne $mem60)) { break }
+                if (($null -ne $listaS) -and ($null -ne $mem60) -and ($null -ne $reposoTardePct)) { break }
                 if ($sw.Elapsed.TotalSeconds -ge 120.0 -and $null -eq $listaS) {
                     $failReason = 'No se calmo en 120 s'
                     break
@@ -624,7 +627,8 @@ function Invoke-Sample {
                     }
                 }
 
-                if (($curTime - $lastMemPollS) -ge 1.0) {
+                # El pico y la memoria son de los primeros 60 s; despues solo se mira el procesador.
+                if (($null -eq $mem60) -and ($curTime - $lastMemPollS) -ge 1.0) {
                     $ws = Get-WorkingSetPrivateMB $tracker.ActivePids()
                     if ($ws -gt $picoMb) { $picoMb = $ws }
                     $lastMemPollS = $curTime
@@ -651,6 +655,14 @@ function Invoke-Sample {
                     if ($null -ne $cpu45 -and ($t60 - $t45) -gt 0) {
                         $reposoPct = (($cpu60 - $cpu45) / ($t60 - $t45)) * 100.0
                     }
+                }
+
+                # Segunda lectura en reposo: a los 45-60 s un equipo lento aun puede estar arrancando.
+                if (($null -eq $cpu90) -and ($curTime -ge 90.0)) {
+                    $cpu90 = $curCpu
+                    $t90 = $curTime
+                } elseif (($null -ne $cpu90) -and ($null -eq $reposoTardePct) -and ($curTime -ge 105.0)) {
+                    $reposoTardePct = (($curCpu - $cpu90) / ($curTime - $t90)) * 100.0
                 }
 
                 $prevCpu = $curCpu
@@ -692,6 +704,7 @@ function Invoke-Sample {
         procesos = $procs60
         pico_mb = if ($picoMb -gt 0) { [Math]::Round($picoMb, 2) } else { $null }
         reposo_pct = if ($null -ne $reposoPct) { [Math]::Round($reposoPct, 2) } else { $null }
+        reposo_tarde_pct = if ($null -ne $reposoTardePct) { [Math]::Round($reposoTardePct, 2) } else { $null }
         cierre_s = if ($null -ne $cierreS) { [Math]::Round($cierreS, 3) } else { $null }
     }
 }
