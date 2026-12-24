@@ -13,7 +13,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
-use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
+use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 
 /// libuv's pipe buffer size (uv_pipe_bind on Windows).
@@ -81,14 +81,6 @@ impl Stream {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pair() -> Result<(Stream, Stream)> {
-        let name = random_ipc_handle();
-        let mut listener = Listener::bind(Path::new(&name))?;
-        let client = Stream::connect(Path::new(&name))?;
-        Ok((listener.accept(None)?, client))
-    }
-
     fn new(handle: OwnedHandle) -> Stream {
         Stream(handle, AtomicU64::new(0))
     }
@@ -101,21 +93,20 @@ impl Stream {
         self.1.store(timeout.map_or(0, |timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).max(1)), Ordering::Relaxed);
         Ok(())
     }
-
-    /// The process that listens on the pipe this client connected to.
-    pub fn server_process_id(&self) -> Result<u32> {
-        let mut pid = 0;
-        // SAFETY: the handle is open while `self` lives; `pid` is a local the call fills.
-        if unsafe { GetNamedPipeServerProcessId(self.0.as_raw_handle(), &mut pid) } == 0 {
-            return Err(Error::last_os_error());
-        }
-        Ok(pid)
-    }
 }
 
 /// ipc.net.ts `createRandomIPCHandle` on Windows.
 pub fn random_ipc_handle() -> String {
-    format!(r"\\.\pipe\vscode-ipc-{}-sock", crate::main_thread_storage::generate_uuid())
+    format!(r"\\.\pipe\vscode-ipc-{}-sock", generate_uuid())
+}
+
+fn generate_uuid() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
 impl Read for &Stream {

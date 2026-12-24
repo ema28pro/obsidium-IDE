@@ -1,5 +1,5 @@
 //! extensionHostProcess.ts watches the parent even when the host's event loop is stuck.
-//! A private Windows job also covers a blocked curl and the interval before the host connects.
+//! A private Windows job also covers the interval before the host connects.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -46,34 +46,17 @@ mod tests {
     use std::process::Stdio;
 
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Console::GetConsoleCP;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
     use super::*;
     use crate::BackgroundJob;
 
     #[test]
-    fn a_leaf_has_no_console() {
-        const PROBE: &str = "RSCODE_TEST_DETACHED_LEAF";
-        if std::env::var_os(PROBE).is_some() {
-            // SAFETY: this reads the calling process's console code page and takes no pointers.
-            let code_page = unsafe { GetConsoleCP() };
-            // A distinct exit code also catches an empty test filter in the child.
-            std::process::exit(if code_page == 0 { 42 } else { 1 });
-        }
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["--exact", "job::tests::a_leaf_has_no_console"]).env(PROBE, "1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let (mut child, _job) = BackgroundJob::spawn_leaf(&mut command).unwrap();
-        assert_eq!(child.wait().unwrap().code(), Some(42));
-    }
-
-    #[test]
     fn dropping_one_job_stops_only_its_child() {
         let start = || {
             let mut command = Command::new("ping");
             command.args(["-n", "61", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            crate::hide_console(&mut command);
-            BackgroundJob::spawn(&mut command).unwrap()
+            BackgroundJob::spawn_host(&mut command).unwrap()
         };
         let (mut first, job) = start();
         let (mut other, _other_job) = start();
