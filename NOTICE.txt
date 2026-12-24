@@ -5,9 +5,8 @@ Este proyecto incluye código derivado de las siguientes fuentes, conforme a
 sus licencias:
 
 1. **RSCode** (https://github.com/rokartur/rscode) — Apache License 2.0
-   - Crates vendidos en `crates/rscode-{exthost,config,files,search,storage}`:
-     protocolo de frames `PersistentProtocol`, RPC del extension host, named
-     pipes de Windows, sesiones, MainThread shapes, escaneo de extensiones.
+   - `crates/rscode-exthost`, reducido: arranque del extension host en Bun o Node,
+     su job de Windows y los named pipes.
    - Parches y build tool: `port/patches/*.patch`, `port/tools/build/build-exthost`,
      `port/tools/lib/vscode-src.ts`, `port/product.json` (adaptado con el nombre
      Obsidium).

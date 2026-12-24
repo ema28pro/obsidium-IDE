@@ -108,12 +108,6 @@ jobs:
     steps:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v5
-      # Rust incluye archivos de VS Code al compilar.
-      - uses: actions/checkout@v5
-        with:
-          repository: microsoft/vscode
-          ref: ${{ env.VSCODE_COMMIT }}
-          path: vscode
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -121,7 +115,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test --locked -p obsidium -p workbench-server -p vault
+      - run: cargo test --locked -p obsidium -p workbench-server -p exthost -p vault
 
   windows:
     needs: plan

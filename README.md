@@ -202,13 +202,12 @@ Ventana de Tauri v2 (WebView2)
         ▼
   Servidor en Rust: crates/workbench-server
         ├─ archivos                  un solo vigilante de cambios por ventana (notify)
-        ├─ búsqueda                  crates/rscode-search
         ├─ terminal                  portable-pty
-        ├─ extensiones y ajustes     crates/rscode-{exthost,config,storage}
+        ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
-              │ pipe
+              │ pipe                 crates/rscode-exthost
               ▼
-        extension host de Visual Studio Code en Bun o Node
+        extension host de Visual Studio Code en Bun o Node (también busca, con ripgrep)
 ```
 
 - El workbench se empaqueta con esbuild en `out-workbench/`
@@ -262,12 +261,7 @@ La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR i
 crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
-  rscode-exthost/    lado padre del extension host: PersistentProtocol, RPC
-                     y pipes con nombre de Windows
-  rscode-files/      utilidades de archivos que usan la búsqueda y el extension host
-  rscode-search/     búsqueda full-text (grep-regex / grep-searcher)
-  rscode-config/     ajustes (settings.json de usuario y de espacio de trabajo)
-  rscode-storage/    almacenamiento (state.vscdb)
+  rscode-exthost/    arranque del extension host en Bun o Node y su pipe de Windows
   vault/             vault, wikilinks, backlinks y grafo (fase 4)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador
 port/                parches de Visual Studio Code, product.json y herramientas
@@ -336,8 +330,8 @@ Obsidium existe gracias al trabajo abierto de otros. **Gracias.**
 
 - [Visual Studio Code](https://github.com/microsoft/vscode) (MIT): el workbench,
   Monaco, el extension host y las extensiones integradas.
-- [RSCode](https://github.com/rokartur/rscode) (Apache-2.0): crates del extension
-  host, archivos, búsqueda y configuración, y los parches para Bun.
+- [RSCode](https://github.com/rokartur/rscode) (Apache-2.0): el arranque del
+  extension host y su pipe, y los parches para Bun.
 
 **Aprendimos de ellos**, de sus ideas y de los problemas que documentaron en
 público ([docs/LECCIONES.md](docs/LECCIONES.md)):

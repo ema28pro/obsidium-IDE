@@ -2,10 +2,6 @@
 resolver = "2"
 members = [
     "crates/vault",
-    "crates/rscode-config",
-    "crates/rscode-files",
-    "crates/rscode-search",
-    "crates/rscode-storage",
     "crates/rscode-exthost",
     "crates/workbench-server",
     "src-tauri",

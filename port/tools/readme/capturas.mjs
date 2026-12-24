@@ -21,7 +21,7 @@ async function shot(name) {
 }
 
 try {
-  for (const item of ['crates/workbench-server', 'crates/rscode-files', 'crates/rscode-search', 'docs/PLAN.md', 'Cargo.toml', 'package.json', 'README.md', 'LICENSE']) {
+  for (const item of ['crates/workbench-server', 'docs/PLAN.md', 'Cargo.toml', 'package.json', 'README.md', 'LICENSE']) {
     fs.cpSync(path.join(WORKTREE, item), path.join(folder, item), { recursive: true });
   }
   git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'Obsidium');

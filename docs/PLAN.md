@@ -34,10 +34,9 @@ Ventana Tauri (WebView2)
         │ WebSocket local en 127.0.0.1, con token
         ▼
   Servidor en Rust (crates/workbench-server)
-        ├─ archivos y watcher     ← crates rscode-files
-        ├─ búsqueda               ← crates rscode-search
+        ├─ archivos y watcher
         ├─ terminal               ← portable-pty
-        ├─ extensiones y ajustes  ← crates rscode-exthost, -config, -storage
+        ├─ extensiones
         └─ extension host real (Node/Bun): Rust solo reenvía los bytes
 ```
 
@@ -75,7 +74,7 @@ Cada fase termina con una prueba. Si no pasa, no se sigue.
 - [x] Borrar `target/` (11 GB).
 - [ ] Reducir la información de depuración en `[profile.dev]`, que es gran parte
       de lo que hace crecer `target/`.
-- [ ] Quitar crates duplicados: `search` y `rscode-search` son casi iguales.
+- [x] Quitar los crates de RSCode que no se usan: su trabajo lo hace el workbench.
 
 ### Fase 1. Prototipo: el workbench abre una carpeta
 
@@ -116,7 +115,7 @@ Estimación de lo que queda: 100 a 200 MB. Se mantienen las licencias en
 |---|---|
 | Extensiones | Reenvío entre WebSocket y pipe; escaneo e instalación desde Open VSX |
 | Terminal | Canal de terminal sobre `portable-pty` |
-| Búsqueda | `rscode-search` conectado al workbench |
+| Búsqueda | Ninguno: la hace el extension host con ripgrep |
 | Git | Lo aporta la extensión oficial `git` |
 | Lenguajes | Los aportan las extensiones (rust-analyzer, etc.) |
 | Ajustes, atajos y temas | Ya vienen en el workbench; Rust los guarda |
