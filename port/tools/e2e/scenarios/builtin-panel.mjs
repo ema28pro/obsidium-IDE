@@ -1,13 +1,12 @@
 // Las extensiones de fabrica salen en el panel, marcadas, y se pueden desactivar; Copilot incluido.
 import fs from 'node:fs';
 import path from 'node:path';
-import { assert, assertEq } from '../harness.mjs';
+import { assert, assertEq, installTestExtension, menuItem, RELOAD_NOTICE } from '../harness.mjs';
 
 const VISIBLE = 'e.getBoundingClientRect().width > 0';
 const FILAS = `[...document.querySelectorAll('.extensions-viewlet .extension-list-item')].filter(e => ${VISIBLE})`;
 const boton = texto => `[...document.querySelectorAll('.extension-editor a.action-label')].find(e => e.textContent.trim() === '${texto}' && !e.classList.contains('disabled') && ${VISIBLE})`;
 
-const AVISO = `[...document.querySelectorAll('.notification-toast')].some(e => e.textContent.includes('Reload the window'))`;
 const ESPEJO = `localStorage.getItem('obsidium.chat.disableAIFeatures')`;
 
 // Extension de prueba: da autocompletado y apunta que integradas estan activas.
@@ -18,17 +17,6 @@ exports.activate = () => {
   fs.writeFileSync(path.join(v.workspace.workspaceFolders[0].uri.fsPath, 'espia.txt'), JSON.stringify({ copilot: si('GitHub.copilot-chat'), cuenta: si('vscode.github-authentication'), emmet: si('vscode.emmet'), git: si('vscode.git'), temas: si('vscode.theme-defaults') }));
 };
 `;
-
-function instalarEspia(ctx) {
-  const dir = path.join(ctx.dataDir, 'extensions', 'obsidium-e2e.panel-0.0.1');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-    name: 'panel', publisher: 'obsidium-e2e', version: '0.0.1', engines: { vscode: '*' },
-    main: './extension.js', extensionKind: ['workspace'], activationEvents: ['onStartupFinished'],
-    capabilities: { untrustedWorkspaces: { supported: true } },
-  }));
-  fs.writeFileSync(path.join(dir, 'extension.js'), ESPIA);
-}
 
 async function recargarYLeer(ctx) {
   const f = path.join(ctx.wsDir, 'espia.txt');
@@ -60,7 +48,7 @@ export const builtinPanel = {
   lesson: 'Las extensiones de fabrica estaban escondidas y no se podian desactivar a la vista',
   title: 'Las de fabrica salen marcadas en su apartado plegado, y una se desactiva desde su ficha',
   async run(ctx) {
-    instalarEspia(ctx);
+    installTestExtension(ctx, 'panel', ESPIA);
     await ctx.launch({ trust: true });
     await ctx.key('X', 'KeyX', 88, 10);
     const apartado = `[...document.querySelectorAll('.extensions-viewlet .pane-header')].find(e => /^Built-in/.test(e.textContent.trim()))`;
@@ -88,12 +76,12 @@ export const copilotPanel = {
   lesson: 'Copilot no se podia desactivar como las demas, y al volver a activarlo se quedaba apagado',
   title: 'Copilot se desactiva y se activa desde su ficha; la cuenta y el autocompletado de otra extension siguen',
   async run(ctx) {
-    instalarEspia(ctx);
+    installTestExtension(ctx, 'panel', ESPIA);
     fs.writeFileSync(path.join(ctx.wsDir, 'a.txt'), 'hola\n');
     await ctx.launch({ trust: true });
     await abrirFicha(ctx, '@installed copilot', 'GitHub Copilot');
     assert(await ctx.click(boton('Disable'), 8000), 'Copilot no se puede desactivar');
-    assert(await ctx.until(AVISO, 8000), 'No salio el aviso de recargar');
+    assert(await ctx.until(RELOAD_NOTICE, 8000), 'No salio el aviso de recargar');
     assertEq(await ctx.ev(ESPEJO), 'true', 'ajuste guardado');
     await ctx.sleep(500);
     let r = await recargarYLeer(ctx);
@@ -114,7 +102,7 @@ export const copilotPanel = {
 
     await abrirFicha(ctx, '@installed copilot', 'GitHub Copilot');
     assert(await ctx.click(boton('Enable'), 8000), 'Copilot no se puede volver a activar');
-    assert(await ctx.until(AVISO, 8000), 'No salio el aviso de recargar');
+    assert(await ctx.until(RELOAD_NOTICE, 8000), 'No salio el aviso de recargar');
     assertEq(await ctx.ev(ESPEJO), 'false', 'ajuste guardado');
     await ctx.sleep(500);
     r = await recargarYLeer(ctx);
@@ -151,14 +139,14 @@ export const disableAll = {
   lesson: 'El menu del panel solo apagaba las extensiones del usuario',
   title: 'El menu de los tres puntos apaga todas, tambien las de fabrica, y Enable All las devuelve',
   async run(ctx) {
-    instalarEspia(ctx);
+    installTestExtension(ctx, 'panel', ESPIA);
     await ctx.launch({ trust: true });
     const espia = path.join(ctx.wsDir, 'espia.txt');
     assert(await ctx.until(() => fs.existsSync(espia), 15000, 250), 'La extension de prueba no arranco');
     await ctx.key('X', 'KeyX', 88, 10);
     await ctx.until(`${FILAS}.length > 0`, 8000);
     const menu = async texto => {
-      const item = `[...document.querySelectorAll('.shadow-root-host')].flatMap(h => [...(h.shadowRoot?.querySelectorAll('.action-item') ?? [])]).concat([...document.querySelectorAll('.monaco-menu .action-item')]).find(e => e.textContent.trim() === '${texto}')`;
+      const item = menuItem(texto);
       assert(await ctx.click(`document.querySelector('.part.sidebar .composite.title .codicon-toolbar-more')`, 5000), 'Falta el menu de los tres puntos');
       assert(await ctx.until(`!!(${item})`, 4000), `El menu no tiene ${texto}`);
       await ctx.sleep(400);

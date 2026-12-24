@@ -1,7 +1,7 @@
 // Copilot solo con autocompletado: su extension arranca sin que se cargue el chat.
 import fs from 'node:fs';
 import path from 'node:path';
-import { assert, assertEq } from '../harness.mjs';
+import { assert, assertEq, installTestExtension, menuItem, RELOAD_NOTICE } from '../harness.mjs';
 
 // Apunta cada medio segundo si Copilot esta y si ya arranco. Un archivo por proceso: al recargar, el viejo sigue vivo unos segundos.
 const ESPIA = `const v = require('vscode'), fs = require('node:fs'), path = require('node:path');
@@ -17,14 +17,7 @@ export const copilotCompletionsOnly = {
   lesson: 'Copilot iba entero o nada: no se podia tener el autocompletado sin el chat',
   title: 'Con "Suggestions Only", Copilot arranca sin el chat, ofrece iniciar sesion y se puede apagar',
   async run(ctx) {
-    const dir = path.join(ctx.dataDir, 'extensions', 'obsidium-e2e.mira-0.0.1');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-      name: 'mira', publisher: 'obsidium-e2e', version: '0.0.1', engines: { vscode: '*' },
-      main: './extension.js', extensionKind: ['workspace'], activationEvents: ['onStartupFinished'],
-      capabilities: { untrustedWorkspaces: { supported: true } },
-    }));
-    fs.writeFileSync(path.join(dir, 'extension.js'), ESPIA);
+    const dir = installTestExtension(ctx, 'mira', ESPIA);
     const estados = () => fs.readdirSync(dir).filter(f => f.startsWith('estado-')).sort();
     let anteriores = 0;
     const estado = () => { const f = estados().slice(anteriores).at(-1); return f ? fs.readFileSync(path.join(dir, f), 'utf8') : 'sin proceso de extensiones'; };
@@ -51,7 +44,7 @@ export const copilotCompletionsOnly = {
 
     await ctx.launch({ trust: true });
     await elegir('Suggestions Only');
-    assert(await ctx.until(`[...document.querySelectorAll('.notification-toast')].some(e => e.textContent.includes('Reload the window'))`, 8000), 'No salio el aviso de recargar');
+    assert(await ctx.until(RELOAD_NOTICE, 8000), 'No salio el aviso de recargar');
     await ctx.sleep(500);
     anteriores = estados().length;
     await ctx.reload();
@@ -102,14 +95,7 @@ export const copilotSuggestion = {
   lesson: 'Copilot solo da sugerencias con un ajuste que define el chat: sin cargarlo no salia ninguna',
   title: 'Sin el chat cargado, Copilot pinta una sugerencia al escribir (GitHub simulado)',
   async run(ctx) {
-    const dir = path.join(ctx.dataDir, 'extensions', 'obsidium-e2e.github-falso-0.0.1');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-      name: 'github-falso', publisher: 'obsidium-e2e', version: '0.0.1', engines: { vscode: '*' },
-      main: './extension.js', extensionKind: ['workspace'], activationEvents: ['*'],
-      capabilities: { untrustedWorkspaces: { supported: true } },
-    }));
-    fs.writeFileSync(path.join(dir, 'extension.js'), GITHUB_FALSO);
+    const dir = installTestExtension(ctx, 'github-falso', GITHUB_FALSO, { main: './extension.js', extensionKind: ['workspace'], activationEvents: ['*'] });
     fs.writeFileSync(path.join(ctx.wsDir, 'a.js'), 'const uno = 1;\n');
     fs.mkdirSync(path.join(ctx.dataDir, 'Machine'), { recursive: true });
     fs.writeFileSync(path.join(ctx.dataDir, 'Machine', 'settings.json'), JSON.stringify({
@@ -120,8 +106,7 @@ export const copilotSuggestion = {
     }));
     await ctx.launch({ trust: true });
     // Al confiar en la carpeta la ventana se recarga: si el modo ya estaba guardado, arranca sin chat y no hay aviso.
-    const aviso = `[...document.querySelectorAll('.notification-toast')].some(e => e.textContent.includes('Reload the window'))`;
-    assert(await ctx.until(`globalThis.__OBSIDIUM_CHAT_ENABLED__ === false || ${aviso}`, 15000), 'No salio el aviso de recargar');
+    assert(await ctx.until(`globalThis.__OBSIDIUM_CHAT_ENABLED__ === false || ${RELOAD_NOTICE}`, 15000), 'No salio el aviso de recargar');
     if (await ctx.ev('globalThis.__OBSIDIUM_CHAT_ENABLED__') !== false) {
       await ctx.sleep(500);
       await ctx.reload();
@@ -179,7 +164,7 @@ export const copilotModeEntries = {
     const fila = `[...document.querySelectorAll('.extensions-viewlet .extension-list-item')].find(e => /Copilot/.test(e.querySelector('.name')?.textContent ?? ''))`;
     assert(await ctx.until(`!!(${fila})`, 8000), 'Copilot no sale en el panel');
     await ctx.sleep(500);
-    const item = `[...document.querySelectorAll('.shadow-root-host')].flatMap(h => [...(h.shadowRoot?.querySelectorAll('.action-item') ?? [])]).concat([...document.querySelectorAll('.monaco-menu .action-item')]).find(e => /Choose Copilot Mode/.test(e.textContent))`;
+    const item = menuItem('Choose Copilot Mode...');
     // La lista se redibuja al llegar los datos y puede cerrar el menu: se vuelve a pulsar.
     let enMenu = false;
     for (let n = 0; n < 3 && !enMenu; n++) {

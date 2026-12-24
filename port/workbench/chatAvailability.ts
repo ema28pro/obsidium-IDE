@@ -5,14 +5,8 @@ import { Disposable } from 'vs/base/common/lifecycle.js';
 import { localize } from 'vs/nls.js';
 import { ChatAIDisabledSettingId } from 'vs/platform/chat/common/chatSettings.js';
 import { IConfigurationService } from 'vs/platform/configuration/common/configuration.js';
-import {
-	ConfigurationScope,
-	Extensions as ConfigurationExtensions,
-	IConfigurationRegistry,
-} from 'vs/platform/configuration/common/configurationRegistry.js';
 import { INotificationHandle, INotificationService, Severity } from 'vs/platform/notification/common/notification.js';
 import { IProductService } from 'vs/platform/product/common/productService.js';
-import { Registry } from 'vs/platform/registry/common/platform.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from 'vs/workbench/common/contributions.js';
 import { IExtensionsWorkbenchService } from 'vs/workbench/contrib/extensions/common/extensions.js';
 import { EnablementState, IWorkbenchExtensionEnablementService } from 'vs/workbench/services/extensionManagement/common/extensionManagement.js';
@@ -41,28 +35,6 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		@IWorkbenchExtensionEnablementService extensionEnablementService: IWorkbenchExtensionEnablementService,
 	) {
 		super();
-
-		// Si el bloque de chat no cargo, registramos el ajuste para que el usuario pueda volver a activarlo.
-		const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
-		if (!configurationRegistry.getConfigurationProperties()[ChatAIDisabledSettingId]) {
-			configurationRegistry.registerConfiguration({
-				id: 'chatSidebar',
-				title: localize('interactiveSessionConfigurationTitle', 'Chat'),
-				type: 'object',
-				properties: {
-					[ChatAIDisabledSettingId]: {
-						type: 'boolean',
-						description: localize(
-							'chat.disableAIFeatures',
-							'Disable and hide built-in AI features provided by GitHub Copilot, including chat and inline suggestions.',
-						),
-						default: false,
-						scope: ConfigurationScope.WINDOW,
-					},
-				},
-			});
-		}
-
 		this.syncMirror();
 		// Un perfil nuevo trae Copilot desactivado hasta usar el chat, que en este modo no existe.
 		if (this.completionsOnly) {
@@ -83,7 +55,7 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 				if (
 					wasChatLoadedAtStartup() === false &&
 					changed.some(e => e.identifier.id.toLowerCase() === id && extensionEnablementService.isEnabled(e)) &&
-					this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true
+					this.aiDisabled
 				) {
 					void this.configurationService.updateValue(ChatAIDisabledSettingId, false);
 				}
@@ -134,12 +106,7 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		this.reloadPrompt ??= this.notificationService.prompt(
 			Severity.Info,
 			localize('obsidium.chat.reloadRequired', 'Reload the window for the AI features setting change to take effect.'),
-			[
-				{
-					label: localize('obsidium.chat.reload', 'Reload'),
-					run: () => void this.hostService.reload(),
-				},
-			],
+			[{ label: localize('obsidium.chat.reload', 'Reload'), run: () => void this.hostService.reload() }],
 		);
 	}
 }

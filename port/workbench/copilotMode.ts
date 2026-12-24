@@ -1,5 +1,6 @@
 // Copilot completo, solo autocompletado o apagado. Sin el chat no hay donde iniciar sesion ni elegir: van en la barra de estado.
 
+import { Event } from 'vs/base/common/event.js';
 import { Disposable, MutableDisposable } from 'vs/base/common/lifecycle.js';
 import { localize, localize2 } from 'vs/nls.js';
 import { Action2, MenuId, registerAction2 } from 'vs/platform/actions/common/actions.js';
@@ -14,7 +15,7 @@ import { IProductService } from 'vs/platform/product/common/productService.js';
 import { IQuickInputService, IQuickPickItem, QuickPickInput } from 'vs/platform/quickinput/common/quickInput.js';
 import { Registry } from 'vs/platform/registry/common/platform.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from 'vs/workbench/common/contributions.js';
-import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from 'vs/workbench/services/statusbar/browser/statusbar.js';
+import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from 'vs/workbench/services/statusbar/browser/statusbar.js';
 import { COPILOT_MODE_SETTING, CopilotMode, wasChatLoadedAtStartup } from './startupChat';
 
 const CHOOSE_MODE_COMMAND = 'obsidium.copilot.chooseMode';
@@ -55,22 +56,22 @@ registerAction2(class extends Action2 {
 			await configurationService.updateValue(ChatAIDisabledSettingId, false);
 		};
 
-		const current = localize('obsidium.copilot.current', 'Current');
+		const current = (is: boolean) => is ? localize('obsidium.copilot.current', 'Current') : undefined;
 		const items: QuickPickInput<Choice>[] = [
 			{
 				label: localize('obsidium.copilot.full', 'Chat and Suggestions'),
-				description: !disabled && mode !== 'completionsOnly' ? current : undefined,
+				description: current(!disabled && mode !== 'completionsOnly'),
 				run: () => setMode('full'),
 			},
 			{
 				label: localize('obsidium.copilot.completionsOnly', 'Suggestions Only'),
 				detail: localize('obsidium.copilot.completionsOnly.detail', 'Inline suggestions while you type. The chat is not loaded.'),
-				description: !disabled && mode === 'completionsOnly' ? current : undefined,
+				description: current(!disabled && mode === 'completionsOnly'),
 				run: () => setMode('completionsOnly'),
 			},
 			{
 				label: localize('obsidium.copilot.off', 'Off'),
-				description: disabled ? current : undefined,
+				description: current(disabled),
 				run: () => configurationService.updateValue(ChatAIDisabledSettingId, true),
 			},
 		];
@@ -127,16 +128,10 @@ class CopilotModeContribution extends Disposable implements IWorkbenchContributi
 			return;
 		}
 		this.update();
-		this._register(contextKeyService.onDidChangeContext(e => {
-			if (e.affectsSome(new Set([COPILOT_READY_CONTEXT]))) {
-				this.update();
-			}
-		}));
-		this._register(configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ChatAIDisabledSettingId)) {
-				this.update();
-			}
-		}));
+		this._register(Event.any<unknown>(
+			Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(new Set([COPILOT_READY_CONTEXT]))),
+			Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatAIDisabledSettingId)),
+		)(() => this.update()));
 	}
 
 	private update(): void {
@@ -146,18 +141,14 @@ class CopilotModeContribution extends Disposable implements IWorkbenchContributi
 		}
 		const ready = this.contextKeyService.getContextKeyValue<boolean>(COPILOT_READY_CONTEXT) === true;
 		const label = ready ? localize('obsidium.copilot.ready', 'Copilot: suggestions only') : localize('obsidium.copilot.signedOut', 'Copilot: sign in to get suggestions');
-		const entry: IStatusbarEntry = {
+		this.entry.clear();
+		this.entry.value = this.statusbarService.addEntry({
 			name: localize('obsidium.copilot.status', 'Copilot'),
 			text: ready ? '$(copilot)' : `$(copilot) ${localize('obsidium.copilot.signInShort', 'Sign In')}`,
 			ariaLabel: label,
 			tooltip: label,
 			command: CHOOSE_MODE_COMMAND,
-		};
-		if (this.entry.value) {
-			this.entry.value.update(entry);
-		} else {
-			this.entry.value = this.statusbarService.addEntry(entry, 'obsidium.copilot', StatusbarAlignment.RIGHT, 100);
-		}
+		}, 'obsidium.copilot', StatusbarAlignment.RIGHT, 100);
 	}
 }
 
