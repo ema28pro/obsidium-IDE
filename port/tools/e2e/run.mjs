@@ -18,7 +18,7 @@ import { secretsPersist } from './scenarios/secrets.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
 import { markdownPreview, settingsAndKeybindings } from './scenarios/ui.mjs';
 import { builtinActivation } from './scenarios/builtin-activation.mjs';
-import { builtinPanel, copilotPanel, themePack } from './scenarios/builtin-panel.mjs';
+import { builtinPanel, copilotPanel, disableAll, themePack } from './scenarios/builtin-panel.mjs';
 import { webHostIdle, webHostNeeded } from './scenarios/web-extension-host.mjs';
 
 const TIMEOUT_MS = 60_000;
@@ -48,6 +48,7 @@ const ALL_SCENARIOS = [
   builtinPanel,
   copilotPanel,
   themePack,
+  disableAll,
 ];
 
 function parseArgs(argv) {

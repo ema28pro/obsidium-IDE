@@ -15,7 +15,7 @@ const ESPIA = `const v = require('vscode'), fs = require('node:fs'), path = requ
 exports.activate = () => {
   v.languages.registerInlineCompletionItemProvider({ pattern: '**' }, { provideInlineCompletionItems: (d, p) => [new v.InlineCompletionItem('OTRO_PROVEEDOR', new v.Range(p, p))] });
   const si = id => !!v.extensions.getExtension(id);
-  fs.writeFileSync(path.join(v.workspace.workspaceFolders[0].uri.fsPath, 'espia.txt'), JSON.stringify({ copilot: si('GitHub.copilot-chat'), cuenta: si('vscode.github-authentication'), emmet: si('vscode.emmet') }));
+  fs.writeFileSync(path.join(v.workspace.workspaceFolders[0].uri.fsPath, 'espia.txt'), JSON.stringify({ copilot: si('GitHub.copilot-chat'), cuenta: si('vscode.github-authentication'), emmet: si('vscode.emmet'), git: si('vscode.git'), temas: si('vscode.theme-defaults') }));
 };
 `;
 
@@ -142,5 +142,52 @@ export const themePack = {
     assertEq(nombres.filter(n => /theme/i.test(n)).join(), 'Theme Pack', 'filas de temas');
     assertEq(await ctx.ev(`!!(${boton('Disable')})`), false, 'boton Disable en el paquete de temas');
     await ctx.snap('shot.png');
+  },
+};
+
+// Las del usuario tambien se apagan, asi que el estado se lee en la lista y no con la extension de prueba.
+export const disableAll = {
+  id: 'disable-all',
+  lesson: 'El menu del panel solo apagaba las extensiones del usuario',
+  title: 'El menu de los tres puntos apaga todas, tambien las de fabrica, y Enable All las devuelve',
+  async run(ctx) {
+    instalarEspia(ctx);
+    await ctx.launch({ trust: true });
+    const espia = path.join(ctx.wsDir, 'espia.txt');
+    assert(await ctx.until(() => fs.existsSync(espia), 15000, 250), 'La extension de prueba no arranco');
+    await ctx.key('X', 'KeyX', 88, 10);
+    await ctx.until(`${FILAS}.length > 0`, 8000);
+    const menu = async texto => {
+      const item = `[...document.querySelectorAll('.shadow-root-host')].flatMap(h => [...(h.shadowRoot?.querySelectorAll('.action-item') ?? [])]).concat([...document.querySelectorAll('.monaco-menu .action-item')]).find(e => e.textContent.trim() === '${texto}')`;
+      assert(await ctx.click(`document.querySelector('.part.sidebar .composite.title .codicon-toolbar-more')`, 5000), 'Falta el menu de los tres puntos');
+      assert(await ctx.until(`!!(${item})`, 4000), `El menu no tiene ${texto}`);
+      await ctx.sleep(400);
+      if (texto.includes('Including')) await ctx.snap('menu.png');
+      await ctx.click(item, 4000);
+    };
+    await menu('Disable All Extensions, Including Built-in');
+    assert(await ctx.click(`[...document.querySelectorAll('.monaco-dialog-box .monaco-button')].find(e => e.textContent.trim() === 'Disable All')`, 6000), 'No pide confirmacion');
+    await ctx.sleep(4000);
+    fs.rmSync(espia, { force: true });
+    await ctx.reload();
+    await ctx.sleep(4000);
+    assertEq(fs.existsSync(espia), false, 'la extension del usuario arranco tras apagar todas');
+    if (!await ctx.ev(`!!document.querySelector('.extensions-viewlet .extension-list-item')`)) await ctx.key('X', 'KeyX', 88, 10);
+    await ctx.until(`${FILAS}.length > 0`, 8000);
+    await ctx.snap('shot.png');
+    for (const [consulta, nombre, apagada] of [['emmet', 'Emmet', true], ['git', 'Git', true], ['theme pack', 'Theme Pack', false]]) {
+      await ctx.click(`document.querySelector('.extensions-viewlet .monaco-editor')`, 5000);
+      await ctx.key('a', 'KeyA', 65, 2);
+      await ctx.typeText(`@installed ${consulta}`);
+      const fila = `${FILAS}.find(e => e.querySelector('.name')?.textContent === '${nombre}')`;
+      assert(await ctx.until(`!!(${fila})`, 8000), `No sale ${nombre}`);
+      assertEq(await ctx.ev(`!!${fila}.closest('.disabled')`), apagada, `${nombre} apagada`);
+    }
+    await menu('Enable All Extensions');
+    await ctx.sleep(3000);
+    const r = await recargarYLeer(ctx);
+    assertEq([r.cuenta, r.emmet, r.git, r.temas].join(), 'true,true,true,true', 'extensiones tras activar todas');
+    if (await ctx.ev(`globalThis.__OBSIDIUM_CHAT_ENABLED__`)) assertEq(r.copilot, true, 'Copilot tras activar todas');
+    else assertEq(r.copilot, false, 'Copilot activo sin su chat');
   },
 };

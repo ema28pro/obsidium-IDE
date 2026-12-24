@@ -15,7 +15,7 @@ import { IProductService } from 'vs/platform/product/common/productService.js';
 import { Registry } from 'vs/platform/registry/common/platform.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from 'vs/workbench/common/contributions.js';
 import { IExtensionsWorkbenchService } from 'vs/workbench/contrib/extensions/common/extensions.js';
-import { EnablementState } from 'vs/workbench/services/extensionManagement/common/extensionManagement.js';
+import { EnablementState, IWorkbenchExtensionEnablementService } from 'vs/workbench/services/extensionManagement/common/extensionManagement.js';
 import { IHostService } from 'vs/workbench/services/host/browser/host.js';
 import { CHAT_DISABLE_AI_LOCALSTORAGE_KEY, wasChatLoadedAtStartup } from './startupChat';
 
@@ -38,6 +38,7 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		@IHostService private readonly hostService: IHostService,
 		@IProductService private readonly productService: IProductService,
 		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
+		@IWorkbenchExtensionEnablementService extensionEnablementService: IWorkbenchExtensionEnablementService,
 	) {
 		super();
 
@@ -68,6 +69,19 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 				if (e.affectsConfiguration(ChatAIDisabledSettingId)) {
 					// El aviso de recargar sale cuando Copilot ya quedo guardado.
 					void this.syncExtension().finally(() => this.syncMirror());
+				}
+			}),
+		);
+		// "Enable All Extensions" activa Copilot sin tocar el ajuste: sin esto volveria sin su chat.
+		this._register(
+			extensionEnablementService.onEnablementChanged(changed => {
+				const id = this.productService.defaultChatAgent?.chatExtensionId.toLowerCase();
+				if (
+					wasChatLoadedAtStartup() === false &&
+					changed.some(e => e.identifier.id.toLowerCase() === id && extensionEnablementService.isEnabled(e)) &&
+					this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true
+				) {
+					void this.configurationService.updateValue(ChatAIDisabledSettingId, false);
 				}
 			}),
 		);
