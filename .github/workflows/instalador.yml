@@ -13,7 +13,7 @@ on:
     branches: [main]
     paths-ignore: ['**.md', '.github/**', 'docs/**', 'port/tools/readme/**', 'port/tools/bench/**', 'port/tools/e2e/**', 'port/tools/parity/**']
   push:
-    branches: [main, feat/chat-opcional]
+    branches: [main]
     paths-ignore: ['**.md', '.github/**', 'docs/**', 'port/tools/readme/**', 'port/tools/bench/**', 'port/tools/e2e/**', 'port/tools/parity/**']
 
 permissions:
