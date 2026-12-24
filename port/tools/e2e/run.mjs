@@ -17,6 +17,7 @@ import { extensionUninstall } from './scenarios/extensions.mjs';
 import { secretsPersist } from './scenarios/secrets.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
 import { markdownPreview, settingsAndKeybindings } from './scenarios/ui.mjs';
+import { builtinActivation } from './scenarios/builtin-activation.mjs';
 
 const TIMEOUT_MS = 60_000;
 
@@ -39,6 +40,7 @@ const ALL_SCENARIOS = [
   findInFiles,
   longLineJson,
   settingsAndKeybindings,
+  builtinActivation,
 ];
 
 function parseArgs(argv) {
