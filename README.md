@@ -101,6 +101,8 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
   Los temas van juntos en una sola, que siempre está activa.
 - **Copilot:** es opcional al instalar y se desactiva desde el panel. Al apagarlo se van el chat y sus sugerencias; la cuenta de
   GitHub y el autocompletado de otras extensiones siguen funcionando.
+- **Copilot sin chat:** `Choose Copilot Mode...`, en la paleta de comandos o en la ⚙ de Copilot, permite quedarse solo con las
+  sugerencias al escribir. El chat no se carga y la sesión se inicia desde la barra de estado.
 - **Para crear extensiones:** la ayuda al editar sus `package.json` y temas no viene incluida, porque casi nadie la usa.
   Si haces extensiones, instala [Extension Editing](https://open-vsx.org/extension/vscode/extension-editing) desde el
   panel: busca `vscode.extension-editing`.

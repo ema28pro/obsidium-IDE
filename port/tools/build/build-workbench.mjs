@@ -17,7 +17,7 @@ const src = resolve(repo, process.env.VSCODE_SRC
 // Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
 const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
-const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts'];
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -120,6 +120,8 @@ const rewrite = (path, edits, label) => {
 
 // Todos los parches pasan por `nls.wrap`: con esbuild solo corre el primer `onLoad` que devuelve codigo.
 const createObsidiumPlugin = options => nls.wrap(createObsidiumPluginRaw(options));
+// Lo decide startupChat.ts antes de crear la ventana.
+const chatLoaded = '(globalThis as { __OBSIDIUM_CHAT_ENABLED__?: boolean }).__OBSIDIUM_CHAT_ENABLED__ !== false';
 const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 	name: 'obsidium',
 	setup(build) {
@@ -315,7 +317,12 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 		}
 
 `;
-			return { contents: text.replace(from, () => clean + from), loader: 'ts' };
+			// Sin el chat, la barra derecha de un perfil nuevo saldria vacia.
+			const aiOn = '!this.configurationService.getValue<boolean>(ChatAIDisabledSettingId)';
+			if (!text.includes(aiOn)) {
+				throw new Error('layout.ts ya no contiene: ' + aiOn);
+			}
+			return { contents: text.replace(from, () => clean + from).replace(aiOn, `${aiOn} && ${chatLoaded}`), loader: 'ts' };
 		});
 		// Nuestro servidor aun no tiene el canal `agentHostProxy`: si se da por disponible, el chat espera esa conexion y no envia nada.
 		build.onLoad({ filter: /[\\/]webAgentHostEnablementService\.ts$/ }, args => {
@@ -331,7 +338,30 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			contents: rewrite(args.path, [[
 				'\t\tif (!productService.defaultChatAgent) {\n\t\t\treturn; // we need a default chat agent configured going forward from here\n\t\t}',
 				'\t\tif (!productService.defaultChatAgent) {\n\t\t\tChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true);\n\t\t\treturn;\n\t\t}',
+			], [
+				'if (this._forceHidden || ',
+				// Copilot solo con autocompletado: el chat no esta, asi que sus botones tampoco.
+				`if (this._forceHidden || !(${chatLoaded}) || `,
 			]], 'chatEntitlementService.ts'),
+			loader: 'ts',
+		}));
+		// Al activar Copilot se calcula dos veces seguidas si puede dar sugerencias, y la respuesta vieja podia pisar a la nueva.
+		build.onLoad({ filter: /[\\/]inlineCompletions[\\/]common[\\/]inlineCompletionsUnification\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\tprivate async _update(): Promise<void> {\n',
+				'\tprivate _lastUpdate = 0;\n\n\tprivate async _update(): Promise<void> {\n\t\tconst update = ++this._lastUpdate;\n',
+			], [
+				'\t\tif (this._state.equals(newState)) {',
+				'\t\tif (update !== this._lastUpdate || this._state.equals(newState)) {',
+			]], 'inlineCompletionsUnification.ts'),
+			loader: 'ts',
+		}));
+		// "Chat Debug" no pinta nada en la barra lateral si el chat no se cargo.
+		build.onLoad({ filter: /[\\/]api[\\/]browser[\\/]viewsExtensionPoint\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'when: ContextKeyExpr.deserialize(item.when),',
+				`when: item.id === 'copilot-chat' && !(${chatLoaded}) ? ContextKeyExpr.false() : ContextKeyExpr.deserialize(item.when),`,
+			]], 'viewsExtensionPoint.ts'),
 			loader: 'ts',
 		}));
 		build.onLoad({ filter: /[\\/]services[\\/]accounts[\\/]browser[\\/]defaultAccount\.ts$/ }, args => ({

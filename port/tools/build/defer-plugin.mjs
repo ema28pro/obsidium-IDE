@@ -230,7 +230,7 @@ function stripLine(text, exactLine, label) {
 	return mustReplace(text, exactLine, `// [obsidium-defer] diferido: ${exactLine}`, label);
 }
 
-export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts'] }) {
+export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts'] }) {
 	const chunkGroups = [...deferGroups].filter(g => expandGroup(g).some(sub => GROUP_SIDE_EFFECT_IMPORTS[sub]));
 	const expandedSet = new Set(chunkGroups.flatMap(expandGroup));
 	const hasAnyDefer = chunkGroups.length > 0;

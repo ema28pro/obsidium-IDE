@@ -10,18 +10,18 @@ import {
 	Extensions as ConfigurationExtensions,
 	IConfigurationRegistry,
 } from 'vs/platform/configuration/common/configurationRegistry.js';
-import { INotificationService, Severity } from 'vs/platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, Severity } from 'vs/platform/notification/common/notification.js';
 import { IProductService } from 'vs/platform/product/common/productService.js';
 import { Registry } from 'vs/platform/registry/common/platform.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from 'vs/workbench/common/contributions.js';
 import { IExtensionsWorkbenchService } from 'vs/workbench/contrib/extensions/common/extensions.js';
 import { EnablementState, IWorkbenchExtensionEnablementService } from 'vs/workbench/services/extensionManagement/common/extensionManagement.js';
 import { IHostService } from 'vs/workbench/services/host/browser/host.js';
-import { CHAT_DISABLE_AI_LOCALSTORAGE_KEY, wasChatLoadedAtStartup } from './startupChat';
+import { CHAT_DISABLE_AI_LOCALSTORAGE_KEY, COPILOT_MODE_SETTING, CopilotMode, wasChatLoadedAtStartup } from './startupChat';
 
-function writeDisableAIMirror(disabled: boolean): void {
+function writeSkipChatMirror(skip: boolean): void {
 	try {
-		mainWindow.localStorage.setItem(CHAT_DISABLE_AI_LOCALSTORAGE_KEY, String(disabled));
+		mainWindow.localStorage.setItem(CHAT_DISABLE_AI_LOCALSTORAGE_KEY, String(skip));
 	} catch {
 		// Ignorar si el navegador bloquea el almacenamiento local.
 	}
@@ -30,7 +30,7 @@ function writeDisableAIMirror(disabled: boolean): void {
 class ChatAvailabilityContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.obsidiumChatAvailability';
 
-	private promptedForReload = false;
+	private reloadPrompt: INotificationHandle | undefined;
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -64,9 +64,13 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		}
 
 		this.syncMirror();
+		// Un perfil nuevo trae Copilot desactivado hasta usar el chat, que en este modo no existe.
+		if (this.completionsOnly) {
+			void this.syncExtension();
+		}
 		this._register(
 			this.configurationService.onDidChangeConfiguration(e => {
-				if (e.affectsConfiguration(ChatAIDisabledSettingId)) {
+				if (e.affectsConfiguration(ChatAIDisabledSettingId) || e.affectsConfiguration(COPILOT_MODE_SETTING)) {
 					// El aviso de recargar sale cuando Copilot ya quedo guardado.
 					void this.syncExtension().finally(() => this.syncMirror());
 				}
@@ -87,40 +91,56 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		);
 	}
 
+	private get aiDisabled(): boolean {
+		return this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
+	}
+
+	private get completionsOnly(): boolean {
+		return this.configurationService.getValue<CopilotMode>(COPILOT_MODE_SETTING) === 'completionsOnly';
+	}
+
+	private get needsReload(): boolean {
+		return wasChatLoadedAtStartup() === (this.aiDisabled || this.completionsOnly);
+	}
+
 	// Con el chat cargado, VS Code activa o desactiva Copilot al cambiar el ajuste. Sin el, nadie lo hacia y Copilot no volvia.
 	private async syncExtension(): Promise<void> {
 		const id = this.productService.defaultChatAgent?.chatExtensionId;
-		if (!id || wasChatLoadedAtStartup() !== false) {
+		if (!id || (wasChatLoadedAtStartup() !== false && (this.aiDisabled || !this.completionsOnly))) {
 			return;
 		}
 		const copilot = (await this.extensionsWorkbenchService.queryLocal()).find(e => e.identifier.id.toLowerCase() === id.toLowerCase());
-		if (copilot) {
-			const disabled = this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
-			await this.extensionsWorkbenchService.setEnablement(copilot, disabled ? EnablementState.DisabledGlobally : EnablementState.EnabledGlobally);
+		const from = this.aiDisabled ? EnablementState.EnabledGlobally : EnablementState.DisabledGlobally;
+		if (copilot?.enablementState !== from) {
+			return;
+		}
+		await this.extensionsWorkbenchService.setEnablement(copilot, this.aiDisabled ? EnablementState.DisabledGlobally : EnablementState.EnabledGlobally);
+		// Si no hace falta recargar la ventana, Copilot arranca o para en el momento.
+		if (!this.needsReload) {
+			await this.extensionsWorkbenchService.updateRunningExtensions();
 		}
 	}
 
 	private syncMirror(): void {
-		const disabled = this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
-		writeDisableAIMirror(disabled);
-
-		const chatLoadedAtStartup = wasChatLoadedAtStartup();
-		if (!this.productService.defaultChatAgent || chatLoadedAtStartup === undefined) {
+		writeSkipChatMirror(this.aiDisabled || this.completionsOnly);
+		if (!this.productService.defaultChatAgent) {
 			return;
 		}
-		if (disabled === chatLoadedAtStartup && !this.promptedForReload) {
-			this.promptedForReload = true;
-			this.notificationService.prompt(
-				Severity.Info,
-				localize('obsidium.chat.reloadRequired', 'Reload the window for the AI features setting change to take effect.'),
-				[
-					{
-						label: localize('obsidium.chat.reload', 'Reload'),
-						run: () => void this.hostService.reload(),
-					},
-				],
-			);
+		if (!this.needsReload) {
+			this.reloadPrompt?.close();
+			this.reloadPrompt = undefined;
+			return;
 		}
+		this.reloadPrompt ??= this.notificationService.prompt(
+			Severity.Info,
+			localize('obsidium.chat.reloadRequired', 'Reload the window for the AI features setting change to take effect.'),
+			[
+				{
+					label: localize('obsidium.chat.reload', 'Reload'),
+					run: () => void this.hostService.reload(),
+				},
+			],
+		);
 	}
 }
 

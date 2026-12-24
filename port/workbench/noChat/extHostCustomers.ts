@@ -39,7 +39,7 @@ class NoChatMainThreadLanguageModels implements MainThreadLanguageModelsShape {
 	$tryStartChatRequest(...args: unknown[]): Promise<void> { return Promise.resolve(); }
 	$reportResponsePart(...args: unknown[]): Promise<void> { return Promise.resolve(); }
 	$reportResponseDone(...args: unknown[]): Promise<void> { return Promise.resolve(); }
-	$selectChatModels(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$selectChatModels')); }
+	$selectChatModels(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
 	$countTokens(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$countTokens')); }
 	$cancelLanguageModelChatRequest(...args: unknown[]): void { /* sin chat */ }
 	$fileIsIgnored(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$fileIsIgnored')); }
