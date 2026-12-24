@@ -35,7 +35,7 @@ registerAction2(class extends Action2 {
 			menu: {
 				id: MenuId.ExtensionContext,
 				group: '0_obsidium',
-				when: ContextKeyExpr.and(ContextKeyExpr.equals('extension', 'GitHub.copilot-chat'), ContextKeyExpr.equals('extensionStatus', 'installed')),
+				when: ContextKeyExpr.and(ContextKeyExpr.regex('extension', /^github\.copilot-chat$/i), ContextKeyExpr.equals('extensionStatus', 'installed')),
 			},
 		});
 	}

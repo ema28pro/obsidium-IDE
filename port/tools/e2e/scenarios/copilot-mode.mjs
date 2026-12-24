@@ -150,3 +150,47 @@ export const copilotSuggestion = {
     assert(sale, `No salio la sugerencia: ${JSON.stringify([...new Set(red())].slice(-10))}`);
   },
 };
+
+export const copilotModeEntries = {
+  id: 'copilot-mode-entries',
+  lesson: 'Con el chat activo, los modos de Copilot solo se encontraban en la paleta de comandos',
+  title: 'Los modos de Copilot se abren desde su icono de la barra inferior y desde su engranaje',
+  async run(ctx) {
+    await ctx.launch({ trust: true });
+    const modos = `[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].some(e => e.textContent.includes('Suggestions Only'))`;
+    const icono = `document.querySelector('.part.statusbar .codicon-copilot')`;
+    assert(await ctx.until(`!!${icono}`, 15000), 'No esta el icono de Copilot');
+    const [x, y] = await ctx.ev(`(() => { const b = ${icono}.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    const linea = `document.querySelector('.obsidium-copilot-mode')`;
+    await ctx.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x - 60, y: y - 200 });
+    await ctx.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    const sale = await ctx.until(`!!${linea}`, 5000);
+    await ctx.sleep(400);
+    await ctx.snap('icono.png');
+    assert(sale, 'El panel del icono no ofrece los modos');
+    assert(await ctx.click(linea, 3000), 'No se puede pulsar la linea de modos');
+    assert(await ctx.until(modos, 5000), 'El icono no abre los modos');
+    await ctx.key('Escape', 'Escape', 27, 0);
+
+    await ctx.key('X', 'KeyX', 88, 10);
+    assert(await ctx.click(`document.querySelector('.extensions-viewlet .monaco-editor')`, 8000), 'No se abrio el panel de extensiones');
+    await ctx.key('a', 'KeyA', 65, 2);
+    await ctx.typeText('@builtin copilot');
+    const fila = `[...document.querySelectorAll('.extensions-viewlet .extension-list-item')].find(e => /Copilot/.test(e.querySelector('.name')?.textContent ?? ''))`;
+    assert(await ctx.until(`!!(${fila})`, 8000), 'Copilot no sale en el panel');
+    await ctx.sleep(500);
+    const item = `[...document.querySelectorAll('.shadow-root-host')].flatMap(h => [...(h.shadowRoot?.querySelectorAll('.action-item') ?? [])]).concat([...document.querySelectorAll('.monaco-menu .action-item')]).find(e => /Choose Copilot Mode/.test(e.textContent))`;
+    // La lista se redibuja al llegar los datos y puede cerrar el menu: se vuelve a pulsar.
+    let enMenu = false;
+    for (let n = 0; n < 3 && !enMenu; n++) {
+      assert(await ctx.click(`(${fila}).querySelector('.codicon-extensions-manage')`, 5000), 'Copilot no tiene engranaje');
+      enMenu = await ctx.until(`!!(${item})`, 2500);
+    }
+    await ctx.sleep(300);
+    await ctx.snap('engranaje.png');
+    assert(enMenu, 'El engranaje no ofrece los modos');
+    await ctx.click(item, 3000);
+    assert(await ctx.until(modos, 5000), 'El engranaje no abre los modos');
+    await ctx.snap('shot.png');
+  },
+};

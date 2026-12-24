@@ -356,6 +356,32 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			]], 'inlineCompletionsUnification.ts'),
 			loader: 'ts',
 		}));
+		// El icono de Copilot de la barra inferior tambien deja elegir el modo.
+		build.onLoad({ filter: /[\\/]chatStatus[\\/]chatStatusDashboard\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t\t// New to Chat / Signed out\n\t\tthis.renderSetupSection();',
+				'\t\tif (this.options?.showLevelUp) {\n\t\t\tthis.renderCopilotMode();\n\t\t}\n\n\t\t// New to Chat / Signed out\n\t\tthis.renderSetupSection();',
+			], [
+				'\tprivate renderSetupSection(): void {',
+				`	private renderCopilotMode(): void {
+		const entry = this.element.appendChild($('button.collapsible-header.level-up-entry.obsidium-copilot-mode'));
+		entry.appendChild($('span.collapsible-label', undefined, localize('obsidium.copilot.modeEntry', "Copilot Mode: Chat and Suggestions")));
+		entry.appendChild($(\`span.collapsible-chevron\${ThemeIcon.asCSSSelector(Codicon.chevronRightCompact)}\`));
+		this._store.add(addDisposableListener(entry, EventType.CLICK, () => this.runCommandAndClose('obsidium.copilot.chooseMode')));
+	}
+
+	private renderSetupSection(): void {`,
+			]], 'chatStatusDashboard.ts'),
+			loader: 'ts',
+		}));
+		// Sin sesion, el icono no abria el panel: el clic sigue iniciando sesion y el panel sale al pasar el raton.
+		build.onLoad({ filter: /[\\/]chatStatus[\\/]chatStatusEntry\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n',
+				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n\t\t\ttooltip: this.dashboardTooltip,\n',
+			]], 'chatStatusEntry.ts'),
+			loader: 'ts',
+		}));
 		// "Chat Debug" no pinta nada en la barra lateral si el chat no se cargo.
 		build.onLoad({ filter: /[\\/]api[\\/]browser[\\/]viewsExtensionPoint\.ts$/ }, args => ({
 			contents: rewrite(args.path, [[
