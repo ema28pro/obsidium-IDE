@@ -161,7 +161,7 @@ jobs:
         run: |
           $json = Join-Path $env:BENCH_OUT 'resultados.json'
           if (Test-Path $json) {
-            node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log('::notice title=Datos::'+JSON.stringify(d))" $json
+            node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log('::notice title=Datos::'+JSON.stringify({...d,extensiones:undefined}))" $json
           }
 
       - uses: actions/upload-artifact@v6

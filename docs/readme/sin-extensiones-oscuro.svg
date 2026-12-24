@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="387" viewBox="0 0 860 387" role="img" aria-labelledby="titulo desc" font-family="-apple-system, 'Segoe UI', sans-serif">
+  <title id="titulo">Obsidium 0.1.5 y VS Code 1.151.1, sin extensiones añadidas</title>
+  <desc id="desc">Menos es mejor. Memoria a los 60 s: Obsidium 376 MB (rango 376 MB-380 MB), VS Code 657 MB (rango 644 MB-661 MB). Memoria con la ventana minimizada: Obsidium 113 MB (rango 112 MB-119 MB), VS Code 580 MB (rango 551 MB-608 MB). Procesador hasta quedar listo: Obsidium 8,48 s (rango 7,33 s-8,59 s), VS Code 15,08 s (rango 13,53 s-17,48 s). Tiempo hasta quedar listo: Obsidium 5,78 s (rango 4,60 s-9,73 s), VS Code 5,27 s (rango 5,19 s-10,09 s). Primera ventana: Obsidium 0,36 s (rango 0,35 s-1,60 s), VS Code 0,21 s (rango 0,19 s-0,21 s). Tiempo de cierre: Obsidium 0,24 s (rango 0,24 s-0,26 s), VS Code 0,83 s (rango 0,59 s-1,38 s). AMD EPYC 9V45 96-Core Processor · 16 GB RAM · 5/5 vueltas válidas · 2026-12-24.</desc>
+  <rect width="860" height="387" fill="#0d1117"/>
+  <text x="28" y="42" font-size="18" font-weight="600" fill="#efefef">Obsidium 0.1.5 y VS Code 1.151.1, sin extensiones añadidas</text>
+  <text x="28" y="62" font-size="13" fill="#9c9c9c">Menos es mejor. Barra: valor central de las vueltas; línea: mínimo y máximo.</text>
+  <g>
+    <text x="28" y="103" font-size="14" font-weight="600" fill="#efefef">Memoria a los 60 s</text>
+    <line x1="98" y1="115" x2="98" y2="151" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="28" y="127" font-size="13" fill="#efefef">Obsidium</text><path d="M98,116 H236.4 A4,4 0 0 1 240.4,120 V126 A4,4 0 0 1 236.4,130 H98 Z" fill="#8f74ff"/><line x1="240.1" y1="123" x2="241.7" y2="123" stroke="#9c9c9c" stroke-width="1.5"/><line x1="240.1" y1="119.5" x2="240.1" y2="126.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="241.7" y1="119.5" x2="241.7" y2="126.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="249.7" y="127" font-size="13" fill="#efefef">376 MB</text>
+    <text x="28" y="147" font-size="13" fill="#efefef">VS Code</text><path d="M98,136 H342.5 A4,4 0 0 1 346.5,140 V146 A4,4 0 0 1 342.5,150 H98 Z" fill="#7d838d"/><line x1="341.5" y1="143" x2="348" y2="143" stroke="#9c9c9c" stroke-width="1.5"/><line x1="341.5" y1="139.5" x2="341.5" y2="146.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="348" y1="139.5" x2="348" y2="146.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="356" y="147" font-size="13" fill="#efefef">657 MB</text>
+  </g>
+  <g>
+    <text x="448" y="103" font-size="14" font-weight="600" fill="#efefef">Memoria con la ventana minimizada</text>
+    <line x1="518" y1="115" x2="518" y2="151" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="448" y="127" font-size="13" fill="#efefef">Obsidium</text><path d="M518,116 H560.5 A4,4 0 0 1 564.5,120 V126 A4,4 0 0 1 560.5,130 H518 Z" fill="#8f74ff"/><line x1="564" y1="123" x2="567" y2="123" stroke="#9c9c9c" stroke-width="1.5"/><line x1="564" y1="119.5" x2="564" y2="126.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="567" y1="119.5" x2="567" y2="126.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="575" y="127" font-size="13" fill="#efefef">113 MB</text>
+    <text x="448" y="147" font-size="13" fill="#efefef">VS Code</text><path d="M518,136 H752.6 A4,4 0 0 1 756.6,140 V146 A4,4 0 0 1 752.6,150 H518 Z" fill="#7d838d"/><line x1="744.5" y1="143" x2="768" y2="143" stroke="#9c9c9c" stroke-width="1.5"/><line x1="744.5" y1="139.5" x2="744.5" y2="146.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="768" y1="139.5" x2="768" y2="146.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="776" y="147" font-size="13" fill="#efefef">580 MB</text>
+  </g>
+  <g>
+    <text x="28" y="191" font-size="14" font-weight="600" fill="#efefef">Procesador hasta quedar listo</text>
+    <line x1="98" y1="203" x2="98" y2="239" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="28" y="215" font-size="13" fill="#efefef">Obsidium</text><path d="M98,204 H215.3 A4,4 0 0 1 219.3,208 V214 A4,4 0 0 1 215.3,218 H98 Z" fill="#8f74ff"/><line x1="202.8" y1="211" x2="220.9" y2="211" stroke="#9c9c9c" stroke-width="1.5"/><line x1="202.8" y1="207.5" x2="202.8" y2="214.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="220.9" y1="207.5" x2="220.9" y2="214.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="228.9" y="215" font-size="13" fill="#efefef">8,48 s</text>
+    <text x="28" y="235" font-size="13" fill="#efefef">VS Code</text><path d="M98,224 H309.6 A4,4 0 0 1 313.6,228 V234 A4,4 0 0 1 309.6,238 H98 Z" fill="#7d838d"/><line x1="291.5" y1="231" x2="348" y2="231" stroke="#9c9c9c" stroke-width="1.5"/><line x1="291.5" y1="227.5" x2="291.5" y2="234.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="348" y1="227.5" x2="348" y2="234.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="356" y="235" font-size="13" fill="#efefef">15,08 s</text>
+  </g>
+  <g>
+    <text x="448" y="191" font-size="14" font-weight="600" fill="#efefef">Tiempo hasta quedar listo</text>
+    <line x1="518" y1="203" x2="518" y2="239" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="448" y="215" font-size="13" fill="#efefef">Obsidium</text><path d="M518,204 H657.2 A4,4 0 0 1 661.2,208 V214 A4,4 0 0 1 657.2,218 H518 Z" fill="#8f74ff"/><line x1="632" y1="211" x2="759.2" y2="211" stroke="#9c9c9c" stroke-width="1.5"/><line x1="632" y1="207.5" x2="632" y2="214.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="759.2" y1="207.5" x2="759.2" y2="214.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="767.2" y="215" font-size="13" fill="#efefef">5,78 s</text>
+    <text x="448" y="235" font-size="13" fill="#efefef">VS Code</text><path d="M518,224 H644.6 A4,4 0 0 1 648.6,228 V234 A4,4 0 0 1 644.6,238 H518 Z" fill="#7d838d"/><line x1="646.7" y1="231" x2="768" y2="231" stroke="#9c9c9c" stroke-width="1.5"/><line x1="646.7" y1="227.5" x2="646.7" y2="234.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="768" y1="227.5" x2="768" y2="234.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="776" y="235" font-size="13" fill="#efefef">5,27 s</text>
+  </g>
+  <g>
+    <text x="28" y="279" font-size="14" font-weight="600" fill="#efefef">Primera ventana</text>
+    <line x1="98" y1="291" x2="98" y2="327" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="28" y="303" font-size="13" fill="#efefef">Obsidium</text><path d="M98,292 H151 A4,4 0 0 1 155,296 V302 A4,4 0 0 1 151,306 H98 Z" fill="#8f74ff"/><line x1="152.9" y1="299" x2="348" y2="299" stroke="#9c9c9c" stroke-width="1.5"/><line x1="152.9" y1="295.5" x2="152.9" y2="302.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="348" y1="295.5" x2="348" y2="302.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="356" y="303" font-size="13" fill="#efefef">0,36 s</text>
+    <text x="28" y="323" font-size="13" fill="#efefef">VS Code</text><path d="M98,312 H126.9 A4,4 0 0 1 130.9,316 V322 A4,4 0 0 1 126.9,326 H98 Z" fill="#7d838d"/><line x1="128.2" y1="319" x2="131.5" y2="319" stroke="#9c9c9c" stroke-width="1.5"/><line x1="128.2" y1="315.5" x2="128.2" y2="322.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="131.5" y1="315.5" x2="131.5" y2="322.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="139.5" y="323" font-size="13" fill="#efefef">0,21 s</text>
+  </g>
+  <g>
+    <text x="448" y="279" font-size="14" font-weight="600" fill="#efefef">Tiempo de cierre</text>
+    <line x1="518" y1="291" x2="518" y2="327" stroke="#9c9c9c" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="448" y="303" font-size="13" fill="#efefef">Obsidium</text><path d="M518,292 H558.5 A4,4 0 0 1 562.5,296 V302 A4,4 0 0 1 558.5,306 H518 Z" fill="#8f74ff"/><line x1="562" y1="299" x2="565.3" y2="299" stroke="#9c9c9c" stroke-width="1.5"/><line x1="562" y1="295.5" x2="562" y2="302.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="565.3" y1="295.5" x2="565.3" y2="302.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="573.3" y="303" font-size="13" fill="#efefef">0,24 s</text>
+    <text x="448" y="323" font-size="13" fill="#efefef">VS Code</text><path d="M518,312 H664.4 A4,4 0 0 1 668.4,316 V322 A4,4 0 0 1 664.4,326 H518 Z" fill="#7d838d"/><line x1="625.1" y1="319" x2="768" y2="319" stroke="#9c9c9c" stroke-width="1.5"/><line x1="625.1" y1="315.5" x2="625.1" y2="322.5" stroke="#9c9c9c" stroke-width="1.5"/><line x1="768" y1="315.5" x2="768" y2="322.5" stroke="#9c9c9c" stroke-width="1.5"/><text x="776" y="323" font-size="13" fill="#efefef">0,83 s</text>
+  </g>
+  <text x="28" y="365" font-size="11" fill="#9c9c9c">AMD EPYC 9V45 96-Core Processor · 16 GB RAM · 5/5 vueltas válidas · 2026-12-24</text>
+</svg>
