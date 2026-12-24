@@ -6,6 +6,7 @@ import { registerNoChatAgentHostServices } from './agentHost';
 import { registerNoChatExtHostCustomers } from './extHostCustomers';
 import { registerNoChatLanguageModelServices } from './languageModels';
 import { registerNoChatPluginServices } from './plugins';
+import { registerNoChatSessionServices } from './sessions';
 import { registerNoChatUiServices } from './ui';
 
 export function registerNoChatServices(): void {
@@ -14,5 +15,6 @@ export function registerNoChatServices(): void {
 	registerNoChatLanguageModelServices();
 	registerNoChatPluginServices();
 	registerNoChatAgentHostServices();
+	registerNoChatSessionServices();
 	registerNoChatExtHostCustomers();
 }
