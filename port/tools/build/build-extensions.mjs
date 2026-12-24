@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { VSCODE_NAME } from './product-name.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -32,6 +33,16 @@ const ALWAYS_IGNORED = ['.vscodeignore', '.gitignore', '**/node_modules/**', '**
 // Dependencias que el paquete de la extension deja fuera.
 const PACKAGED = { git: ['@vscode/fs-copyfile'] };
 const PARALLEL = 4;
+
+// Cambios al empaquetar, sin tocar las fuentes: fallan si el texto original ya no esta.
+const REWRITES = {
+	npm: {
+		entry: 'npmMain',
+		file: 'tasks.ts',
+		replace: [['const document: TextDocument = await workspace.openTextDocument(packageJsonUri);', 'const document = await readScriptSource(packageJsonUri) as TextDocument;']],
+		imports: { readScriptSource: 'port/extensions/npm/scriptSource.ts' },
+	},
+};
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 
@@ -68,11 +79,48 @@ function* walk(dir, prefix = '') {
 	}
 }
 
+// Lo mismo que el `esbuild.mts` de la extension, con los cambios de REWRITES.
+async function buildRewritten(name) {
+	const { entry, file, replace, imports } = REWRITES[name];
+	const srcDir = join(source, name, 'src');
+	const target = join(srcDir, file);
+	let applied = false;
+	const plugin = {
+		name: 'obsidium-rewrite',
+		setup(build) {
+			build.onLoad({ filter: /\.ts$/ }, args => {
+				if (resolve(args.path) !== target) {
+					return;
+				}
+				let text = readFileSync(target, 'utf8');
+				for (const [from, to] of replace) {
+					if (text.split(from).length !== 2) {
+						throw new Error(`${name}/${file}: no se encuentra ${from}`);
+					}
+					text = text.replace(from, () => to);
+				}
+				applied = true;
+				const own = Object.entries(imports).map(([id, path]) => `import { ${id} } from ${JSON.stringify(join(root, path))};\n`);
+				return { contents: own.join('') + text, loader: 'ts' };
+			});
+		},
+	};
+	const { run: bundle } = await import(pathToFileURL(join(source, 'esbuild-extension-common.mts')).href);
+	await bundle({ platform: 'node', entryPoints: { [entry]: join(srcDir, `${entry}.ts`) }, srcDir, outdir: join(source, name, 'dist'), additionalOptions: { plugins: [plugin] } }, []);
+	if (!applied) {
+		throw new Error(`${name}: no se ha empaquetado ${file}`);
+	}
+}
+
 async function build(name) {
 	const from = join(source, name);
 	const to = join(target, name);
-	for (const script of SCRIPTS.filter(script => existsSync(join(from, script)))) {
-		await run(script, from, SCRIPT_ARGS[name]);
+	if (REWRITES[name]) {
+		await buildRewritten(name);
+	} else {
+		for (const script of SCRIPTS.filter(script => existsSync(join(from, script)))) {
+			await run(script, from, SCRIPT_ARGS[name]);
+		}
 	}
 	rmSync(to, { recursive: true, force: true });
 	const packaged = packagedFilter(from);
