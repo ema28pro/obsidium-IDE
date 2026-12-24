@@ -6,6 +6,8 @@ import { constObservable } from 'vs/base/common/observable.js';
 import { URI } from 'vs/base/common/uri.js';
 import { IAgentHostConnectionsService } from 'vs/platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from 'vs/platform/agentHost/common/agentHostEnablementService.js';
+import { IAgentHostService } from 'vs/platform/agentHost/common/agentService.js';
+import { NullAgentHostService } from 'vs/platform/agentHost/browser/nullAgentHostService.js';
 import { IRemoteAgentHostService } from 'vs/platform/agentHost/common/remoteAgentHostService.js';
 import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/common/extensions.js';
 import { IAgentHostCustomizationService } from 'vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
@@ -15,6 +17,19 @@ import { ICustomizationHarnessService, IHarnessDescriptor } from 'vs/workbench/c
 import { ThemeIcon } from 'vs/base/common/themables.js';
 
 const noChatError = (what: string) => new Error(`Chat no esta disponible en esta ventana (${what}).`);
+
+// El de VS Code falla al leer `rootState`, y el menu de cuentas lo lee al arrancar: aqui es un estado que nunca llega.
+export class NoChatAgentHostService extends NullAgentHostService {
+	private readonly emptyState: NullAgentHostService['rootState'] = {
+		value: undefined,
+		verifiedValue: undefined,
+		onDidChange: Event.None,
+		onWillApplyAction: Event.None,
+		onDidApplyAction: Event.None,
+	};
+	override get rootState() { return this.emptyState; }
+	override dispatch(): void { /* sin agent host */ }
+}
 
 export class NoChatAgentHostEnablementService implements IAgentHostEnablementService {
 	declare readonly _serviceBrand: undefined;
@@ -159,6 +174,7 @@ export class NoChatAICustomizationWorkspaceService implements IAICustomizationWo
 // Solo se llama cuando el chat no se carga: nunca al importar el modulo.
 export function registerNoChatAgentHostServices(): void {
 	registerSingleton(IAgentHostEnablementService, NoChatAgentHostEnablementService, InstantiationType.Delayed);
+	registerSingleton(IAgentHostService, NoChatAgentHostService, InstantiationType.Delayed);
 	registerSingleton(IAgentHostConnectionsService, NoChatAgentHostConnectionsService, InstantiationType.Delayed);
 	registerSingleton(IRemoteAgentHostService, NoChatRemoteAgentHostService, InstantiationType.Delayed);
 	registerSingleton(IAgentHostCustomizationService, NoChatAgentHostCustomizationService, InstantiationType.Delayed);

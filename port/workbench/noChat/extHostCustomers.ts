@@ -63,12 +63,12 @@ class NoChatMainThreadChatAgents2 implements MainThreadChatAgentsShape2 {
 	$updateAgent(...args: unknown[]): void { /* sin chat */ }
 	$unregisterAgent(...args: unknown[]): void { /* sin chat */ }
 	$transferActiveChatSession(...args: unknown[]): Promise<void> { return Promise.resolve(); }
-	$provideCustomAgents(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$provideCustomAgents')); }
-	$provideInstructions(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$provideInstructions')); }
-	$provideSkills(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$provideSkills')); }
-	$provideSlashCommands(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$provideSlashCommands')); }
-	$provideHooks(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$provideHooks')); }
-	$providePlugins(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$providePlugins')); }
+	$provideCustomAgents(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
+	$provideInstructions(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
+	$provideSkills(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
+	$provideSlashCommands(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
+	$provideHooks(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
+	$providePlugins(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
 }
 
 class NoChatMainThreadChatArtifactIntegrations implements MainThreadChatArtifactIntegrationsShape {
@@ -93,7 +93,7 @@ class NoChatMainThreadCodeMapper implements MainThreadCodeMapperShape {
 
 class NoChatMainThreadLanguageModelTools implements MainThreadLanguageModelToolsShape {
 	dispose(): void { /* sin chat */ }
-	$getTools(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$getTools')); }
+	$getTools(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
 	$acceptToolProgress(...args: unknown[]): void { /* sin chat */ }
 	$invokeTool(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$invokeTool')); }
 	$countTokensForInvocation(...args: unknown[]): Promise<never> { return Promise.reject(noChatError('$countTokensForInvocation')); }

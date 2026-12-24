@@ -350,6 +350,10 @@ export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = 
 
 				// Decision de carga de chat antes de crear el workbench.
 				if (deferGroups.has('chat')) {
+					// Notebooks, ventana interactiva y REPL arrastraban el chat entero por este import (ver inlineChatLookup.ts).
+					const inlineChatLookupPath = join(portWorkbench, 'inlineChatLookup.ts');
+					build.onResolve({ filter: /inlineChat[\\/]browser[\\/]inlineChatController\.js$/ }, args =>
+						/[\\/]workbench[\\/]contrib[\\/](notebook|interactive|replNotebook)[\\/]/.test(args.importer) ? { path: inlineChatLookupPath } : null);
 					const startupChatPath = join(portWorkbench, 'startupChat.ts').replaceAll('\\', '/');
 					const noChatPath = join(portWorkbench, 'noChat/index.ts').replaceAll('\\', '/');
 					build.onLoad({ filter: /[\\/]code[\\/]browser[\\/]workbench[\\/]workbench\.ts$/ }, args => {
