@@ -22,12 +22,30 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -and -not $EnMiPC) {
     throw 'Por seguridad este script solo se ejecuta en GitHub Actions o con -EnMiPC.'
 }
-if ($EnMiPC -and $Perfil -eq 'con-extensiones') {
-    throw 'Por seguridad -Perfil con-extensiones no se permite con -EnMiPC.'
-}
 
 $ObsidiumExe = (Resolve-Path $ObsidiumExe).Path
 $VSCodeExe = (Resolve-Path $VSCodeExe).Path
+
+# En una PC con dueno, cada editor estrena perfil: una copia de Obsidium con otro identificador (misma longitud) guarda sus datos aparte.
+$ObsidiumId = 'com.fixerr.obsidium'
+$casaVSCode = ''
+if ($EnMiPC) {
+    if (Get-Process obsidium, Code -ErrorAction SilentlyContinue) { throw 'Cierra Obsidium y VS Code antes de medir.' }
+    $latin = [System.Text.Encoding]::Latin1
+    $texto = $latin.GetString([System.IO.File]::ReadAllBytes($ObsidiumExe))
+    if ([regex]::Matches($texto, 'com\.fixerr\.obsidium').Count -ne 1) { throw 'Se esperaba el identificador una sola vez en obsidium.exe' }
+    $ObsidiumId = 'com.fixerr.medidium'
+    $copia = Join-Path (Split-Path $ObsidiumExe -Parent) 'obsidium-medicion.exe'
+    [System.IO.File]::WriteAllBytes($copia, $latin.GetBytes($texto.Replace('com.fixerr.obsidium', $ObsidiumId)))
+    $ObsidiumExe = $copia
+    foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) {
+        if (Test-Path (Join-Path $base $ObsidiumId)) { throw "Ya existe $(Join-Path $base $ObsidiumId): borralo para empezar con un perfil nuevo" }
+    }
+    # VS Code guarda datos compartidos en la carpeta del usuario aunque se le de otro perfil.
+    $casaVSCode = Join-Path $env:TEMP "bench-casa-$PID"
+    New-Item -ItemType Directory -Force $casaVSCode | Out-Null
+}
+$ObsidiumNombre = Split-Path $ObsidiumExe -Leaf
 $Carpeta = (Resolve-Path $Carpeta).Path
 New-Item -ItemType Directory -Force $SalidaDir | Out-Null
 $SalidaDir = (Resolve-Path $SalidaDir).Path
@@ -355,6 +373,11 @@ namespace BenchWin {
             return PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         }
 
+        // WM_SYSCOMMAND con SC_MINIMIZE o SC_RESTORE, como el boton de la ventana.
+        public static bool PostMinimize(IntPtr hWnd, bool minimize) {
+            return PostMessageW(hWnd, 0x0112, (IntPtr)(minimize ? 0xF020 : 0xF120), IntPtr.Zero);
+        }
+
         public void KillRemaining() {
             foreach (var kv in new Dictionary<uint, long>(_active)) {
                 IntPtr h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, kv.Key);
@@ -385,12 +408,13 @@ namespace BenchWin {
 
 function Get-WorkingSetPrivateMB {
     param([uint32[]]$Pids)
-    if (-not $Pids -or $Pids.Count -eq 0) { return 0.0 }
+    # Sin lectura devuelve $null, nunca 0: pareceria que no gasta memoria.
+    if (-not $Pids -or $Pids.Count -eq 0) { return $null }
     $filter = ($Pids | ForEach-Object { "IDProcess=$_" }) -join ' OR '
     $rows = Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter $filter -Property IDProcess, WorkingSetPrivate -ErrorAction SilentlyContinue
-    if (-not $rows) { return 0.0 }
+    if (-not $rows) { return $null }
     $sum = ($rows | Measure-Object -Property WorkingSetPrivate -Sum).Sum
-    if (-not $sum) { return 0.0 }
+    if (-not $sum) { return $null }
     return [double]$sum / 1MB
 }
 
@@ -399,6 +423,7 @@ function Start-AppProcess {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($a in $LaunchArgs) { [void]$psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
+    if ($casaVSCode -and $Exe -eq $VSCodeExe) { $psi.Environment['USERPROFILE'] = $casaVSCode }
     return [System.Diagnostics.Process]::Start($psi)
 }
 
@@ -444,9 +469,11 @@ function Invoke-Warmup {
     try {
         if ($Programa -eq 'obsidium') {
             try {
+                if ($EnMiPC) { throw 'En una PC con dueno no se tocan las politicas' }
                 New-Item -Force $policyPath | Out-Null
-                Set-ItemProperty $policyPath 'obsidium.exe' "--remote-debugging-port=$CdpPort"
+                Set-ItemProperty $policyPath $ObsidiumNombre "--remote-debugging-port=$CdpPort"
             } catch {
+                $previo = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
                 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$CdpPort"
                 $usedEnvPolicy = $true
             }
@@ -478,16 +505,17 @@ function Invoke-Warmup {
     } finally {
         if ($Programa -eq 'obsidium') {
             if ($usedEnvPolicy) {
-                Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+                $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previo
             } else {
                 if ($policyExisted) {
-                    Remove-ItemProperty $policyPath 'obsidium.exe' -ErrorAction SilentlyContinue
+                    Remove-ItemProperty $policyPath $ObsidiumNombre -ErrorAction SilentlyContinue
                 } else {
                     Remove-Item $policyPath -Recurse -ErrorAction SilentlyContinue
                 }
             }
         }
         if ($tracker) {
+            $tracker.Sample()
             if ($tracker.ActiveCount -gt 0) { $tracker.KillRemaining() }
             $tracker.Dispose()
         }
@@ -515,6 +543,9 @@ function Invoke-Sample {
     $procs60 = $null
     $picoMb = 0.0
     $reposoPct = $null
+    $reposoTardePct = $null
+    $memAntesMin = $null
+    $memMin = $null
     $cierreS = $null
 
     try {
@@ -545,6 +576,9 @@ function Invoke-Sample {
 
         if ($null -eq $ventanaS -and -not $failReason) {
             $failReason = 'No mostro ventana visible en 120 s'
+        } elseif ($ventanaS -ge 44.0) {
+            # Las lecturas de los 45 y 60 s se toman despues de la ventana.
+            $failReason = 'La ventana tardo demasiado para medir a los 45 y 60 s'
         }
 
         # Fase 2: esperar calma (2 s seguidos < 10% de un nucleo en tramos de 0.5 s) y foto de 60 s.
@@ -558,9 +592,11 @@ function Invoke-Sample {
             $t45 = $null
             $cpu60 = $null
             $t60 = $null
+            $cpu90 = $null
+            $t90 = $null
 
             while ($true) {
-                if (($null -ne $listaS) -and ($null -ne $mem60)) { break }
+                if (($null -ne $listaS) -and ($null -ne $mem60) -and ($null -ne $reposoTardePct)) { break }
                 if ($sw.Elapsed.TotalSeconds -ge 120.0 -and $null -eq $listaS) {
                     $failReason = 'No se calmo en 120 s'
                     break
@@ -597,7 +633,8 @@ function Invoke-Sample {
                     }
                 }
 
-                if (($curTime - $lastMemPollS) -ge 1.0) {
+                # El pico y la memoria son de los primeros 60 s; despues solo se mira el procesador.
+                if (($null -eq $mem60) -and ($curTime - $lastMemPollS) -ge 1.0) {
                     $ws = Get-WorkingSetPrivateMB $tracker.ActivePids()
                     if ($ws -gt $picoMb) { $picoMb = $ws }
                     $lastMemPollS = $curTime
@@ -614,12 +651,33 @@ function Invoke-Sample {
                     $pids60 = $tracker.ActivePids()
                     $procs60 = $pids60.Count
                     $mem60 = Get-WorkingSetPrivateMB $pids60
+                    if ($null -eq $mem60) {
+                        $failReason = 'Sin lectura de memoria a los 60 s'
+                        break
+                    }
                     if ($mem60 -gt $picoMb) { $picoMb = $mem60 }
                     $lastMemPollS = $curTime
                     $res60 = [double]$tracker.TotalPrivateBytes() / 1MB
                     if ($null -ne $cpu45 -and ($t60 - $t45) -gt 0) {
                         $reposoPct = (($cpu60 - $cpu45) / ($t60 - $t45)) * 100.0
                     }
+                }
+
+                # Segunda lectura en reposo: a los 45-60 s un equipo lento aun puede estar arrancando.
+                if (($null -eq $cpu90) -and ($curTime -ge 90.0)) {
+                    $cpu90 = $curCpu
+                    $t90 = $curTime
+                } elseif (($null -ne $cpu90) -and ($null -eq $reposoTardePct) -and ($curTime -ge 105.0)) {
+                    $reposoTardePct = (($curCpu - $cpu90) / ($curTime - $t90)) * 100.0
+                    # Memoria justo antes de minimizar y 30 s despues.
+                    $memAntesMin = Get-WorkingSetPrivateMB $tracker.ActivePids()
+                    $ventana = $tracker.FindMainWindow()
+                    [void][BenchWin.TreeTracker]::PostMinimize($ventana, $true)
+                    Start-Sleep -Seconds 30
+                    $tracker.Sample()
+                    $memMin = Get-WorkingSetPrivateMB $tracker.ActivePids()
+                    [void][BenchWin.TreeTracker]::PostMinimize($ventana, $false)
+                    Start-Sleep -Seconds 3
                 }
 
                 $prevCpu = $curCpu
@@ -638,6 +696,7 @@ function Invoke-Sample {
         if (-not $failReason) { $failReason = [string]$_.Exception.Message }
     } finally {
         if ($tracker) {
+            $tracker.Sample()
             if ($tracker.ActiveCount -gt 0) { $tracker.KillRemaining() }
             $tracker.Dispose()
         }
@@ -660,6 +719,9 @@ function Invoke-Sample {
         procesos = $procs60
         pico_mb = if ($picoMb -gt 0) { [Math]::Round($picoMb, 2) } else { $null }
         reposo_pct = if ($null -ne $reposoPct) { [Math]::Round($reposoPct, 2) } else { $null }
+        reposo_tarde_pct = if ($null -ne $reposoTardePct) { [Math]::Round($reposoTardePct, 2) } else { $null }
+        antes_minimizar_mb = if ($null -ne $memAntesMin) { [Math]::Round($memAntesMin, 2) } else { $null }
+        minimizada_mb = if ($null -ne $memMin) { [Math]::Round($memMin, 2) } else { $null }
         cierre_s = if ($null -ne $cierreS) { [Math]::Round($cierreS, 3) } else { $null }
     }
 }
@@ -944,7 +1006,7 @@ $vsBaseData = Join-Path $env:TEMP "bench-vscode-$PID"
 $vsUserData = Join-Path $vsBaseData 'user-data'
 $vsExtDir = Join-Path $vsBaseData 'extensions'
 $vsixDir = Join-Path $env:TEMP "bench-vsix-$PID"
-$obsExtDir = Join-Path $env:APPDATA 'com.fixerr.obsidium\workbench\extensions'
+$obsExtDir = Join-Path $env:APPDATA "$ObsidiumId\workbench\extensions"
 if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force }
 if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force }
 New-Item -ItemType Directory -Force $vsUserData, $vsExtDir | Out-Null
@@ -987,12 +1049,16 @@ try {
 
         $vsCodeCmd = Join-Path (Split-Path $VSCodeExe -Parent) 'bin\code.cmd'
         if (-not (Test-Path $vsCodeCmd)) { throw "No se encontro $vsCodeCmd" }
+        $casaReal = $env:USERPROFILE
+        if ($casaVSCode) { $env:USERPROFILE = $casaVSCode }
         foreach ($ext in $extRes.orden) {
             & $vsCodeCmd --install-extension $ext.vsixPath --user-data-dir $vsUserData --extensions-dir $vsExtDir --do-not-include-pack-dependencies --force
             if ($LASTEXITCODE -ne 0) {
                 throw "Fallo al instalar $($ext.id) en VS Code (codigo $LASTEXITCODE)"
             }
         }
+
+        $env:USERPROFILE = $casaReal
 
         New-Item -ItemType Directory -Force $obsExtDir | Out-Null
         foreach ($ext in $extRes.orden) {
@@ -1057,6 +1123,10 @@ try {
 } finally {
     if (Test-Path $vsBaseData) { Remove-Item $vsBaseData -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $vsixDir) { Remove-Item $vsixDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($casaVSCode) {
+        Remove-Item $casaVSCode -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) { Remove-Item (Join-Path $base $ObsidiumId) -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 $cpuInfo = Get-CimInstance Win32_Processor | Select-Object -First 1

@@ -43,16 +43,31 @@ y el terminal. La interfaz es la misma, y las extensiones se ejecutan en el mism
 
 | | Obsidium | VS Code |
 | --- | --- | --- |
-| Memoria con una carpeta abierta | **399 MB** | 695 MB |
-| Procesador hasta estar listo | **12,3 s** | 24,6 s |
-| Listo para usar | **10,2 s** | 12,2 s |
-| Primera ventana visible | 0,54 s | **0,25 s** |
+| Memoria con una carpeta abierta | **376 MB** | 657 MB |
+| Memoria con la ventana minimizada | **113 MB** | 580 MB |
+| Memoria con las mismas 6 extensiones | 1.207 MB | **930 MB** |
+| Procesador hasta estar listo | **8,5 s** | 15,1 s |
+| Listo para usar | 5,8 s | **5,3 s** |
+| Primera ventana visible | 0,36 s | **0,21 s** |
 | Descarga | **84 MB** (`.7z`) | 348 MB (`.zip`) |
-| Instalado | **379 MB** | 966 MB |
+| Instalado | **365 MB** | 966 MB |
 | Navegador propio incluido | No | Sí |
 
-<sub>Obsidium 0.1.2 y VS Code 1.151.1 en la misma máquina de GitHub Actions, con perfiles nuevos, sin extensiones
-añadidas y sin archivos abiertos. La comparación con las mismas extensiones en los dos se está repitiendo con la 0.1.3.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/sin-extensiones-oscuro.svg">
+  <img src="docs/readme/sin-extensiones-claro.svg" alt="Obsidium 0.1.5 y VS Code 1.151.1 sin extensiones añadidas: Obsidium usa menos memoria y procesador; VS Code muestra antes la ventana y queda listo un poco antes" width="100%">
+</picture>
+
+Con las mismas seis extensiones, un archivo de TypeScript y otro de Python abiertos, **VS Code usa menos memoria y queda
+listo antes**. Es lo próximo que hay que mejorar.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/con-extensiones-oscuro.svg">
+  <img src="docs/readme/con-extensiones-claro.svg" alt="Obsidium 0.1.5 y VS Code 1.151.1 con las mismas seis extensiones: VS Code usa menos memoria y queda listo antes; minimizados quedan igual" width="100%">
+</picture>
+
+<sub>Obsidium 0.1.5 con Bun y VS Code 1.151.1, los dos con el proyecto de TypeScript y perfiles nuevos, cinco vueltas en la
+misma máquina de GitHub Actions (una por gráfico). La tabla es sin extensiones añadidas, salvo donde lo dice.
 Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 
 ## Contenido
