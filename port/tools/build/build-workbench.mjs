@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { builtinPanelEdits } from './builtin-panel.mjs';
+import { buildThemePack, themePackId } from './theme-pack.mjs';
 import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
 import { createNls } from './nls-plugin.mjs';
 
@@ -15,7 +17,7 @@ const src = resolve(repo, process.env.VSCODE_SRC
 // Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
 const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
-const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts'];
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -118,6 +120,8 @@ const rewrite = (path, edits, label) => {
 
 // Todos los parches pasan por `nls.wrap`: con esbuild solo corre el primer `onLoad` que devuelve codigo.
 const createObsidiumPlugin = options => nls.wrap(createObsidiumPluginRaw(options));
+// Lo decide startupChat.ts antes de crear la ventana.
+const chatLoaded = '(globalThis as { __OBSIDIUM_CHAT_ENABLED__?: boolean }).__OBSIDIUM_CHAT_ENABLED__ !== false';
 const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 	name: 'obsidium',
 	setup(build) {
@@ -182,12 +186,19 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		});
 		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
 		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
-			const from = 'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions';
-			const text = readFileSync(args.path, 'utf8');
-			if (!text.includes(from)) {
-				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
-			}
-			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+			return {
+				contents: rewrite(args.path, [
+					[
+						'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions',
+						'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType',
+					],
+					[
+						'bundled with Visual Studio Code. It can be disabled but not uninstalled.',
+						`bundled with Obsidium. It \${this.identifier.id.toLowerCase() === '${themePackId}' ? 'cannot be disabled or uninstalled' : 'can be disabled but not uninstalled'}.`,
+					],
+				], 'extensionsWorkbenchService.ts'),
+				loader: 'ts',
+			};
 		});
 		// "Recommended" no se entera de los archivos que se abren despues que el panel. En el escritorio casi nunca se queda vacia; aqui si.
 		const recommendationEdits = {
@@ -306,7 +317,12 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 		}
 
 `;
-			return { contents: text.replace(from, () => clean + from), loader: 'ts' };
+			// Sin el chat, la barra derecha de un perfil nuevo saldria vacia.
+			const aiOn = '!this.configurationService.getValue<boolean>(ChatAIDisabledSettingId)';
+			if (!text.includes(aiOn)) {
+				throw new Error('layout.ts ya no contiene: ' + aiOn);
+			}
+			return { contents: text.replace(from, () => clean + from).replace(aiOn, `${aiOn} && ${chatLoaded}`), loader: 'ts' };
 		});
 		// Nuestro servidor aun no tiene el canal `agentHostProxy`: si se da por disponible, el chat espera esa conexion y no envia nada.
 		build.onLoad({ filter: /[\\/]webAgentHostEnablementService\.ts$/ }, args => {
@@ -322,7 +338,56 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			contents: rewrite(args.path, [[
 				'\t\tif (!productService.defaultChatAgent) {\n\t\t\treturn; // we need a default chat agent configured going forward from here\n\t\t}',
 				'\t\tif (!productService.defaultChatAgent) {\n\t\t\tChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true);\n\t\t\treturn;\n\t\t}',
+			], [
+				'if (this._forceHidden || ',
+				// Copilot solo con autocompletado: el chat no esta, asi que sus botones tampoco.
+				`if (this._forceHidden || !(${chatLoaded}) || `,
 			]], 'chatEntitlementService.ts'),
+			loader: 'ts',
+		}));
+		// Al activar Copilot se calcula dos veces seguidas si puede dar sugerencias, y la respuesta vieja podia pisar a la nueva.
+		build.onLoad({ filter: /[\\/]inlineCompletions[\\/]common[\\/]inlineCompletionsUnification\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\tprivate async _update(): Promise<void> {\n',
+				'\tprivate _lastUpdate = 0;\n\n\tprivate async _update(): Promise<void> {\n\t\tconst update = ++this._lastUpdate;\n',
+			], [
+				'\t\tif (this._state.equals(newState)) {',
+				'\t\tif (update !== this._lastUpdate || this._state.equals(newState)) {',
+			]], 'inlineCompletionsUnification.ts'),
+			loader: 'ts',
+		}));
+		// El icono de Copilot de la barra inferior tambien deja elegir el modo.
+		build.onLoad({ filter: /[\\/]chatStatus[\\/]chatStatusDashboard\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t\t// New to Chat / Signed out\n\t\tthis.renderSetupSection();',
+				'\t\tif (this.options?.showLevelUp) {\n\t\t\tthis.renderCopilotMode();\n\t\t}\n\n\t\t// New to Chat / Signed out\n\t\tthis.renderSetupSection();',
+			], [
+				'\tprivate renderSetupSection(): void {',
+				`	private renderCopilotMode(): void {
+		const entry = this.element.appendChild($('button.collapsible-header.level-up-entry.obsidium-copilot-mode'));
+		entry.appendChild($('span.collapsible-label', undefined, localize('obsidium.copilot.modeEntry', "Copilot Mode: Chat and Suggestions")));
+		entry.appendChild($(\`span.collapsible-chevron\${ThemeIcon.asCSSSelector(Codicon.chevronRightCompact)}\`));
+		this._store.add(addDisposableListener(entry, EventType.CLICK, () => this.runCommandAndClose('obsidium.copilot.chooseMode')));
+	}
+
+	private renderSetupSection(): void {`,
+			]], 'chatStatusDashboard.ts'),
+			loader: 'ts',
+		}));
+		// Sin sesion, el icono no abria el panel: el clic sigue iniciando sesion y el panel sale al pasar el raton.
+		build.onLoad({ filter: /[\\/]chatStatus[\\/]chatStatusEntry\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n',
+				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n\t\t\ttooltip: this.dashboardTooltip,\n',
+			]], 'chatStatusEntry.ts'),
+			loader: 'ts',
+		}));
+		// "Chat Debug" no pinta nada en la barra lateral si el chat no se cargo.
+		build.onLoad({ filter: /[\\/]api[\\/]browser[\\/]viewsExtensionPoint\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'when: ContextKeyExpr.deserialize(item.when),',
+				`when: item.id === 'copilot-chat' && !(${chatLoaded}) ? ContextKeyExpr.false() : ContextKeyExpr.deserialize(item.when),`,
+			]], 'viewsExtensionPoint.ts'),
 			loader: 'ts',
 		}));
 		build.onLoad({ filter: /[\\/]services[\\/]accounts[\\/]browser[\\/]defaultAccount\.ts$/ }, args => ({
@@ -363,8 +428,30 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			if (text.split(from).length !== 2) {
 				throw new Error('extensionEnablementService.ts ya no contiene: ' + from);
 			}
-			return { contents: text.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {'), loader: 'ts' };
+			// El paquete de temas no se puede desactivar: sin el, la ventana se queda sin tema ni iconos de archivo.
+			const lock = 'if (this.isDefaultOrSettingsSyncAuthProviderExtension(extension.manifest)) {';
+			if (!text.includes(lock)) {
+				throw new Error('extensionEnablementService.ts ya no contiene: ' + lock);
+			}
+			return {
+				contents: text
+					.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {')
+					.replace(lock, () => `if (extension.isBuiltin && extension.identifier.id.toLowerCase() === '${themePackId}' && this.isEnabled(extension)) {
+			throw new Error(localize('obsidium.themePack', "The theme pack cannot be disabled because Obsidium needs it."));
+		}
+		${lock}`),
+				loader: 'ts',
+			};
 		});
+		build.onLoad({ filter: /[\\/]contrib[\\/]extensions[\\/]browser[\\/](extensionsViews|extensionsViewlet|extensionsList|extensionsActions)\.ts$/ }, args => {
+			const name = basename(args.path, '.ts');
+			return { contents: rewrite(args.path, builtinPanelEdits[name], name), loader: 'ts' };
+		});
+		// Los iconos de archivo por defecto van ahora en el paquete de temas.
+		build.onLoad({ filter: /[\\/]services[\\/]themes[\\/]browser[\\/]workbenchThemeService\.ts$/ }, args => ({
+			contents: rewrite(args.path, [["'vscode.vscode-theme-seti-vs-seti'", `'${themePackId}-vs-seti'`]], 'workbenchThemeService.ts'),
+			loader: 'ts',
+		}));
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
 		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
@@ -662,9 +749,10 @@ for (const name of readdirSync(join(src, 'extensions'))) {
 		extensions++;
 	}
 }
+const themes = buildThemePack(join(root, 'extensions'));
 writeFileSync(join(root, 'product.json'), JSON.stringify(product, null, '\t'));
 // `env.appRoot` es out-exthost: hay extensiones que leen ahi el product.json.
 if (existsSync(join(repo, 'out-exthost'))) {
 	writeFileSync(join(repo, 'out-exthost/product.json'), JSON.stringify(product, null, '\t'));
 }
-console.log(`out-workbench listo: ${extensions} extensiones declarativas`);
+console.log(`out-workbench listo: ${extensions - themes + 1} extensiones declarativas (${themes} de temas en una)`);

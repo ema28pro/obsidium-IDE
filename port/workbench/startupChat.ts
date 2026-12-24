@@ -3,6 +3,10 @@
 import { mainWindow } from 'vs/base/browser/window.js';
 import type { IProductConfiguration } from 'vs/base/common/product.js';
 
+export const COPILOT_MODE_SETTING = 'obsidium.copilot.mode';
+export type CopilotMode = 'full' | 'completionsOnly';
+
+// 'true' si al arrancar no hace falta el chat: IA apagada o Copilot solo con autocompletado.
 export const CHAT_DISABLE_AI_LOCALSTORAGE_KEY = 'obsidium.chat.disableAIFeatures';
 
 type ObsidiumChatGlobal = typeof globalThis & {

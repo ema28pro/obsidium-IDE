@@ -35,6 +35,22 @@ export function assertEq(got, expected, label = 'valor') {
   }
 }
 
+// Instala una extension de prueba y devuelve su carpeta. Hay que hacerlo antes de arrancar: el servidor lee las extensiones al empezar.
+export function installTestExtension(ctx, name, code, manifest = { main: './extension.js', extensionKind: ['workspace'] }) {
+  const dir = path.join(ctx.dataDir, 'extensions', `obsidium-e2e.${name}-0.0.1`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name, publisher: 'obsidium-e2e', version: '0.0.1', engines: { vscode: '*' }, activationEvents: ['onStartupFinished'],
+    capabilities: { untrustedWorkspaces: { supported: true } }, ...manifest,
+  }));
+  fs.writeFileSync(path.join(dir, 'extension.js'), code);
+  return dir;
+}
+
+export const RELOAD_NOTICE = `[...document.querySelectorAll('.notification-toast')].some(e => e.textContent.includes('Reload the window'))`;
+// VS Code dibuja unos menus dentro de .shadow-root-host y otros fuera.
+export const menuItem = text => `[document, ...[...document.querySelectorAll('.shadow-root-host')].map(h => h.shadowRoot)].flatMap(r => [...(r?.querySelectorAll('.monaco-menu .action-item') ?? [])]).find(e => e.textContent.trim() === '${text}')`;
+
 const trackedPids = new Set();
 
 export function killTree(pid) {

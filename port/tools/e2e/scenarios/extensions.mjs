@@ -47,9 +47,10 @@ export const extensionUninstall = {
     await openExtensionsAndSearch('mechatroner.rainbow-csv');
     const foundInStore = await ctx.until(`[...document.querySelectorAll('.extension-list-item')].some(e => /rainbow/i.test(e.innerText))`, 15000);
     assert(foundInStore, 'No aparecio mechatroner.rainbow-csv en la vista de Extensiones');
-    await ctx.sleep(800);
-
-    const installClicked = await ctx.click(`[...document.querySelectorAll('.extension-list-item')].find(e => /rainbow/i.test(e.innerText))?.querySelector('a.action-label.install:not(.hide)')`, 8000);
+    // La lista se reordena al llegar los resultados y el clic caia en otra fila: se instala desde la ficha.
+    await ctx.sleep(2000);
+    await ctx.click(`[...document.querySelectorAll('.extension-list-item')].find(e => e.querySelector('.name')?.textContent === 'Rainbow CSV')`, 5000);
+    const installClicked = await ctx.click(`[...document.querySelectorAll('.extension-editor a.action-label')].find(e => e.textContent.trim() === 'Install' && e.getBoundingClientRect().width > 0)`, 8000);
     assert(installClicked, 'No se encontro el boton Install para rainbow-csv');
     await ctx.sleep(1200);
 

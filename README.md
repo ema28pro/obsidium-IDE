@@ -97,7 +97,12 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Open VSX como tienda:** se buscan e instalan desde el panel de siempre.
 - **Recomendadas:** según los archivos que abres.
 - **Bun o Node:** eliges el motor que las ejecuta al instalar.
-- **Copilot:** el chat es opcional; si no lo instalas, no aparece.
+- **Las de fábrica, a la vista:** están en el apartado **Built-in** del panel y se pueden desactivar.
+  Los temas van juntos en una sola, que siempre está activa.
+- **Copilot:** es opcional al instalar y se desactiva desde el panel. Al apagarlo se van el chat y sus sugerencias; la cuenta de
+  GitHub y el autocompletado de otras extensiones siguen funcionando.
+- **Copilot sin chat:** desde su icono en la barra de estado o desde su ⚙ en el panel puedes quedarte solo con las sugerencias
+  al escribir. El chat no se carga y la sesión se inicia desde ese mismo icono.
 - **Para crear extensiones:** la ayuda al editar sus `package.json` y temas no viene incluida, porque casi nadie la usa.
   Si haces extensiones, instala [Extension Editing](https://open-vsx.org/extension/vscode/extension-editing) desde el
   panel: busca `vscode.extension-editing`.

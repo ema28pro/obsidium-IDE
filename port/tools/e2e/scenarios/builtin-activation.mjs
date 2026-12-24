@@ -1,7 +1,7 @@
 // Las extensiones de JSON no deben activarse solas por haber un package.json en la carpeta.
 import fs from 'node:fs';
 import path from 'node:path';
-import { assert, assertEq } from '../harness.mjs';
+import { assert, assertEq, installTestExtension } from '../harness.mjs';
 
 // Extension de prueba: espera al arranque, lista las tareas de npm y apunta si la de JSON esta activa.
 const ESPIA = `const v = require('vscode'), fs = require('node:fs'), path = require('node:path');
@@ -42,14 +42,7 @@ export const builtinActivation = {
   title: 'Con un package.json sin abrir, npm lista sus tareas y JSON sigue sin activarse hasta abrir uno',
   async run(ctx) {
     fs.writeFileSync(path.join(ctx.wsDir, 'package.json'), JSON.stringify({ name: 'x', scripts: { hola: 'echo 1' } }, null, 2));
-    const dir = path.join(ctx.dataDir, 'extensions', 'obsidium-e2e.espia-0.0.1');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-      name: 'espia', publisher: 'obsidium-e2e', version: '0.0.1', engines: { vscode: '*' },
-      main: './extension.js', extensionKind: ['workspace'], activationEvents: ['onStartupFinished'],
-      capabilities: { untrustedWorkspaces: { supported: true } },
-    }));
-    fs.writeFileSync(path.join(dir, 'extension.js'), ESPIA);
+    installTestExtension(ctx, 'espia', ESPIA);
 
     await ctx.launch({ trust: true });
     const salida = path.join(ctx.wsDir, 'espia.txt');
