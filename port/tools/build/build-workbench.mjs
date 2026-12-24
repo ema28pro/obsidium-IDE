@@ -12,9 +12,10 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
 	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)[1]);
 
-// Valor por defecto de OBSIDIUM_DEFER (vacio = bundle original sin diferir nada).
-const DEFER_DEFAULT = '';
+// Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
+const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -100,7 +101,7 @@ const workerEntries = [
 ];
 const productMarker = '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/';
 let injected = false;
-const deferPlugin = createDeferPlugin({ repo, src, deferGroups });
+const deferPlugin = createDeferPlugin({ repo, src, deferGroups, ownWebMainModules });
 const nls = createNls({ repo, src });
 
 // Cambia un archivo de VS Code por texto propio: falla si el original ya no contiene lo esperado.
@@ -136,7 +137,7 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		if (handleWebMain) {
 			build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
 				const text = readFileSync(args.path, 'utf8');
-				const own = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts']
+				const own = ownWebMainModules
 					.map(name => `import ${JSON.stringify(join(portWorkbench, name).replaceAll('\\', '/'))};\n`);
 				return { contents: `${text}\n${own.join('')}`, loader: 'ts' };
 			});
@@ -155,6 +156,29 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			}
 			const to = `formatter?.workspaceSuffix || (scheme === 'vscode-remote' && authority ? 'Local' : authority) || ''`;
 			return { contents: text.replace(from, () => to), loader: 'ts' };
+		});
+		// El motor de extensiones de dentro de la ventana solo arranca si alguna lo necesita, como en el escritorio.
+		build.onLoad({ filter: /[\\/]services[\\/]extensions[\\/]browser[\\/]extensionService\.ts$/ }, args => {
+			let text = readFileSync(args.path, 'utf8');
+			for (const [from, to] of [
+				[/isInitialStart\s*\? ExtensionHostStartup\.EagerManualStart\s*: ExtensionHostStartup\.EagerAutoStart/, 'ExtensionHostStartup.LazyAutoStart'],
+				['this._createLocalExtensionHostDataProvider(runningLocations, runningLocation, isInitialStart)', 'this._createLocalExtensionHostDataProvider(runningLocations, runningLocation, false)'],
+			]) {
+				if (text.split(from).length !== 2) {
+					throw new Error('extensionService.ts ya no contiene: ' + from);
+				}
+				text = text.replace(from, () => to);
+			}
+			return { contents: text, loader: 'ts' };
+		});
+		// Las tareas esperaban a los dos motores: sin el de la ventana, la lista no llegaba nunca. Basta el principal.
+		build.onLoad({ filter: /[\\/]tasks[\\/]browser[\\/]abstractTaskService\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			const from = 'return infosCount > 1;';
+			if (text.split(from).length !== 2) {
+				throw new Error('abstractTaskService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, () => 'return infosCount > 0 && Array.from(this._taskSystemInfos.values()).flat().some(info => info.platform !== Platform.Platform.Web);'), loader: 'ts' };
 		});
 		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
 		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
@@ -332,6 +356,15 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			}
 			return { contents: text, loader: 'ts' };
 		});
+		// Sin ese apartado, VS Code daria por desactivadas las extensiones que solo tienen version web.
+		build.onLoad({ filter: /[\\/]extensionManagement[\\/]browser[\\/]extensionEnablementService\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			const from = 'if (this.extensionManagementServerService.webExtensionManagementServer /* web */) {';
+			if (text.split(from).length !== 2) {
+				throw new Error('extensionEnablementService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {'), loader: 'ts' };
+		});
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
 		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
@@ -381,8 +414,7 @@ if (deferPlugin.chunkGroups.length > 0) {
 		...commonBuildOptions,
 		entryPoints: [workbenchEntry, ...workerEntries].map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
 		plugins: [
-			...(deferPlugin.hasAnyDefer ? [nls.wrap(deferPlugin.plugin)] : []),
-			createObsidiumPlugin({ handleWebMain: !deferPlugin.hasAnyDefer }),
+			createObsidiumPlugin({ handleWebMain: true }),
 			nls.plugin,
 		],
 	});

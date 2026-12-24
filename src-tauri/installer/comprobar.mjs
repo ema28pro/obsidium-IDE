@@ -18,13 +18,36 @@ const socket = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
 const pending = new Map();
 let id = 0;
-socket.onmessage = ({ data }) => { const message = JSON.parse(data); pending.get(message.id)?.(message.result); pending.delete(message.id); };
+// Errores de la ventana, para saber que paso si no carga.
+const errors = new Set();
+const note = text => { if (text && errors.size < 25) { errors.add(String(text).replace(/%c|color: \S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 700)); } };
+socket.onmessage = ({ data }) => {
+	const message = JSON.parse(data);
+	if (message.method === 'Runtime.exceptionThrown') {
+		const { exception, text } = message.params.exceptionDetails;
+		note(exception?.description ?? text);
+	} else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+		note(message.params.args.map(arg => arg.value ?? arg.description ?? '').join(' '));
+	}
+	pending.get(message.id)?.(message.result);
+	pending.delete(message.id);
+};
+const explain = error => {
+	const clean = text => text.replaceAll('%', '%25').replace(/\r?\n/g, ' ');
+	console.log(`::error title=Comprobacion::${clean(error.message)}`);
+	// Un aviso por cada tres errores: GitHub solo guarda diez por paso.
+	const list = [...errors];
+	for (let i = 0; i < list.length && i < 9; i += 3) { console.log(`::error title=Consola::${clean(list.slice(i, i + 3).join(' || '))}`); }
+};
 const send = (method, params) => new Promise(done => { pending.set(++id, done); socket.send(JSON.stringify({ id, method, params })); });
 const run = async expression => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value;
 const capture = async () => writeFileSync(shot, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+// Tambien devuelve los errores anteriores a conectarse.
+await send('Runtime.enable');
 try {
 	await until('la interfaz', 90, () => run(`!!document.querySelector('.part.statusbar .statusbar-item') && !document.getElementById('obsidium-splash')`));
 } catch (error) {
+	explain(error);
 	await capture();
 	throw error;
 }
@@ -47,7 +70,7 @@ if (expectedTabSize) {
 				catch { resolve(false); }
 			};
 		};
-	})`));
+	})`)).catch(async error => { explain(error); await capture(); throw error; });
 }
 await sleep(8000);
 const drawing = await run(`(async () => {
