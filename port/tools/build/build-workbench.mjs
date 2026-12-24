@@ -12,9 +12,10 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = resolve(repo, process.env.VSCODE_SRC
 	?? readFileSync(join(repo, '.cargo/config.toml'), 'utf8').match(/^VSCODE_SRC\s*=[^"\n]*"([^"]+)"/m)[1]);
 
-// Valor por defecto de OBSIDIUM_DEFER (vacio = bundle original sin diferir nada).
-const DEFER_DEFAULT = '';
+// Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
+const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -100,7 +101,7 @@ const workerEntries = [
 ];
 const productMarker = '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/';
 let injected = false;
-const deferPlugin = createDeferPlugin({ repo, src, deferGroups });
+const deferPlugin = createDeferPlugin({ repo, src, deferGroups, ownWebMainModules });
 const nls = createNls({ repo, src });
 
 // Cambia un archivo de VS Code por texto propio: falla si el original ya no contiene lo esperado.
@@ -136,7 +137,7 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		if (handleWebMain) {
 			build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
 				const text = readFileSync(args.path, 'utf8');
-				const own = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts']
+				const own = ownWebMainModules
 					.map(name => `import ${JSON.stringify(join(portWorkbench, name).replaceAll('\\', '/'))};\n`);
 				return { contents: `${text}\n${own.join('')}`, loader: 'ts' };
 			});
@@ -381,8 +382,7 @@ if (deferPlugin.chunkGroups.length > 0) {
 		...commonBuildOptions,
 		entryPoints: [workbenchEntry, ...workerEntries].map(entry => ({ in: join(src, 'src', `${entry}.ts`), out: entry })),
 		plugins: [
-			...(deferPlugin.hasAnyDefer ? [nls.wrap(deferPlugin.plugin)] : []),
-			createObsidiumPlugin({ handleWebMain: !deferPlugin.hasAnyDefer }),
+			createObsidiumPlugin({ handleWebMain: true }),
 			nls.plugin,
 		],
 	});

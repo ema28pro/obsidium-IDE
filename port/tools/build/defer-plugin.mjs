@@ -1,10 +1,13 @@
-// Plugin de esbuild para diferir grupos de contribuciones de VS Code tras el primer pintado.
-// Controlado por OBSIDIUM_DEFER (lista separada por comas:
-//   chat, sessions, agenthost, notebook, debug, testing, mcp, exthost).
+// Plugin de esbuild para separar grupos opcionales de VS Code en chunks propios.
+// Controlado por OBSIDIUM_DEFER (por defecto `chat` = chat + sessions + agenthost).
 import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
-export const KNOWN_DEFER_GROUPS = new Set(['chat', 'sessions', 'agenthost', 'notebook', 'debug', 'testing', 'mcp', 'exthost']);
+export const KNOWN_DEFER_GROUPS = new Set(['chat', 'notebook', 'debug', 'testing', 'mcp']);
+
+const GROUP_EXPANSIONS = {
+	chat: ['chat', 'sessions', 'agenthost'],
+};
 
 export function parseDeferGroups(raw) {
 	const groups = new Set();
@@ -22,7 +25,11 @@ export function parseDeferGroups(raw) {
 	return groups;
 }
 
-// Importaciones de efectos secundarios movidas al chunk diferido por grupo.
+function expandGroup(group) {
+	return GROUP_EXPANSIONS[group] ?? [group];
+}
+
+// Importaciones de efectos secundarios movidas al chunk opcional por grupo.
 export const GROUP_SIDE_EFFECT_IMPORTS = {
 	sessions: [
 		{
@@ -223,36 +230,32 @@ function stripLine(text, exactLine, label) {
 	return mustReplace(text, exactLine, `// [obsidium-defer] diferido: ${exactLine}`, label);
 }
 
-export function createDeferPlugin({ repo, src, deferGroups }) {
-	const chunkGroups = [...deferGroups].filter(g => g !== 'exthost' && GROUP_SIDE_EFFECT_IMPORTS[g]);
-	const deferExthost = deferGroups.has('exthost');
-	const hasAnyDefer = chunkGroups.length > 0 || deferExthost;
+export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts'] }) {
+	const chunkGroups = [...deferGroups].filter(g => expandGroup(g).some(sub => GROUP_SIDE_EFFECT_IMPORTS[sub]));
+	const expandedSet = new Set(chunkGroups.flatMap(expandGroup));
+	const hasAnyDefer = chunkGroups.length > 0;
 
 	const srcVs = resolve(src, 'src/vs');
 	const portWorkbench = resolve(repo, 'port/workbench');
-	const runtimePath = join(portWorkbench, 'deferredRuntime.ts').replaceAll('\\', '/');
-
-	// Nombre del chunk combinado (un unico chunk dinamico evita fragmentar la carga inicial en decenas de archivos).
-	const bundleSlug = `defer-${chunkGroups.join('-')}`;
 
 	const stripByFile = new Map();
-	for (const group of chunkGroups) {
-		for (const rule of GROUP_SIDE_EFFECT_IMPORTS[group]) {
+	for (const subGroup of expandedSet) {
+		for (const rule of GROUP_SIDE_EFFECT_IMPORTS[subGroup] ?? []) {
 			const key = rule.file.source;
 			if (!stripByFile.has(key)) {
 				stripByFile.set(key, { re: rule.file, specs: [] });
 			}
 			const entry = stripByFile.get(key);
 			for (const spec of rule.imports) {
-				entry.specs.push({ spec, group });
+				entry.specs.push({ spec, group: subGroup });
 			}
 		}
 	}
 
 	const toVsRelative = absPath => relative(srcVs, absPath).replaceAll('\\', '/');
 
-	const buildVirtualGroupCode = group => {
-		const rules = GROUP_SIDE_EFFECT_IMPORTS[group] ?? [];
+	const buildVirtualSubGroupCode = subGroup => {
+		const rules = GROUP_SIDE_EFFECT_IMPORTS[subGroup] ?? [];
 		const lines = [];
 		for (const rule of rules) {
 			let baseRel;
@@ -275,29 +278,29 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 		}
 
 		const extPath = join(srcVs, 'platform/instantiation/common/extensions.ts').replaceAll('\\', '/');
-		if (group === 'chat') {
+		if (subGroup === 'chat') {
 			const expPath = join(srcVs, 'workbench/contrib/chat/browser/actions/exportAgentHostDebugLogsAction.ts').replaceAll('\\', '/');
 			lines.push(`import { InstantiationType as __IT_c, registerSingleton as __RS_c } from ${JSON.stringify(extPath)};`);
 			lines.push(`import { BrowserAgentHostDebugLogsExportService as __BAHDLES, IAgentHostDebugLogsExportService as __IAHDLES } from ${JSON.stringify(expPath)};`);
 			lines.push(`__RS_c(__IAHDLES, __BAHDLES, __IT_c.Delayed);`);
 		}
-		if (group === 'mcp') {
+		if (subGroup === 'mcp') {
 			const mgmtPath = join(srcVs, 'platform/mcp/common/mcpManagement.ts').replaceAll('\\', '/');
 			const galPath = join(srcVs, 'platform/mcp/common/mcpGalleryService.ts').replaceAll('\\', '/');
-			const allowPath = join(srcVs, 'platform/mcp/common/allowedMcpServersService.ts').replaceAll('\\', '/');
+			const allowPath = join(srcVs, 'platform/mcp/common/allowedMcpServersService.js').replaceAll('\\', '/');
 			const manIdPath = join(srcVs, 'platform/mcp/common/mcpGalleryManifest.ts').replaceAll('\\', '/');
 			const manImplPath = join(srcVs, 'workbench/services/mcp/browser/mcpGalleryManifestService.ts').replaceAll('\\', '/');
 			lines.push(`import { InstantiationType as __IT_m, registerSingleton as __RS_m } from ${JSON.stringify(extPath)};`);
 			lines.push(`import { IAllowedMcpServersService as __IAMS, IMcpGalleryService as __IMGS } from ${JSON.stringify(mgmtPath)};`);
 			lines.push(`import { McpGalleryService as __MGS } from ${JSON.stringify(galPath)};`);
-			lines.push(`import { AllowedMcpServersService as __AMSS } from ${JSON.stringify(allowPath)};`);
+			lines.push(`import { AllowedMcpServersService as __AMSS } from ${JSON.stringify(allowPath.replace(/\.js$/, '.ts'))};`);
 			lines.push(`import { IMcpGalleryManifestService as __IMGMS } from ${JSON.stringify(manIdPath)};`);
 			lines.push(`import { WorkbenchMcpGalleryManifestService as __WMGMS } from ${JSON.stringify(manImplPath)};`);
 			lines.push(`__RS_m(__IMGS, __MGS, __IT_m.Delayed);`);
 			lines.push(`__RS_m(__IAMS, __AMSS, __IT_m.Delayed);`);
 			lines.push(`__RS_m(__IMGMS, __WMGMS, __IT_m.Delayed);`);
 		}
-		if (group === 'agenthost') {
+		if (subGroup === 'agenthost') {
 			const oauthPath = join(srcVs, 'platform/agentHost/common/agentHostMcpOAuthMetadataService.ts').replaceAll('\\', '/');
 			const agentSvcPath = join(srcVs, 'platform/agentHost/common/agentService.ts').replaceAll('\\', '/');
 			const clientPath = join(srcVs, 'workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.ts').replaceAll('\\', '/');
@@ -326,17 +329,17 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 					return;
 				}
 
-				// Modulo virtual del chunk diferido combinado
+				// Modulo virtual de cada grupo opcional (p. ej. `obsidium-defer:chat`).
 				build.onResolve({ filter: /^obsidium-defer:/ }, args => ({
 					path: args.path.slice('obsidium-defer:'.length),
 					namespace: 'obsidium-defer',
 				}));
 
-				build.onLoad({ filter: /.*/, namespace: 'obsidium-defer' }, () => {
+				build.onLoad({ filter: /.*/, namespace: 'obsidium-defer' }, args => {
 					const allLines = [];
-					for (const group of chunkGroups) {
-						allLines.push(`// --- grupo diferido: ${group} ---`);
-						allLines.push(...buildVirtualGroupCode(group));
+					for (const subGroup of expandGroup(args.path)) {
+						allLines.push(`// --- grupo: ${subGroup} ---`);
+						allLines.push(...buildVirtualSubGroupCode(subGroup));
 					}
 					return {
 						contents: allLines.join('\n') + '\n',
@@ -345,207 +348,55 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 					};
 				});
 
-				if (chunkGroups.length > 0) {
-					// 1a. Hook registerSingleton -> inyecta servicios tardios en el root ServiceCollection
-					build.onLoad({ filter: /[\\/]platform[\\/]instantiation[\\/]common[\\/]extensions\.ts$/ }, args => {
+				// Decision de carga de chat antes de crear el workbench.
+				if (deferGroups.has('chat')) {
+					const startupChatPath = join(portWorkbench, 'startupChat.ts').replaceAll('\\', '/');
+					const noChatPath = join(portWorkbench, 'noChat/index.ts').replaceAll('\\', '/');
+					build.onLoad({ filter: /[\\/]code[\\/]browser[\\/]workbench[\\/]workbench\.ts$/ }, args => {
 						let text = readFileSync(args.path, 'utf8');
-						text = `import { notifyLateSingleton as __obsidiumNotifyLateSingleton } from ${JSON.stringify(runtimePath)};\n` + text;
+						text = `import { isChatStartupEnabled as __obsidiumIsChatStartupEnabled, setChatStartupFlag as __obsidiumSetChatStartupFlag, showChatChunkLoadError as __obsidiumShowChatChunkLoadError } from ${JSON.stringify(startupChatPath)};\n`
+							+ `import { registerNoChatServices as __obsidiumRegisterNoChatServices } from ${JSON.stringify(noChatPath)};\n`
+							+ text;
 						text = mustReplace(
 							text,
-							'_registry.push([id, ctorOrDescriptor]);',
-							'_registry.push([id, ctorOrDescriptor]);\n\t__obsidiumNotifyLateSingleton(id, ctorOrDescriptor);',
-							'instantiation/common/extensions.ts'
-						);
-						return { contents: text, loader: 'ts' };
-					});
-
-					// 1b. Hook InstantiationService -> proxy diferido transparente si un consumidor temprano
-					// solicita un servicio antes de que terminen de cargar los chunks diferidos.
-					build.onLoad({ filter: /[\\/]platform[\\/]instantiation[\\/]common[\\/]instantiationService\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { getDeferredServiceProxy as __obsidiumGetDeferredServiceProxy, isDeferredGroupsReady as __obsidiumIsDeferredGroupsReady } from ${JSON.stringify(runtimePath)};\n` + text;
-						text = mustReplace(
-							text,
-							`		const instanceOrDesc = this._services.get(id);
-		if (!instanceOrDesc && this._parent) {
-			return this._parent._getServiceInstanceOrDescriptor(id);
-		} else {
-			return instanceOrDesc;
-		}`,
-							`		const instanceOrDesc = this._services.get(id);
-		if (!instanceOrDesc && this._parent) {
-			return this._parent._getServiceInstanceOrDescriptor(id);
-		}
-		if (!instanceOrDesc && !this._parent && !__obsidiumIsDeferredGroupsReady()) {
-			return __obsidiumGetDeferredServiceProxy(id);
-		}
-		return instanceOrDesc;`,
-							'instantiationService.ts'
-						);
-						return { contents: text, loader: 'ts' };
-					});
-
-					// 2. Hook WorkbenchContributionsRegistry -> agrupa contribuciones diferidas hasta evaluar todo el chunk
-					// y espera los chunks diferidos antes de instanciar contribuciones AfterRestored/Eventually.
-					build.onLoad({ filter: /[\\/]workbench[\\/]common[\\/]contributions\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { isDeferringContributions as __obsidiumIsDeferringContributions, queueDeferredContribution as __obsidiumQueueDeferredContribution, registerContributionsFlusher as __obsidiumRegisterContributionsFlusher, whenDeferredGroupsReady as __obsidiumWhenDeferredGroupsReady } from ${JSON.stringify(runtimePath)};\n` + text;
-						text = mustReplace(
-							text,
-							'const contribution: IWorkbenchContributionRegistration = { id, ctor };',
-							'if (__obsidiumIsDeferringContributions()) { __obsidiumQueueDeferredContribution(id, ctor, instantiation); return; }\n\t\tconst contribution: IWorkbenchContributionRegistration = { id, ctor };',
-							'workbench/common/contributions.ts'
+							'(function () {\n\n\t// This script running at all means the page scripts were not blocked or rewritten.',
+							'(async function () {\n\n\t// This script running at all means the page scripts were not blocked or rewritten.',
+							'code/browser/workbench/workbench.ts (async IIFE)'
 						);
 						text = mustReplace(
 							text,
-							`					if (phase === LifecyclePhase.Eventually) {
-						await this.pendingRestoredContributions.p;
-					}`,
-							`					if (phase === LifecyclePhase.Restored) {
-						await __obsidiumWhenDeferredGroupsReady();
-					}
-					if (phase === LifecyclePhase.Eventually) {
-						await this.pendingRestoredContributions.p;
-					}`,
-							'workbench/common/contributions.ts (Restored gate)'
-						);
-						text += `\n__obsidiumRegisterContributionsFlusher((id, ctor, instantiation) => WorkbenchContributionsRegistry.INSTANCE.registerWorkbenchContribution2(id as any, ctor as any, instantiation as any));\n`;
-						return { contents: text, loader: 'ts' };
-					});
-
-					// 3. Hook WorkbenchKeybindingService -> refresca el resolver al terminar la carga diferida
-					build.onLoad({ filter: /[\\/]workbench[\\/]services[\\/]keybinding[\\/]browser[\\/]keybindingService\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { registerKeybindingRefresher as __obsidiumRegisterKeybindingRefresher } from ${JSON.stringify(runtimePath)};\n` + text;
-						text = mustReplace(
-							text,
-							'this._cachedResolver = null;',
-							'this._cachedResolver = null;\n\t\tthis._register({ dispose: __obsidiumRegisterKeybindingRefresher(() => this.updateResolver()) });',
-							'keybindingService.ts'
-						);
-						return { contents: text, loader: 'ts' };
-					});
-
-					// 4. Hook CodeEditorContributions & CodeEditorWidget -> acopla contribuciones/acciones tardias a editores ya abiertos
-					build.onLoad({ filter: /[\\/]editor[\\/]browser[\\/]widget[\\/]codeEditor[\\/]codeEditorContributions\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = mustReplace(
-							text,
-							'\tpublic get(id: string): IEditorContribution | null {',
-							`\tpublic _obsidiumAddLateContributions(contributions: readonly IEditorContributionDescription[]): void {
-		if (!this._editor || !this._instantiationService) {
-			return;
-		}
-		for (const desc of contributions) {
-			if (this._instances.has(desc.id) || this._pending.has(desc.id)) {
-				continue;
-			}
-			this._pending.set(desc.id, desc);
-			if (this._finishedInstantiation[desc.instantiation]) {
-				this._instantiateById(desc.id);
-			}
-		}
-	}
-
-	public get(id: string): IEditorContribution | null {`,
-							'codeEditorContributions.ts'
-						);
-						return { contents: text, loader: 'ts' };
-					});
-
-					build.onLoad({ filter: /[\\/]editor[\\/]browser[\\/]widget[\\/]codeEditor[\\/]codeEditorWidget\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { registerCodeEditorRefresher as __obsidiumRegisterCodeEditorRefresher } from ${JSON.stringify(runtimePath)};\n` + text;
-						text = mustReplace(
-							text,
-							'this._codeEditorService.addCodeEditor(this);',
-							`if (!codeEditorWidgetOptions.contributions) {
-			this._register({
-				dispose: __obsidiumRegisterCodeEditorRefresher(() => {
-					(this._contributions as unknown as { _obsidiumAddLateContributions?: (c: readonly IEditorContributionDescription[]) => void })._obsidiumAddLateContributions?.(EditorExtensionsRegistry.getEditorContributions());
-					for (const action of EditorExtensionsRegistry.getEditorActions()) {
-						if (this._actions.has(action.id)) {
-							continue;
-						}
-						this._actions.set(action.id, new InternalEditorAction(
-							action.id,
-							action.label,
-							action.alias,
-							action.metadata,
-							action.precondition ?? undefined,
-							(args: unknown): Promise<void> => this._instantiationService.invokeFunction(accessor => Promise.resolve(action.runEditorCommand(accessor, this, args))),
-							this._contextKeyService
-						));
-					}
-				})
-			});
-		}
-		this._codeEditorService.addCodeEditor(this);`,
-							'codeEditorWidget.ts'
+							'\t// Create workbench\n\tcreate(mainWindow.document.body, {',
+							`\t// Decidir antes de crear el workbench: si falta chat, nunca se importa su chunk.\n`
+							+ `\tconst __chatEnabled = __obsidiumIsChatStartupEnabled(config.productConfiguration, product);\n`
+							+ `\t__obsidiumSetChatStartupFlag(__chatEnabled);\n`
+							+ `\tif (__chatEnabled) {\n`
+							+ `\t\ttry {\n`
+							+ `\t\t\tawait import('obsidium-defer:chat');\n`
+							+ `\t\t} catch (error) {\n`
+							+ `\t\t\t__obsidiumShowChatChunkLoadError(mainWindow.document, error);\n`
+							+ `\t\t\treturn;\n`
+							+ `\t\t}\n`
+							+ `\t} else {\n`
+							+ `\t\t__obsidiumRegisterNoChatServices();\n`
+							+ `\t}\n\n`
+							+ `\t// Create workbench\n\tcreate(mainWindow.document.body, {`,
+							'code/browser/workbench/workbench.ts (startup chat gate)'
 						);
 						return { contents: text, loader: 'ts' };
 					});
 				}
 
-				// 5. Hook Workbench.initServices + Workbench.startup
-				build.onLoad({ filter: /[\\/]workbench[\\/]browser[\\/]workbench\.ts$/ }, args => {
-					let text = readFileSync(args.path, 'utf8');
-					text = `import { attachWorkbenchServices as __obsidiumAttachWorkbenchServices, onWorkbenchStarted as __obsidiumOnWorkbenchStarted } from ${JSON.stringify(runtimePath)};\n` + text;
-					text = mustReplace(
-						text,
-						'const instantiationService = new InstantiationService(serviceCollection, true);',
-						'const instantiationService = new InstantiationService(serviceCollection, true);\n\t\t__obsidiumAttachWorkbenchServices(serviceCollection, instantiationService);',
-						'workbench.ts (initServices)'
-					);
-					text = mustReplace(
-						text,
-						'this.restore(lifecycleService);',
-						'this.restore(lifecycleService);\n\t\t\t\t__obsidiumOnWorkbenchStarted();',
-						'workbench.ts (startup)'
+				// Exporta el registro de clientes nombrados: los clientes nulos de extension host se registran desde noChat/.
+				build.onLoad({ filter: /[\\/]services[\\/]extensions[\\/]common[\\/]extHostCustomers\.ts$/ }, args => {
+					const text = mustReplace(
+						readFileSync(args.path, 'utf8'),
+						'class ExtHostCustomersRegistryImpl {',
+						'export class ExtHostCustomersRegistryImpl {',
+						'extHostCustomers.ts (exportar registro)'
 					);
 					return { contents: text, loader: 'ts' };
 				});
-
-				// 6. Hook ExtensionHostManager y ExtensionService -> sincronizar con chunks diferidos / primer pintado
-				if (chunkGroups.length > 0) {
-					build.onLoad({ filter: /[\\/]workbench[\\/]services[\\/]extensions[\\/]common[\\/]extensionHostManager\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { whenDeferredGroupsReady as __obsidiumWhenDeferredGroupsReady } from ${JSON.stringify(runtimePath)};\n` + text;
-						text = mustReplace(
-							text,
-							'return this._createExtensionHostCustomers(this.kind, protocol);',
-							'return __obsidiumWhenDeferredGroupsReady().then(() => this._createExtensionHostCustomers(this.kind, protocol));',
-							'extensionHostManager.ts'
-						);
-						return { contents: text, loader: 'ts' };
-					});
-				}
-
-				if (chunkGroups.length > 0 || deferExthost) {
-					build.onLoad({ filter: /[\\/]workbench[\\/]services[\\/]extensions[\\/]browser[\\/]extensionService\.ts$/ }, args => {
-						let text = readFileSync(args.path, 'utf8');
-						text = `import { whenAfterFirstPaint as __obsidiumWhenAfterFirstPaint, whenDeferredGroupsReady as __obsidiumWhenDeferredGroupsReady } from ${JSON.stringify(runtimePath)};\n` + text;
-						if (deferExthost) {
-							text = mustReplace(
-								text,
-								'await this._initializeIfNeeded();',
-								'await __obsidiumWhenAfterFirstPaint();\n\t\t\tawait this._initializeIfNeeded();',
-								'extensionService.ts (exthost)'
-							);
-						}
-						if (chunkGroups.length > 0) {
-							text = mustReplace(
-								text,
-								'await super._initialize();',
-								'await __obsidiumWhenDeferredGroupsReady();\n\t\tawait super._initialize();',
-								'extensionService.ts (deferred groups)'
-							);
-						}
-						return { contents: text, loader: 'ts' };
-					});
-				}
-
-				// 7a. Extraer imports de efectos secundarios (y singletons diferidos) de workbench.common.main, extensionHost.contribution y terminal.all
+				// Extraer imports de efectos secundarios (y singletons diferidos) de workbench.common.main, extensionHost.contribution y terminal.all.
 				build.onLoad({ filter: /[\\/]workbench[\\/](workbench\.common\.main|api[\\/]browser[\\/]extensionHost\.contribution|contrib[\\/]terminal[\\/]terminal\.all)\.ts$/ }, args => {
 					const rel = toVsRelative(args.path);
 					let text = readFileSync(args.path, 'utf8');
@@ -558,7 +409,7 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 						}
 					}
 					if (rel === 'workbench/workbench.common.main.ts') {
-						if (deferGroups.has('mcp')) {
+						if (expandedSet.has('mcp')) {
 							text = stripLine(text, "import { IAllowedMcpServersService, IMcpGalleryService } from '../platform/mcp/common/mcpManagement.js';", rel);
 							text = stripLine(text, "import { McpGalleryService } from '../platform/mcp/common/mcpGalleryService.js';", rel);
 							text = stripLine(text, "import { AllowedMcpServersService } from '../platform/mcp/common/allowedMcpServersService.js';", rel);
@@ -566,7 +417,7 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 							text = stripLine(text, 'registerSingleton(IAllowedMcpServersService, AllowedMcpServersService, InstantiationType.Delayed);', rel);
 							touched = true;
 						}
-						if (deferGroups.has('agenthost')) {
+						if (expandedSet.has('agenthost')) {
 							text = stripLine(text, "import { AgentHostMcpOAuthMetadataService, IAgentHostMcpOAuthMetadataService } from '../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';", rel);
 							text = stripLine(text, 'registerSingleton(IAgentHostMcpOAuthMetadataService, AgentHostMcpOAuthMetadataService, InstantiationType.Delayed);', rel);
 							touched = true;
@@ -575,8 +426,8 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 					return touched ? { contents: text, loader: 'ts' } : null;
 				});
 
-				// 7b. Cortar cadenas estaticas puntuales (solo cuando el grupo correspondiente esta diferido)
-				if (deferGroups.has('notebook')) {
+				// Cortar cadenas estaticas puntuales (solo cuando el grupo correspondiente esta separado).
+				if (expandedSet.has('notebook')) {
 					// searchResult.ts importaba NotebookEditorWidget entero (~410 KB transitivos) solo para `instanceof NotebookEditorWidget`.
 					build.onLoad({ filter: /[\\/]workbench[\\/]contrib[\\/]search[\\/]browser[\\/]searchTreeModel[\\/]searchResult\.ts$/ }, args => {
 						let text = readFileSync(args.path, 'utf8');
@@ -596,7 +447,7 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 					});
 				}
 
-				// 8. workbench.web.main.ts: extraer imports/singletons diferidos, registrar loader y mantener zoomActions
+				// workbench.web.main.ts: extraer imports/singletons separados e incluir los modulos propios de Obsidium.
 				build.onLoad({ filter: /[\\/]workbench[\\/]workbench\.web\.main\.ts$/ }, args => {
 					const rel = toVsRelative(args.path);
 					let text = readFileSync(args.path, 'utf8');
@@ -606,16 +457,16 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 							text = stripSideEffectImport(text, spec, rel);
 						}
 					}
-					if (deferGroups.has('chat')) {
+					if (expandedSet.has('chat')) {
 						text = stripLine(text, "import { BrowserAgentHostDebugLogsExportService, IAgentHostDebugLogsExportService } from './contrib/chat/browser/actions/exportAgentHostDebugLogsAction.js';", rel);
 						text = stripLine(text, 'registerSingleton(IAgentHostDebugLogsExportService, BrowserAgentHostDebugLogsExportService, InstantiationType.Delayed);', rel);
 					}
-					if (deferGroups.has('mcp')) {
+					if (expandedSet.has('mcp')) {
 						text = stripLine(text, "import { IMcpGalleryManifestService } from '../platform/mcp/common/mcpGalleryManifest.js';", rel);
 						text = stripLine(text, "import { WorkbenchMcpGalleryManifestService } from './services/mcp/browser/mcpGalleryManifestService.js';", rel);
 						text = stripLine(text, 'registerSingleton(IMcpGalleryManifestService, WorkbenchMcpGalleryManifestService, InstantiationType.Delayed);', rel);
 					}
-					if (deferGroups.has('agenthost')) {
+					if (expandedSet.has('agenthost')) {
 						text = stripLine(text, "import { IAgentHostService } from '../platform/agentHost/common/agentService.js';", rel);
 						text = stripLine(text, "import { EditorRemoteAgentHostServiceClient } from './services/agentHost/browser/editorRemoteAgentHostServiceClient.js';", rel);
 						text = stripLine(text, "import { IRemoteAgentHostService } from '../platform/agentHost/common/remoteAgentHostService.js';", rel);
@@ -623,13 +474,10 @@ export function createDeferPlugin({ repo, src, deferGroups }) {
 						text = stripLine(text, 'registerSingleton(IAgentHostService, EditorRemoteAgentHostServiceClient, InstantiationType.Delayed);', rel);
 						text = stripLine(text, 'registerSingleton(IRemoteAgentHostService, EditorWindowRemoteAgentHostService, InstantiationType.Delayed);', rel);
 					}
-					const zoomPath = join(portWorkbench, 'zoomActions.ts').replaceAll('\\', '/');
-					const importPath = join(portWorkbench, 'importActions.ts').replaceAll('\\', '/');
-					const performancePath = join(portWorkbench, 'performanceSettings.ts').replaceAll('\\', '/');
-					const loaderExpr = chunkGroups.length > 0 ? `() => import(${JSON.stringify(`obsidium-defer:${bundleSlug}`)})` : '';
-					text += `\nimport ${JSON.stringify(zoomPath)};\nimport ${JSON.stringify(importPath)};\nimport ${JSON.stringify(performancePath)};\n`;
-					text += `import { setDeferredLoaders as __obsidiumSetDeferredLoaders } from ${JSON.stringify(runtimePath)};\n`;
-					text += `__obsidiumSetDeferredLoaders([${loaderExpr}]);\n`;
+					const ownImports = ownWebMainModules
+						.map(name => `import ${JSON.stringify(join(portWorkbench, name).replaceAll('\\', '/'))};`)
+						.join('\n');
+					text += `\n${ownImports}\n`;
 					return { contents: text, loader: 'ts' };
 				});
 			},
