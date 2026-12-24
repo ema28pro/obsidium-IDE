@@ -157,6 +157,20 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			const to = `formatter?.workspaceSuffix || (scheme === 'vscode-remote' && authority ? 'Local' : authority) || ''`;
 			return { contents: text.replace(from, () => to), loader: 'ts' };
 		});
+		// El motor de extensiones de dentro de la ventana solo arranca si alguna lo necesita, como en el escritorio.
+		build.onLoad({ filter: /[\\/]services[\\/]extensions[\\/]browser[\\/]extensionService\.ts$/ }, args => {
+			let text = readFileSync(args.path, 'utf8');
+			for (const [from, to] of [
+				[/isInitialStart\s*\? ExtensionHostStartup\.EagerManualStart\s*: ExtensionHostStartup\.EagerAutoStart/, 'ExtensionHostStartup.LazyAutoStart'],
+				['this._createLocalExtensionHostDataProvider(runningLocations, runningLocation, isInitialStart)', 'this._createLocalExtensionHostDataProvider(runningLocations, runningLocation, false)'],
+			]) {
+				if (text.split(from).length !== 2) {
+					throw new Error('extensionService.ts ya no contiene: ' + from);
+				}
+				text = text.replace(from, () => to);
+			}
+			return { contents: text, loader: 'ts' };
+		});
 		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
 		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
 			const from = 'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions';
@@ -332,6 +346,15 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 				text = text.replace(from, () => to);
 			}
 			return { contents: text, loader: 'ts' };
+		});
+		// Sin ese apartado, VS Code daria por desactivadas las extensiones que solo tienen version web.
+		build.onLoad({ filter: /[\\/]extensionManagement[\\/]browser[\\/]extensionEnablementService\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			const from = 'if (this.extensionManagementServerService.webExtensionManagementServer /* web */) {';
+			if (text.split(from).length !== 2) {
+				throw new Error('extensionEnablementService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {'), loader: 'ts' };
 		});
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');

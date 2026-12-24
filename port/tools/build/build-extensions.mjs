@@ -23,8 +23,8 @@ if (!existsSync(join(source, 'package.json'))) {
 const glob = createRequire(join(source, 'package.json'))('minimatch');
 const minimatch = glob.minimatch ?? glob;
 
-// Pruebas y servicios de Microsoft que no usamos.
-const EXCLUDED = /^(microsoft-authentication|tunnel-forwarding|vscode-.*)$/;
+// Pruebas, servicios de Microsoft que no usamos y la ayuda para crear extensiones, que esta en Open VSX.
+const EXCLUDED = /^(extension-editing|microsoft-authentication|tunnel-forwarding|vscode-.*)$/;
 // `esbuild.browser.mts` es para el extension host web; aqui corren en Bun.
 const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', 'esbuild.markdownEditor.mts', '.esbuild.mts'];
 // Copilot Chat (MIT) no esta en Open VSX: sin el paquete integrado el chat no puede configurarse.
