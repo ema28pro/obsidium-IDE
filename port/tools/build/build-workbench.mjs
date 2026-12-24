@@ -171,6 +171,15 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			}
 			return { contents: text, loader: 'ts' };
 		});
+		// Las tareas esperaban a los dos motores: sin el de la ventana, la lista no llegaba nunca. Basta el principal.
+		build.onLoad({ filter: /[\\/]tasks[\\/]browser[\\/]abstractTaskService\.ts$/ }, args => {
+			const text = readFileSync(args.path, 'utf8');
+			const from = 'return infosCount > 1;';
+			if (text.split(from).length !== 2) {
+				throw new Error('abstractTaskService.ts ya no contiene: ' + from);
+			}
+			return { contents: text.replace(from, () => 'return infosCount > 0 && Array.from(this._taskSystemInfos.values()).flat().some(info => info.platform !== Platform.Platform.Web);'), loader: 'ts' };
+		});
 		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
 		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
 			const from = 'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions';

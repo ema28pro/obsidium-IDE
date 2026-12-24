@@ -9,17 +9,25 @@ exports.activate = () => setTimeout(async () => {
   const r = {}, raiz = v.workspace.workspaceFolders[0].uri;
   const json = () => v.extensions.getExtension('vscode.json-language-features').isActive;
   const tareas = async () => (await v.tasks.fetchTasks({ type: 'npm' })).map(t => t.name).sort().join(',');
+  const paso = t => fs.writeFileSync(path.join(raiz.fsPath, 'paso.txt'), t);
   try {
+    paso('listar tareas');
     r.tareas = await tareas();
+    paso('contar documentos');
     r.documentos = v.workspace.textDocuments.filter(d => d.languageId === 'json').length;
     await new Promise(f => setTimeout(f, 3000));
     r.sinAbrir = json();
+    paso('abrir package.json');
     const doc = await v.workspace.openTextDocument(v.Uri.joinPath(raiz, 'package.json'));
+    paso('editarlo');
     const cambio = new v.WorkspaceEdit();
     cambio.replace(doc.uri, new v.Range(0, 0, 99, 0), JSON.stringify({ name: 'x', scripts: { hola: 'echo 1', nueva: 'echo 2' } }));
     await v.workspace.applyEdit(cambio);
+    paso('refrescar npm');
     await v.commands.executeCommand('npm.refresh');
+    paso('listar tareas sin guardar');
     r.sinGuardar = await tareas();
+    paso('esperar a JSON');
     for (let i = 0; i < 40 && !json(); i++) await new Promise(f => setTimeout(f, 250));
     r.alAbrir = json();
   } catch (e) { r.error = String(e && e.stack); }
@@ -45,7 +53,8 @@ export const builtinActivation = {
 
     await ctx.launch({ trust: true });
     const salida = path.join(ctx.wsDir, 'espia.txt');
-    assert(await ctx.until(() => fs.existsSync(salida), 40000, 250), 'La extension de prueba no termino');
+    const paso = path.join(ctx.wsDir, 'paso.txt');
+    assert(await ctx.until(() => fs.existsSync(salida), 40000, 250), `La extension de prueba no termino; paso: ${fs.existsSync(paso) ? fs.readFileSync(paso, 'utf8') : 'no arranco'}`);
     const r = JSON.parse(fs.readFileSync(salida, 'utf8'));
     ctx.note(JSON.stringify(r));
     assertEq(r.error, undefined, 'error de la extension de prueba');
