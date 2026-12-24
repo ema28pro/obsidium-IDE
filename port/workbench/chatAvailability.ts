@@ -14,6 +14,8 @@ import { INotificationService, Severity } from 'vs/platform/notification/common/
 import { IProductService } from 'vs/platform/product/common/productService.js';
 import { Registry } from 'vs/platform/registry/common/platform.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from 'vs/workbench/common/contributions.js';
+import { IExtensionsWorkbenchService } from 'vs/workbench/contrib/extensions/common/extensions.js';
+import { EnablementState } from 'vs/workbench/services/extensionManagement/common/extensionManagement.js';
 import { IHostService } from 'vs/workbench/services/host/browser/host.js';
 import { CHAT_DISABLE_AI_LOCALSTORAGE_KEY, wasChatLoadedAtStartup } from './startupChat';
 
@@ -35,6 +37,7 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		@INotificationService private readonly notificationService: INotificationService,
 		@IHostService private readonly hostService: IHostService,
 		@IProductService private readonly productService: IProductService,
+		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
 	) {
 		super();
 
@@ -63,10 +66,24 @@ class ChatAvailabilityContribution extends Disposable implements IWorkbenchContr
 		this._register(
 			this.configurationService.onDidChangeConfiguration(e => {
 				if (e.affectsConfiguration(ChatAIDisabledSettingId)) {
-					this.syncMirror();
+					// El aviso de recargar sale cuando Copilot ya quedo guardado.
+					void this.syncExtension().finally(() => this.syncMirror());
 				}
 			}),
 		);
+	}
+
+	// Con el chat cargado, VS Code activa o desactiva Copilot al cambiar el ajuste. Sin el, nadie lo hacia y Copilot no volvia.
+	private async syncExtension(): Promise<void> {
+		const id = this.productService.defaultChatAgent?.chatExtensionId;
+		if (!id || wasChatLoadedAtStartup() !== false) {
+			return;
+		}
+		const copilot = (await this.extensionsWorkbenchService.queryLocal()).find(e => e.identifier.id.toLowerCase() === id.toLowerCase());
+		if (copilot) {
+			const disabled = this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
+			await this.extensionsWorkbenchService.setEnablement(copilot, disabled ? EnablementState.DisabledGlobally : EnablementState.EnabledGlobally);
+		}
 	}
 
 	private syncMirror(): void {

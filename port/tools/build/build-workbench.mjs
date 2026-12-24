@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { builtinPanelEdits } from './builtin-panel.mjs';
+import { buildThemePack, themePackId } from './theme-pack.mjs';
 import { createDeferPlugin, injectDeferredCssLoaders, parseDeferGroups } from './defer-plugin.mjs';
 import { createNls } from './nls-plugin.mjs';
 
@@ -182,12 +184,19 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 		});
 		// Con servidor remoto VS Code pide recargar la ventana. El nuestro es local: basta con reiniciar las extensiones, como en el escritorio.
 		build.onLoad({ filter: /[\\/]extensions[\\/]browser[\\/]extensionsWorkbenchService\.ts$/ }, args => {
-			const from = 'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions';
-			const text = readFileSync(args.path, 'utf8');
-			if (!text.includes(from)) {
-				throw new Error('extensionsWorkbenchService.ts ya no contiene: ' + from);
-			}
-			return { contents: text.replace(from, 'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType'), loader: 'ts' };
+			return {
+				contents: rewrite(args.path, [
+					[
+						'this.extensionManagementServerService.remoteExtensionManagementServer ? ExtensionRuntimeActionType.ReloadWindow : ExtensionRuntimeActionType.RestartExtensions',
+						'ExtensionRuntimeActionType.RestartExtensions as ExtensionRuntimeActionType',
+					],
+					[
+						'bundled with Visual Studio Code. It can be disabled but not uninstalled.',
+						`bundled with Obsidium. It \${this.identifier.id.toLowerCase() === '${themePackId}' ? 'cannot be disabled or uninstalled' : 'can be disabled but not uninstalled'}.`,
+					],
+				], 'extensionsWorkbenchService.ts'),
+				loader: 'ts',
+			};
 		});
 		// "Recommended" no se entera de los archivos que se abren despues que el panel. En el escritorio casi nunca se queda vacia; aqui si.
 		const recommendationEdits = {
@@ -363,8 +372,30 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			if (text.split(from).length !== 2) {
 				throw new Error('extensionEnablementService.ts ya no contiene: ' + from);
 			}
-			return { contents: text.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {'), loader: 'ts' };
+			// El paquete de temas no se puede desactivar: sin el, la ventana se queda sin tema ni iconos de archivo.
+			const lock = 'if (this.isDefaultOrSettingsSyncAuthProviderExtension(extension.manifest)) {';
+			if (!text.includes(lock)) {
+				throw new Error('extensionEnablementService.ts ya no contiene: ' + lock);
+			}
+			return {
+				contents: text
+					.replace(from, () => 'if (installLocation !== ExtensionInstallLocation.Local) {')
+					.replace(lock, () => `if (extension.isBuiltin && extension.identifier.id.toLowerCase() === '${themePackId}' && this.isEnabled(extension)) {
+			throw new Error(localize('obsidium.themePack', "The theme pack cannot be disabled because Obsidium needs it."));
+		}
+		${lock}`),
+				loader: 'ts',
+			};
 		});
+		build.onLoad({ filter: /[\\/]contrib[\\/]extensions[\\/]browser[\\/](extensionsViews|extensionsViewlet|extensionsList|extensionsActions)\.ts$/ }, args => {
+			const name = basename(args.path, '.ts');
+			return { contents: rewrite(args.path, builtinPanelEdits[name], name), loader: 'ts' };
+		});
+		// Los iconos de archivo por defecto van ahora en el paquete de temas.
+		build.onLoad({ filter: /[\\/]services[\\/]themes[\\/]browser[\\/]workbenchThemeService\.ts$/ }, args => ({
+			contents: rewrite(args.path, [["'vscode.vscode-theme-seti-vs-seti'", `'${themePackId}-vs-seti'`]], 'workbenchThemeService.ts'),
+			loader: 'ts',
+		}));
 		// El logo de VS Code es marca registrada: en su lugar va el icono de Obsidium.
 		const icon = readFileSync(join(repo, 'src-tauri/icons/icon.png')).toString('base64');
 		build.onLoad({ filter: /[\\/]code-icon\.svg$/ }, () => ({
@@ -662,9 +693,10 @@ for (const name of readdirSync(join(src, 'extensions'))) {
 		extensions++;
 	}
 }
+const themes = buildThemePack(join(root, 'extensions'));
 writeFileSync(join(root, 'product.json'), JSON.stringify(product, null, '\t'));
 // `env.appRoot` es out-exthost: hay extensiones que leen ahi el product.json.
 if (existsSync(join(repo, 'out-exthost'))) {
 	writeFileSync(join(repo, 'out-exthost/product.json'), JSON.stringify(product, null, '\t'));
 }
-console.log(`out-workbench listo: ${extensions} extensiones declarativas`);
+console.log(`out-workbench listo: ${extensions - themes + 1} extensiones declarativas (${themes} de temas en una)`);
