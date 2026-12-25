@@ -59,7 +59,8 @@ function Test-Instalacion {
         for ($i = 0; $i -lt 90 -and -not $proc; $i++) {
             Start-Sleep 1
             if ($app.HasExited) { throw "Obsidium se cerro con codigo $($app.ExitCode)" }
-            $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq $MotorRuta }
+            # Obsidium lanza antes ese mismo Node un instante para mirar su version: ese proceso no es el motor.
+            $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq $MotorRuta -and $_.CommandLine -like '*--type=extensionHost*' }
         }
         if (-not $proc) { throw "El motor de extensiones ($MotorRuta) no arranco en 90 s" }
         $mjsArgs = @('src-tauri/installer/comprobar.mjs', '9333', $Captura)
