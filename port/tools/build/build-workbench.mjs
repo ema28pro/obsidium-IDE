@@ -398,6 +398,14 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			]], 'chatStatusEntry.ts'),
 			loader: 'ts',
 		}));
+		// VS Code no usa la papelera con servidores remotos; el nuestro esta en este equipo. Sin esto solo ofrece borrar del todo.
+		build.onLoad({ filter: /[\\/]remote[\\/]common[\\/]remoteFileSystemProviderClient\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'{ pathCaseSensitive: remoteAgentEnvironment.os === OperatingSystem.Linux }',
+				'{ pathCaseSensitive: remoteAgentEnvironment.os === OperatingSystem.Linux, trash: remoteAgentEnvironment.os === OperatingSystem.Windows }',
+			]], 'remoteFileSystemProviderClient.ts'),
+			loader: 'ts',
+		}));
 		// "Chat Debug" no pinta nada en la barra lateral si el chat no se cargo.
 		build.onLoad({ filter: /[\\/]api[\\/]browser[\\/]viewsExtensionPoint\.ts$/ }, args => ({
 			contents: rewrite(args.path, [[
