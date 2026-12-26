@@ -113,15 +113,15 @@ impl Link {
         encode(header, &mut bytes);
         encode(body, &mut bytes);
         // Con el candado tomado: el orden de los ids debe ser el de envio.
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = &mut *guard;
         if inner.disposed {
             return false;
         }
-        let frame = inner.protocol.send_regular(&bytes);
-        if !inner.protocol.is_reconnecting() && !inner.protocol.is_paused() {
-            if let Some(writer) = &inner.writer {
-                let _ = writer.send_binary(&frame);
-            }
+        let ready = !inner.protocol.is_reconnecting() && !inner.protocol.is_paused();
+        let frame = inner.protocol.queue_regular(&bytes);
+        if let Some(writer) = inner.writer.as_ref().filter(|_| ready) {
+            let _ = writer.send_binary(frame);
         }
         // Mientras la sesion siga viva, el mensaje queda guardado para reenviarse al reconectar.
         true

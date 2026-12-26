@@ -328,28 +328,38 @@ fn ask(exe: &Path, args: &[&str], input: String, running: &Running, timeout: Dur
         }
         thread::sleep(Duration::from_millis(25));
     };
-    // Con limite: un proceso suyo que siga vivo mantendria abierta la salida.
-    let read = |from: mpsc::Receiver<String>| from.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-    let output = read(output);
+    let output = collect(output);
     if status.success() {
         return Ok(output);
     }
-    let errors = read(errors);
+    let errors = collect(errors);
     let detail = [errors.trim(), output.trim()].into_iter().find(|text| !text.is_empty()).unwrap_or_default();
     let detail = &detail[detail.ceil_char_boundary(detail.len().saturating_sub(400))..];
     Err(failed(if detail.is_empty() { format!("{}: {status}", exe.display()) } else { detail.to_owned() }))
 }
 
-fn read_all(from: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+fn read_all(from: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut content = Vec::new();
-        if let Some(mut from) = from {
-            let _ = from.read_to_end(&mut content);
+        let Some(mut from) = from else { return };
+        let mut buffer = vec![0; 16 * 1024];
+        while let Ok(read @ 1..) = from.read(&mut buffer) {
+            if sender.send(buffer[..read].to_vec()).is_err() {
+                return;
+            }
         }
-        let _ = sender.send(String::from_utf8_lossy(&content).into_owned());
     });
     receiver
+}
+
+/// Lo que escribio un programa que ya termino. Otro que haya dejado abierto mantiene la salida sin cerrar: no se espera por el.
+fn collect(from: mpsc::Receiver<Vec<u8>>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut content = Vec::new();
+    while let Ok(part) = from.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        content.extend(part);
+    }
+    String::from_utf8_lossy(&content).into_owned()
 }
 
 /// Quita el bloque de codigo en el que a veces viene envuelto.
@@ -492,6 +502,8 @@ mod tests {
         let cmd = system.join("cmd.exe");
         let error = ask(&cmd, &["/c", "echo no va& exit 3"], String::new(), &running, TIMEOUT).unwrap_err();
         assert_eq!(error.message, "no va");
+        let left_open = ask(&cmd, &["/c", "echo mensaje& start /b ping -n 5 127.0.0.1"], String::new(), &running, TIMEOUT).unwrap();
+        assert!(left_open.starts_with("mensaje"), "{left_open}");
 
         let ping = |timeout| {
             let start = Instant::now();

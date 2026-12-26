@@ -9,14 +9,16 @@ use exthost::{BackgroundJob, Runtime};
 use serde_json::json;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Lo que VS Code da a las extensiones para `deactivate`, mas un margen.
 const GRACE: Duration = Duration::from_secs(6);
+/// Lo que se espera a un host que no lee antes de darlo por colgado.
+const HUNG_HOST: Duration = Duration::from_secs(30);
 
 struct RelayState {
     generation: u64,
@@ -124,6 +126,7 @@ impl ExtHostSession {
         let Some(mut res) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         let deadline = Instant::now() + GRACE;
         while matches!(res.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            self.close_pipe();
             std::thread::sleep(Duration::from_millis(50));
         }
         // Cierra el job: Windows termina lo que quede del host y sus hijos.
@@ -149,15 +152,41 @@ impl ExtHostSession {
         if let Some(old) = old {
             old.abort();
         }
+        let Some(mut pipe) = self.wait_for_pipe() else {
+            eprintln!("[workbench] exthost ({}): el host no responde, se cierra", short_token(&self.token));
+            self.dispose();
+            return None;
+        };
         // El handshake ya mando Pause y {}; ahora reanudamos al cliente y pedimos replay a Bun.
         let _ = new_writer.send_binary(&RESUME_FRAME);
-        if let Some(pipe) = self.pipe_write.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(pipe) = pipe.as_mut() {
             if let Err(error) = pipe.write_all(&REPLAY_REQUEST_FRAME) {
                 eprintln!("[workbench] exthost ({}): fallo enviando ReplayRequest: {error}", short_token(&self.token));
             }
         }
         eprintln!("[workbench] exthost ({}): cliente reconectado al host vivo", short_token(&self.token));
         Some(generation)
+    }
+
+    /// Si el host no lee, una escritura anterior tiene el pipe tomado para siempre.
+    fn wait_for_pipe(&self) -> Option<MutexGuard<'_, Option<Stream>>> {
+        let deadline = Instant::now() + HUNG_HOST;
+        loop {
+            if let Ok(pipe) = self.pipe_write.try_lock() {
+                return Some(pipe);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Asi se entera el host de que debe cerrarse. Si no lee, el pipe esta tomado: no se espera, y `reap_child` lo termina.
+    fn close_pipe(&self) {
+        if let Ok(mut pipe) = self.pipe_write.try_lock() {
+            pipe.take();
+        }
     }
 
     /// Lee frames del cliente y los escribe enteros al pipe. Devuelve `true` si llego `Disconnect`.
@@ -268,7 +297,7 @@ impl ExtHostSession {
         if let Some(writer) = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take() {
             writer.close();
         }
-        self.pipe_write.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.close_pipe();
     }
 }
 
@@ -285,6 +314,17 @@ Object.defineProperty(globalThis, "_VSCODE_FILE_ROOT", {
 });
 "#;
 
+/// Solo se escribe si cambia: al abrir varias ventanas a la vez, otro host puede estar leyendolo.
+fn write_preload(cwd: &Path) -> io::Result<PathBuf> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = cwd.join("exthost-preload.mjs");
+    if !std::fs::read(&path).is_ok_and(|current| current == FILE_ROOT_PRELOAD.as_bytes()) {
+        std::fs::write(&path, FILE_ROOT_PRELOAD)?;
+    }
+    Ok(path)
+}
+
 pub(crate) fn needs_file_root_preload(entry: &Path) -> bool {
     entry.parent().is_some_and(|dir| dir.join("node_modules").is_dir())
 }
@@ -292,7 +332,7 @@ pub(crate) fn needs_file_root_preload(entry: &Path) -> bool {
 /// Carpeta de trabajo del host: la de datos, que siempre existe y no es un repo ni un proyecto.
 /// Sin esto Bun hereda la de obsidium.exe (el repo de Obsidium) y git o las extensiones
 /// podrian descubrirla y pedir confianza para ella.
-pub(crate) fn host_cwd(data_dir: &Path) -> io::Result<std::path::PathBuf> {
+pub(crate) fn host_cwd(data_dir: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(data_dir)?;
     std::path::absolute(data_dir)
 }
@@ -349,9 +389,7 @@ fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, Backgr
     let entry = std::path::absolute(entry)?;
     let runtime = Runtime::bundled();
     let preload = if needs_file_root_preload(&entry) {
-        let path = cwd.join("exthost-preload.mjs");
-        std::fs::write(&path, FILE_ROOT_PRELOAD)?;
-        Some(path)
+        Some(write_preload(&cwd)?)
     } else {
         None
     };

@@ -116,12 +116,14 @@ impl Search {
 
 impl Channel for Search {
     fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
-        let arg = arg.into_json();
+        let mut arg = arg.into_json();
         match command {
             "files" => self.files(&arg[0]).map(Value::Json),
             "keep" => {
+                // Sin copiarlas: en un proyecto grande ocupan varios MB.
+                let Some(Json::Array(lists)) = arg.get_mut(1).map(Json::take) else { return Err(failed("Faltan las listas")) };
+                let files = lists.into_iter().map(|list| if let Json::String(text) = list { text } else { String::new() }).collect();
                 let key = arg[0].as_str().unwrap_or_default();
-                let files = arg[1].as_array().into_iter().flatten().map(|list| list.as_str().unwrap_or_default().to_owned()).collect();
                 self.forget(key);
                 let _ = self.list(key).set(Ok(files));
                 Ok(Value::Undefined)
@@ -205,7 +207,7 @@ fn read_lists(rg: &Path, folders: &[Folder]) -> Result<Vec<String>, String> {
             let finished = run(rg, args, folder.path, &AtomicBool::new(false), |output| {
                 let _ = output.read_to_end(&mut bytes);
             })?;
-            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            let mut text = String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
             text.shrink_to_fit();
             Ok((text, finished))
         };
@@ -324,7 +326,7 @@ fn search_text(rg: &Path, request: &Json, stop: &AtomicBool, sink: &EventSink) -
             })
         };
         let finished = search(&folder.args)?;
-        if !finished.loops {
+        if !finished.loops || stop.load(Ordering::Relaxed) {
             return Ok(finished);
         }
         search(&folder.without_links()).map(|again| Finished { loops: true, ..again })

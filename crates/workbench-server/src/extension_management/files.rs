@@ -1,6 +1,7 @@
 //! Rutas de extension y archivos JSON de la carpeta de extensiones.
 
 use super::*;
+use crate::fs_channel::raw_uri_parts_to_path;
 
 // ---------- Utilidades URI, JSON y archivos ----------
 
@@ -24,42 +25,10 @@ pub(crate) fn uri_json_to_path(val: &Json) -> Result<PathBuf, IpcError> {
     }
     let authority = obj.get("authority").and_then(Json::as_str).unwrap_or("");
     let raw_path = obj.get("path").and_then(Json::as_str).unwrap_or("");
-    if raw_path.is_empty() || raw_path.contains('\0') || authority.contains('\0') {
+    if raw_path.contains('\0') || authority.contains('\0') {
         return Err(IpcError::new("Invalid", "Ruta URI invalida"));
     }
-
-    if scheme == "file" && !authority.is_empty() && raw_path.len() > 1 {
-        if authority.contains('/') || authority.contains('\\') {
-            return Err(IpcError::new("Invalid", "Autoridad UNC invalida"));
-        }
-        #[cfg(windows)]
-        return Ok(PathBuf::from(format!("\\\\{authority}{}", raw_path.replace('/', "\\"))));
-        #[cfg(not(windows))]
-        return Ok(PathBuf::from(format!("//{authority}{raw_path}")));
-    }
-
-    #[cfg(windows)]
-    {
-        let b = raw_path.as_bytes();
-        let trimmed = if b.len() >= 3
-            && b[0] == b'/'
-            && b[1].is_ascii_alphabetic()
-            && b[2] == b':'
-            && (b.len() == 3 || b[3] == b'/')
-        {
-            &raw_path[1..]
-        } else {
-            raw_path
-        };
-        let mut s = trimmed.replace('/', "\\");
-        if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
-            s.push('\\');
-        }
-        Ok(PathBuf::from(s))
-    }
-
-    #[cfg(not(windows))]
-    Ok(PathBuf::from(raw_path))
+    raw_uri_parts_to_path(scheme, authority, raw_path).map_err(|error| IpcError::new("Invalid", error.message))
 }
 
 pub(super) fn folder_inside_dir(parent: &Path, child: &Path) -> Option<String> {

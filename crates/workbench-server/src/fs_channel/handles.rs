@@ -9,22 +9,31 @@ const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 
 pub(super) struct OpenHandle {
     file: File,
-    pub(super) path: PathBuf,
+    path: PathBuf,
     pos: u64,
     is_write: bool,
     is_append: bool,
     _lock: Option<ResourceLockGuard>,
 }
 
-pub(super) type OpenHandles = Arc<Mutex<HashMap<i32, OpenHandle>>>;
+/// Cada archivo con su candado: uno en un disco lento no para a los demas. `None` si se cerro mientras alguien lo esperaba.
+pub(super) type OpenHandles = Arc<Mutex<HashMap<i32, Arc<Mutex<Option<OpenHandle>>>>>>;
+
+fn take_handle(handles: &OpenHandles, fd: i32) -> Option<OpenHandle> {
+    let handle = handles.lock().unwrap_or_else(|e| e.into_inner()).remove(&fd)?;
+    handle.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn invalid_handle(fd: i32) -> IpcError {
+    fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}"))
+}
 
 /// Cierra el archivo si sigue abierto: uno a medio escribir impediria volver a guardarlo.
 pub(super) struct HeldHandle(pub(super) OpenHandles, pub(super) i32);
 
 impl Drop for HeldHandle {
     fn drop(&mut self) {
-        let handle = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
-        drop(handle);
+        drop(take_handle(&self.0, self.1));
     }
 }
 
@@ -65,7 +74,7 @@ impl FsChannel {
             self.handles
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(fd, handle);
+                .insert(fd, Arc::new(Mutex::new(Some(handle))));
             Ok(Value::Int(fd))
         } else {
             let file = File::open(&path).map_err(|e| to_fs_open_read_error(&path, e))?;
@@ -91,19 +100,14 @@ impl FsChannel {
             self.handles
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(fd, handle);
+                .insert(fd, Arc::new(Mutex::new(Some(handle))));
             Ok(Value::Int(fd))
         }
     }
 
     pub(super) fn cmd_close(&self, args: &[Value]) -> Result<Value, IpcError> {
         let fd = value_as_i32(arg_at(args, 0)?)?;
-        let handle = self
-            .handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&fd)
-            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
+        let handle = take_handle(&self.handles, fd).ok_or_else(|| invalid_handle(fd))?;
 
         if handle.is_write {
             let _ = handle.file.sync_data();
@@ -116,30 +120,33 @@ impl FsChannel {
         Ok(Value::Undefined)
     }
 
+    fn with_handle<T>(&self, fd: i32, work: impl FnOnce(&mut OpenHandle) -> Result<T, IpcError>) -> Result<T, IpcError> {
+        let handle = self.handles.lock().unwrap_or_else(|e| e.into_inner()).get(&fd).cloned().ok_or_else(|| invalid_handle(fd))?;
+        let mut handle = handle.lock().unwrap_or_else(|e| e.into_inner());
+        work(handle.as_mut().ok_or_else(|| invalid_handle(fd))?)
+    }
+
     pub(super) fn cmd_read(&self, args: &[Value]) -> Result<Value, IpcError> {
         let fd = value_as_i32(arg_at(args, 0)?)?;
         let pos = value_as_u64(arg_at(args, 1)?)?;
         let length = value_as_u64(arg_at(args, 2)?)?.min(MAX_READ) as usize;
 
-        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        let handle = handles
-            .get_mut(&fd)
-            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
+        self.with_handle(fd, |handle| {
+            if pos != handle.pos {
+                handle.file.seek(SeekFrom::Start(pos)).map_err(to_fs_error)?;
+                handle.pos = pos;
+            }
 
-        if pos != handle.pos {
-            handle.file.seek(SeekFrom::Start(pos)).map_err(to_fs_error)?;
-            handle.pos = pos;
-        }
+            let mut buf = vec![0u8; length];
+            let bytes_read = handle.file.read(&mut buf).map_err(to_fs_error)?;
+            handle.pos = pos.saturating_add(bytes_read as u64);
+            buf.truncate(bytes_read);
 
-        let mut buf = vec![0u8; length];
-        let bytes_read = handle.file.read(&mut buf).map_err(to_fs_error)?;
-        handle.pos = pos.saturating_add(bytes_read as u64);
-        buf.truncate(bytes_read);
-
-        Ok(Value::Array(vec![
-            Value::VsBuffer(buf),
-            Value::Int(bytes_read as i32),
-        ]))
+            Ok(Value::Array(vec![
+                Value::VsBuffer(buf),
+                Value::Int(bytes_read as i32),
+            ]))
+        })
     }
 
     pub(super) fn cmd_write(&self, args: &[Value]) -> Result<Value, IpcError> {
@@ -155,27 +162,23 @@ impl FsChannel {
             .ok_or_else(|| fs_error(FsErrorCode::Unknown, "Write offset/length out of bounds"))?;
         let slice = &data[offset..end];
 
-        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        let handle = handles
-            .get_mut(&fd)
-            .ok_or_else(|| fs_error(FsErrorCode::Unknown, format!("Invalid file handle {fd}")))?;
-        let path_clone = handle.path.clone();
+        self.with_handle(fd, |handle| {
+            if !handle.is_append && pos != handle.pos {
+                handle
+                    .file
+                    .seek(SeekFrom::Start(pos))
+                    .map_err(|e| to_fs_write_error(Some(&handle.path), e))?;
+                handle.pos = pos;
+            }
 
-        if !handle.is_append && pos != handle.pos {
             handle
                 .file
-                .seek(SeekFrom::Start(pos))
-                .map_err(|e| to_fs_write_error(Some(&path_clone), e))?;
-            handle.pos = pos;
-        }
+                .write_all(slice)
+                .map_err(|e| to_fs_write_error(Some(&handle.path), e))?;
+            handle.pos = pos.saturating_add(slice.len() as u64);
 
-        handle
-            .file
-            .write_all(slice)
-            .map_err(|e| to_fs_write_error(Some(&path_clone), e))?;
-        handle.pos = pos.saturating_add(slice.len() as u64);
-
-        Ok(Value::Int(slice.len() as i32))
+            Ok(Value::Int(slice.len() as i32))
+        })
     }
 
     pub(super) fn listen_read_file_stream(
@@ -214,9 +217,8 @@ impl FsChannel {
                 let mut file = match File::open(&path) {
                     Ok(f) => f,
                     Err(e) => {
-                        let ipc = to_fs_open_read_error(&path, e);
-                        let code = code_from_ipc_name(&ipc.name);
-                        emit_err(code, ipc.message);
+                        let (code, message) = open_read_error(&path, e);
+                        emit_err(code, message);
                         return;
                     }
                 };

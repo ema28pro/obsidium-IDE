@@ -107,26 +107,20 @@ fn watch_unwatch_excludes_recursive_and_cleanup() {
 
 #[test]
 fn glob_exclude_rules() {
-    assert!(is_excluded(
-        "ignored/a.txt",
-        "/w/ignored/a.txt",
-        &["**/ignored/**".to_string()]
-    ));
-    assert!(is_excluded(
-        "x/y/ignored/z/a.txt",
-        "/w/x/y/ignored/z/a.txt",
-        &["**/ignored/**".to_string()]
-    ));
-    assert!(is_excluded(
-        "a/node_modules/pkg/index.js",
-        "/w/a/node_modules/pkg/index.js",
-        &["node_modules".to_string()]
-    ));
-    assert!(!is_excluded(
-        "a/not_ignored/file.txt",
-        "/w/a/not_ignored/file.txt",
-        &["**/ignored/**".to_string(), "node_modules".to_string()]
-    ));
+    let excluded = |rel: &str, patterns: &[&str]| Excludes::new(patterns.iter().copied()).matches(rel, &format!("/w/{rel}"));
+    assert!(excluded("ignored/a.txt", &["**/ignored/**"]));
+    assert!(excluded("x/y/ignored/z/a.txt", &["**/ignored/**"]));
+    assert!(excluded("a/node_modules/pkg/index.js", &["node_modules"]));
+    assert!(!excluded("a/not_ignored/file.txt", &["**/ignored/**", "node_modules"]));
+    // Una carpeta excluida incluye lo que tiene dentro.
+    assert!(excluded("a/ignored/b/c.txt", &["**/ignored"]));
+    assert!(excluded("build/out/x.js", &["build/*"]));
+    assert!(!excluded("src/build/x.js", &["build/**"]));
+    assert!(excluded("logs/hoy.log", &["*.log"]));
+    assert!(!excluded("logs/hoy.txt", &["*.log", "", "/"]));
+    // Rutas completas.
+    assert!(excluded("a/b.txt", &["/w/a"]) && excluded("a/b.txt", &["/w/a/"]) && excluded("a/b.txt", &["/w/*/b.txt"]));
+    assert!(!excluded("ab/c.txt", &["/w/a"]));
 }
 
 #[test]

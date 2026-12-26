@@ -298,17 +298,19 @@ impl Protocol {
         encode_frame(FrameKind::Disconnect, 0, 0, &[])
     }
 
-    /// Envia un mensaje regular; el frame lleva el ack de lo recibido hasta ahora.
-    pub fn send_regular(&mut self, data: &[u8]) -> Vec<u8> {
+    /// Guarda un mensaje regular hasta que lo confirmen y lo devuelve para enviarlo; el frame lleva el ack de lo recibido hasta ahora.
+    pub fn queue_regular(&mut self, data: &[u8]) -> &[u8] {
         self.outgoing_msg_id = self.outgoing_msg_id.wrapping_add(1);
         let id = self.outgoing_msg_id;
         self.incoming_ack_id = self.incoming_msg_id;
         let frame = encode_frame(FrameKind::Regular, id, self.incoming_ack_id, data);
-        self.pending.push_back(Pending {
-            id,
-            frame: frame.clone(),
-        });
-        frame
+        self.pending.push_back(Pending { id, frame });
+        self.pending.back().map(|pending| pending.frame.as_slice()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn send_regular(&mut self, data: &[u8]) -> Vec<u8> {
+        self.queue_regular(data).to_vec()
     }
 
     /// Envia un mensaje de control (no cuenta para ids ni acks).

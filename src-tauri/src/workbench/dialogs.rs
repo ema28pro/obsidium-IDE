@@ -5,6 +5,7 @@ use crate::workbench::{WorkbenchRuntime, ensure_workbench_window};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
+use workbench_server::environment::uri_path;
 
 const MAX_TITLE_LEN: usize = 256;
 const MAX_NAME_LEN: usize = 255;
@@ -48,18 +49,6 @@ pub struct SaveDialogArgs {
     pub default_name: Option<String>,
     #[serde(default)]
     pub filters: Vec<DialogFilter>,
-}
-
-/// Convierte una ruta nativa (`C:\a b\f.txt`, `\\?\D:\x`) a ruta de URI VS Code (`/c:/a b/f.txt`).
-pub fn native_path_to_uri_path(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let text = text.strip_prefix("//?/").unwrap_or(&text);
-    match text.as_bytes() {
-        [drive, b':', ..] if drive.is_ascii_alphabetic() => {
-            format!("/{}{}", (*drive as char).to_ascii_lowercase(), &text[1..])
-        }
-        _ => text.to_owned(),
-    }
 }
 
 /// Convierte una ruta de URI (`/c:/dev/app`) a ruta nativa para inicializar el directorio del dialogo.
@@ -169,13 +158,13 @@ pub async fn pick_open(
     };
     if args.remember {
         if let Some(parent) = picked.iter().flatten().next().and_then(|h| h.path().parent()) {
-            runtime.state.set_last_dir(native_path_to_uri_path(parent));
+            runtime.state.set_last_dir(uri_path(parent));
         }
     }
     Ok(picked.map(|handles| {
         handles
             .into_iter()
-            .map(|h| native_path_to_uri_path(h.path()))
+            .map(|h| uri_path(h.path()))
             .collect()
     }))
 }
@@ -201,19 +190,12 @@ pub async fn pick_save(
         dialog = dialog.add_filter(&name, &refs);
     }
     let picked = dialog.save_file().await;
-    Ok(picked.map(|h| native_path_to_uri_path(h.path())))
+    Ok(picked.map(|h| uri_path(h.path())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ruta_nativa_a_uri_path() {
-        assert_eq!(native_path_to_uri_path(Path::new(r"C:\Mi Carpeta\hola.md")), "/c:/Mi Carpeta/hola.md");
-        assert_eq!(native_path_to_uri_path(Path::new(r"\\?\D:\Repo\src\main.rs")), "/d:/Repo/src/main.rs");
-        assert_eq!(native_path_to_uri_path(Path::new("/tmp/prueba")), "/tmp/prueba");
-    }
 
     #[test]
     fn uri_path_a_ruta_nativa() {

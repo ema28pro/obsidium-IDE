@@ -27,9 +27,11 @@ fn dispatch_notify_event(
     pending: &(Mutex<PendingChanges>, Condvar),
     monitor: &(Mutex<MonitorState>, Condvar),
 ) {
-    let Ok(event) = res else {
-        return;
-    };
+    // Con un error pudo perderse algun cambio: se repasa todo.
+    let event = res.unwrap_or_else(|error| {
+        eprintln!("[workbench] vigilante de archivos: {error}");
+        Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    });
     if event.need_rescan() {
         let (lock, cvar) = monitor;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -99,14 +101,14 @@ fn dispatch_notify_event(
                     let ev_key = path_lock_key(&cleaned);
                     for w in subs_guard.waiting.values_mut() {
                         if w.match_keys.iter().any(|k| k == &ev_key) {
-                            let c_id = w.correlation_id;
-                            let rep_key = path_lock_key(&w.requested_path);
-                            if accepts_change_type(w.event_filter, FILE_CHANGE_ADDED)
+                            let c_id = w.request.correlation_id;
+                            let rep_key = path_lock_key(&w.request.path);
+                            if accepts_change_type(w.request.event_filter, FILE_CHANGE_ADDED)
                                 && seen.insert((FILE_CHANGE_ADDED, rep_key, c_id))
                             {
                                 collected.push((
                                     FILE_CHANGE_ADDED,
-                                    w.requested_path.clone(),
+                                    w.request.path.clone(),
                                     c_id,
                                 ));
                             }
@@ -159,8 +161,16 @@ struct RootSnap {
 
 struct WaitingSnap {
     req_id: String,
-    requested_path: PathBuf,
+    path: PathBuf,
     added_emitted: bool,
+}
+
+/// Una ruta que se esperaba y ya existe.
+struct Found {
+    req_id: String,
+    path: PathBuf,
+    is_dir: bool,
+    canonical: PathBuf,
 }
 
 struct SubEntrySnapshot {
@@ -263,7 +273,7 @@ impl WatchSession {
         session_id: String,
         sink: EventSink,
         sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>, IpcError> {
         let pending = Arc::new((Mutex::new(PendingChanges::new()), Condvar::new()));
         let monitor = Arc::new((Mutex::new(MonitorState::default()), Condvar::new()));
         let session = Arc::new(Self {
@@ -355,16 +365,55 @@ impl WatchSession {
                     }
                 }
             })
-            .ok();
+            .map_err(to_fs_error)?;
+        *session
+            .coalescer_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
 
-        if let Some(h) = handle {
-            *session
-                .coalescer_thread
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(h);
+        Ok(session)
+    }
+
+    /// Empieza a vigilar algo que existe. Devuelve la carpeta que ocupaba antes esa peticion, y si ya se habia avisado de que existe.
+    pub(super) fn attach(&self, ctl: &mut WatcherCtl, request: WatchRequest, watched_is_dir: bool, canonical: PathBuf) -> Result<(Option<PathBuf>, bool), IpcError> {
+        if ctl.watcher.is_none() {
+            ctl.watcher = Some(start_watcher(
+                Arc::clone(&self.subs),
+                Arc::clone(&self.pending),
+                Arc::clone(&self.monitor),
+            )?);
         }
+        let key = path_lock_key(&canonical);
+        let filter = WatchFilterConfig {
+            watched_norm: normalize_path_for_comparison(&canonical),
+            watched_is_dir,
+            recursive: request.recursive && watched_is_dir,
+            excludes: request.excludes,
+            correlation_id: request.correlation_id,
+            event_filter: request.event_filter,
+        };
+        // Un archivo se vigila desde su carpeta, como ya hace notify en Windows: con dos vigilantes
+        // sobre la misma carpeta cada cambio llegaria dos veces.
+        let root_path = match canonical.parent() {
+            Some(parent) if !watched_is_dir => parent.to_path_buf(),
+            _ => canonical,
+        };
+        ctl.acquire_root(&root_path, filter.recursive)?;
 
-        session
+        let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+        let announced = subs.waiting.get(&request.req_id).is_some_and(|w| w.added_emitted);
+        let old_root = subs.insert_replacing(
+            key,
+            SubEntry {
+                req_id: request.req_id,
+                filter,
+                requested_path: request.path,
+                root_path,
+                requested_recursive: request.recursive,
+                deleted_emitted: false,
+            },
+        );
+        Ok((old_root, announced))
     }
 
     pub(super) fn ensure_monitor_started(session: &Arc<Self>) {
@@ -386,11 +435,12 @@ impl WatchSession {
         }
         let session_weak = Arc::downgrade(session);
         let monitor = Arc::clone(&session.monitor);
-        if let Ok(h) = thread::Builder::new()
+        match thread::Builder::new()
             .name("fs-watch-monitor".to_string())
             .spawn(move || run_watch_monitor(session_weak, monitor))
         {
-            *guard = Some(h);
+            Ok(h) => *guard = Some(h),
+            Err(error) => eprintln!("[workbench] vigilante de archivos: {error}"),
         }
     }
 
@@ -520,8 +570,8 @@ impl WatchSession {
                 .waiting
                 .values()
                 .map(|w| WaitingSnap {
-                    req_id: w.req_id.clone(),
-                    requested_path: w.requested_path.clone(),
+                    req_id: w.request.req_id.clone(),
+                    path: w.request.path.clone(),
                     added_emitted: w.added_emitted,
                 })
                 .collect();
@@ -540,11 +590,16 @@ impl WatchSession {
             })
             .collect();
 
-        let mut waiting_found: Vec<(String, PathBuf, Metadata)> = Vec::new();
+        let mut waiting_found: Vec<Found> = Vec::new();
         let mut waiting_missing_reset: Vec<String> = Vec::new();
         for w in waiting_snap {
-            match fs::metadata(&w.requested_path) {
-                Ok(meta) => waiting_found.push((w.req_id, w.requested_path, meta)),
+            match fs::metadata(&w.path) {
+                Ok(meta) => waiting_found.push(Found {
+                    req_id: w.req_id,
+                    is_dir: meta.is_dir(),
+                    canonical: canonicalize_stripped(&w.path),
+                    path: w.path,
+                }),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     if w.added_emitted {
                         waiting_missing_reset.push(w.req_id);
@@ -566,7 +621,7 @@ impl WatchSession {
             return true;
         }
 
-        waiting_found.sort_by_key(|(_, p, _)| p.as_os_str().len());
+        waiting_found.sort_by_key(|found| found.path.as_os_str().len());
         let mut events_to_emit: Vec<(i32, PathBuf, Option<i64>)> = Vec::new();
 
         let still_has_items = {
@@ -584,147 +639,8 @@ impl WatchSession {
                 }
             }
 
-            for (snap, probe) in root_probes {
-                // Pudo cambiar a recursiva desde que se miro el disco: vale lo de ahora.
-                let Some(recursive) = ctl.roots.get(&snap.key).map(|r| r.recursive) else {
-                    continue;
-                };
-                let reattach_id = match probe {
-                    PathProbe::Missing => match probe_path_identity(&snap.path) {
-                        PathProbe::Missing => {
-                            if let Some(removed) = ctl.roots.remove(&snap.key) {
-                                if let Some(w) = ctl.watcher.as_mut() {
-                                    let _ = w.unwatch(&removed.path);
-                                }
-                                let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-                                subs.move_root_entries_to_waiting(
-                                    &snap.key,
-                                    &removed.path,
-                                    removed.recursive,
-                                    &mut events_to_emit,
-                                );
-                            }
-                            None
-                        }
-                        PathProbe::Present(new_id) => Some(new_id),
-                        PathProbe::Error => None,
-                    },
-                    PathProbe::Present(new_id) => Some(new_id),
-                    PathProbe::Error => None,
-                };
-
-                if let Some(new_id) = reattach_id {
-                    let needs_reattach = !snap.attached
-                        || (new_id.is_some() && new_id != snap.identity);
-                    if needs_reattach {
-                        if let Some(w) = ctl.watcher.as_mut() {
-                            let _ = w.unwatch(&snap.path);
-                        }
-                        if ctl.watch_native(&snap.path, recursive).is_ok() {
-                            if let Some(r) = ctl.roots.get_mut(&snap.key) {
-                                r.identity = new_id;
-                                r.attached = true;
-                            }
-                            let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-                            for entries in subs.by_path.values_mut() {
-                                for entry in entries.iter_mut() {
-                                    if root_owns_entry(
-                                        &snap.key,
-                                        &snap.path,
-                                        recursive,
-                                        entry,
-                                    ) && entry.deleted_emitted
-                                        && ((entry.filter.watched_is_dir
-                                            && path_lock_key(&entry.root_path) == snap.key)
-                                            || fs::metadata(&entry.requested_path).is_ok())
-                                    {
-                                        entry.deleted_emitted = false;
-                                        if entry.filter.accepts_change_type(FILE_CHANGE_ADDED) {
-                                            events_to_emit.push((
-                                                FILE_CHANGE_ADDED,
-                                                entry.requested_path.clone(),
-                                                entry.filter.correlation_id,
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let Some(r) = ctl.roots.get_mut(&snap.key) {
-                            r.attached = false;
-                            r.identity = None;
-                        }
-                    }
-                }
-            }
-
-            for (req_id, requested_path, meta) in waiting_found {
-                if ctl.stopped {
-                    break;
-                }
-                let waiting_info = {
-                    let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-                    subs.waiting
-                        .get(&req_id)
-                        .filter(|w| same_path_exact_or_key(&w.requested_path, &requested_path))
-                        .map(|w| (w.recursive, w.excludes.clone(), w.correlation_id, w.event_filter))
-                };
-                let Some((req_recursive, excludes, correlation_id, event_filter)) = waiting_info
-                else {
-                    continue;
-                };
-
-                let watched_is_dir = meta.is_dir();
-                let effective_recursive = req_recursive && watched_is_dir;
-                let canonical_watch = canonicalize_stripped(&requested_path);
-                let root_path = match canonical_watch.parent() {
-                    Some(parent) if !watched_is_dir => parent.to_path_buf(),
-                    _ => canonical_watch.clone(),
-                };
-
-                if ctl.watcher.is_none() {
-                    match start_watcher(
-                        Arc::clone(&self.subs),
-                        Arc::clone(&self.pending),
-                        Arc::clone(&self.monitor),
-                    ) {
-                        Ok(w) => ctl.watcher = Some(w),
-                        Err(_) => continue,
-                    }
-                }
-
-                if ctl.acquire_root(&root_path, effective_recursive).is_err() {
-                    continue;
-                }
-
-                let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(w) = subs.waiting.remove(&req_id) {
-                    let key = path_lock_key(&canonical_watch);
-                    let filter = WatchFilterConfig {
-                        watched_norm: normalize_path_for_comparison(&canonical_watch),
-                        watched_is_dir,
-                        recursive: effective_recursive,
-                        excludes,
-                        correlation_id,
-                        event_filter,
-                    };
-                    subs.by_req.insert(req_id.clone(), key.clone());
-                    subs.by_path.entry(key).or_default().push(SubEntry {
-                        req_id,
-                        filter,
-                        requested_path: w.requested_path.clone(),
-                        root_path,
-                        requested_recursive: w.recursive,
-                        deleted_emitted: false,
-                    });
-                    if !w.added_emitted && accepts_change_type(event_filter, FILE_CHANGE_ADDED) {
-                        events_to_emit.push((
-                            FILE_CHANGE_ADDED,
-                            w.requested_path,
-                            w.correlation_id,
-                        ));
-                    }
-                }
-            }
+            self.reconcile_roots(&mut ctl, root_probes, &mut events_to_emit);
+            self.promote_waiting(&mut ctl, waiting_found, &mut events_to_emit);
 
             let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
             !ctl.roots.is_empty() || !subs.waiting.is_empty()
@@ -742,6 +658,104 @@ impl WatchSession {
         }
 
         still_has_items
+    }
+
+    /// Suelta las carpetas que ya no existen y vuelve a enganchar las que se borraron y han vuelto.
+    fn reconcile_roots(&self, ctl: &mut WatcherCtl, probes: Vec<(RootSnap, PathProbe)>, events: &mut Vec<(i32, PathBuf, Option<i64>)>) {
+        for (snap, probe) in probes {
+            // Pudo cambiar a recursiva desde que se miro el disco: vale lo de ahora.
+            let Some(recursive) = ctl.roots.get(&snap.key).map(|r| r.recursive) else {
+                continue;
+            };
+            let reattach_id = match probe {
+                PathProbe::Missing => match probe_path_identity(&snap.path) {
+                    PathProbe::Missing => {
+                        if let Some(removed) = ctl.roots.remove(&snap.key) {
+                            if let Some(w) = ctl.watcher.as_mut() {
+                                let _ = w.unwatch(&removed.path);
+                            }
+                            let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                            subs.move_root_entries_to_waiting(
+                                &snap.key,
+                                &removed.path,
+                                removed.recursive,
+                                events,
+                            );
+                        }
+                        None
+                    }
+                    PathProbe::Present(new_id) => Some(new_id),
+                    PathProbe::Error => None,
+                },
+                PathProbe::Present(new_id) => Some(new_id),
+                PathProbe::Error => None,
+            };
+
+            if let Some(new_id) = reattach_id {
+                let needs_reattach = !snap.attached
+                    || (new_id.is_some() && new_id != snap.identity);
+                if needs_reattach {
+                    if let Some(w) = ctl.watcher.as_mut() {
+                        let _ = w.unwatch(&snap.path);
+                    }
+                    if ctl.watch_native(&snap.path, recursive).is_ok() {
+                        if let Some(r) = ctl.roots.get_mut(&snap.key) {
+                            r.identity = new_id;
+                            r.attached = true;
+                        }
+                        let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                        for entries in subs.by_path.values_mut() {
+                            for entry in entries.iter_mut() {
+                                if root_owns_entry(
+                                    &snap.key,
+                                    &snap.path,
+                                    recursive,
+                                    entry,
+                                ) && entry.deleted_emitted
+                                    && ((entry.filter.watched_is_dir
+                                        && path_lock_key(&entry.root_path) == snap.key)
+                                        || fs::metadata(&entry.requested_path).is_ok())
+                                {
+                                    entry.deleted_emitted = false;
+                                    if entry.filter.accepts_change_type(FILE_CHANGE_ADDED) {
+                                        events.push((
+                                            FILE_CHANGE_ADDED,
+                                            entry.requested_path.clone(),
+                                            entry.filter.correlation_id,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(r) = ctl.roots.get_mut(&snap.key) {
+                        r.attached = false;
+                        r.identity = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Empieza a vigilar las rutas que se esperaban y ya existen.
+    fn promote_waiting(&self, ctl: &mut WatcherCtl, waiting_found: Vec<Found>, events: &mut Vec<(i32, PathBuf, Option<i64>)>) {
+        for found in waiting_found {
+            let request = {
+                let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+                subs.waiting
+                    .get(&found.req_id)
+                    .map(|w| w.request.clone())
+                    .filter(|request| path_lock_key(&request.path) == path_lock_key(&found.path))
+            };
+            let Some(request) = request else {
+                continue;
+            };
+            let Ok((_, announced)) = self.attach(ctl, request.clone(), found.is_dir, found.canonical) else {
+                continue;
+            };
+            if !announced && accepts_change_type(request.event_filter, FILE_CHANGE_ADDED) {
+                events.push((FILE_CHANGE_ADDED, request.path, request.correlation_id));
+            }
+        }
     }
 
     fn stop_watchers_and_queue(&self) {

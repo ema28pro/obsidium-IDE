@@ -42,6 +42,7 @@ use watch_changes::*;
 use watch_filter::*;
 use watch_roots::*;
 use watch_session::*;
+pub(crate) use paths::raw_uri_parts_to_path;
 
 const FILE_TYPE_UNKNOWN: i32 = 0;
 const FILE_TYPE_FILE: i32 = 1;

@@ -383,6 +383,7 @@ impl ExtensionManagement {
                         continue;
                     }
 
+                    let visited_before = visited.clone();
                     let mut child_tx = Vec::new();
                     let mut child_results = Vec::new();
                     match self.install_children_for_manifest(
@@ -403,6 +404,8 @@ impl ExtensionManagement {
                             let mut rollback_list = vec![root_tx];
                             rollback_list.extend(child_tx);
                             let _ = self.rollback_installs(&rollback_list);
+                            // Lo que se acaba de quitar puede hacerle falta a la siguiente.
+                            visited = visited_before;
                             let root_err_event = build_install_result(
                                 identifier,
                                 OP_INSTALL,
