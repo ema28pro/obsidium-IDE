@@ -2872,7 +2872,9 @@ impl FsChannel {
 
         let lstat = fs::symlink_metadata(&path).map_err(to_fs_error)?;
 
-        if recursive {
+        if json_bool(opts, "useTrash", false) {
+            crate::trash::move_to_trash(&path).map_err(to_fs_error)?;
+        } else if recursive {
             let target_to_delete = if let Some(postfix) = atomic_postfix {
                 if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
                     let mut tmp_name = name.to_os_string();
