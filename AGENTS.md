@@ -14,6 +14,7 @@ encuentres en el historial: hubo antes otro editor (CodeMirror, `exthost_real.rs
 ## Reglas
 
 - **No compiles en el equipo del usuario**, ni Rust ni la interfaz: lo hace GitHub Actions en cada PR.
+- esbuild no mira los tipos: los de `port/workbench` los revisa el flujo **Tipos** de GitHub al subir la rama.
 - Cada cambio va en una rama con su PR a `main`. Sin líneas de coautoría en los commits.
 - Trabaja en la carpeta en la que te abrieron. Si Git dice que una rama está en uso en otro worktree, crea otra desde
   `origin/main` en vez de irte a esa carpeta.
