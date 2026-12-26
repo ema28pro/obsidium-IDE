@@ -69,7 +69,13 @@ impl Search {
     fn files(&self, request: &Json) -> Result<Json, IpcError> {
         let folders = Folder::all(request)?;
         let key = request["cacheKey"].as_str();
-        let list = key.map(|key| self.list(key)).unwrap_or_default();
+        let list = if request["prepared"] == true {
+            // La filtra la ventana y la deja aqui con `keep`; si no esta, que la prepare.
+            let Some(list) = key.map(|key| self.list(key)).filter(|list| list.get().is_some()) else { return Ok(Json::Null) };
+            list
+        } else {
+            key.map(|key| self.list(key)).unwrap_or_default()
+        };
         let found = list.get_or_init(|| read_lists(&self.rg, &folders)).as_ref().map_err(|error| {
             if let Some(key) = key {
                 self.forget(key);
@@ -113,6 +119,13 @@ impl Channel for Search {
         let arg = arg.into_json();
         match command {
             "files" => self.files(&arg[0]).map(Value::Json),
+            "keep" => {
+                let key = arg[0].as_str().unwrap_or_default();
+                let files = arg[1].as_array().into_iter().flatten().map(|list| list.as_str().unwrap_or_default().to_owned()).collect();
+                self.forget(key);
+                let _ = self.list(key).set(Ok(files));
+                Ok(Value::Undefined)
+            }
             "clear" => {
                 self.forget(arg[0].as_str().unwrap_or_default());
                 Ok(Value::Undefined)
@@ -121,16 +134,19 @@ impl Channel for Search {
         }
     }
 
-    /// `text`: un evento por grupo de archivos y, al acabar, otro con `end`. Soltar la suscripcion para la busqueda.
+    /// `text`: un evento por grupo de archivos. `run`: la salida de ripgrep tal cual, para el `FileWalker` de la ventana.
+    /// Al acabar, los dos envian otro con `end`. Soltar la suscripcion para la busqueda.
     fn listen(&self, event: &str, arg: Value, sink: EventSink) -> Result<Subscription, IpcError> {
-        if event != "text" {
-            return Err(IpcError::new("Error", format!("Evento no disponible: {event}")));
-        }
+        let work = match event {
+            "text" => search_text,
+            "run" => run_raw,
+            _ => return Err(IpcError::new("Error", format!("Evento no disponible: {event}"))),
+        };
         let (rg, request) = (self.rg.clone(), arg.into_json());
         let stop = Stop::default();
         let stopped = stop.0.clone();
         thread::spawn(move || {
-            let end = search_text(&rg, &request, &stopped, &sink).unwrap_or_else(|error| json!({ "error": error.message }));
+            let end = work(&rg, &request, &stopped, &sink).unwrap_or_else(|error| json!({ "error": error.message, "failed": error.message }));
             sink(Value::Json(json!({ "end": end })));
         });
         Ok(Box::new(stop))
@@ -156,16 +172,15 @@ struct Folder<'a> {
 impl<'a> Folder<'a> {
     fn all(request: &'a Json) -> Result<Vec<Self>, IpcError> {
         let folders = request["folders"].as_array().ok_or_else(|| failed("Faltan las carpetas"))?;
-        folders
-            .iter()
-            .map(|folder| {
-                Ok(Self {
-                    path: folder["path"].as_str().ok_or_else(|| failed("Falta la ruta"))?,
-                    name: folder["name"].as_str().filter(|name| !name.is_empty()),
-                    args: folder["args"].as_array().into_iter().flatten().filter_map(Json::as_str).collect(),
-                })
-            })
-            .collect()
+        folders.iter().map(Self::new).collect()
+    }
+
+    fn new(folder: &'a Json) -> Result<Self, IpcError> {
+        Ok(Self {
+            path: folder["path"].as_str().ok_or_else(|| failed("Falta la ruta"))?,
+            name: folder["name"].as_str().filter(|name| !name.is_empty()),
+            args: folder["args"].as_array().into_iter().flatten().filter_map(Json::as_str).collect(),
+        })
     }
 
     fn without_links(&self) -> Vec<&'a str> {
@@ -210,6 +225,8 @@ struct Finished {
     errors: String,
     /// Se paro por tener demasiados enlaces en bucle.
     loops: bool,
+    /// Acabo sola y encontro algo.
+    success: bool,
 }
 
 /// Lanza ripgrep y pasa su salida a `read` en otro hilo, para poder pararlo aunque no encuentre nada.
@@ -221,7 +238,7 @@ fn run(rg: &Path, args: &[&str], folder: &str, stop: &AtomicBool, read: impl FnO
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else { return Err(io::Error::other("Sin salida")) };
     let loops = AtomicUsize::new(0);
     let too_many = || loops.load(Ordering::Relaxed) > MAX_LOOPS;
-    let errors = thread::scope(|scope| {
+    let (errors, success) = thread::scope(|scope| {
         let errors = scope.spawn(|| {
             let mut text = String::new();
             for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
@@ -240,18 +257,51 @@ fn run(rg: &Path, args: &[&str], folder: &str, stop: &AtomicBool, read: impl FnO
             read(&mut BufReader::with_capacity(64 * 1024, stdout));
             waiting.unpark();
         });
-        while !reader.is_finished() {
+        loop {
+            // Primero se mira si ya no lee: asi lo que lo paro se ve en esta misma vuelta.
+            let finished = reader.is_finished();
             if stop.load(Ordering::Relaxed) || too_many() {
                 let _ = child.kill();
             }
+            if finished {
+                break;
+            }
             thread::park_timeout(Duration::from_millis(20));
         }
-        // Ya acabo, o sobra lo que quede.
-        let _ = child.kill();
-        let _ = child.wait();
-        errors.join().unwrap_or_default()
+        let success = child.wait().is_ok_and(|status| status.success());
+        (errors.join().unwrap_or_default(), success)
     });
-    Ok(Finished { errors, loops: too_many() })
+    Ok(Finished { errors, loops: too_many(), success })
+}
+
+/// Envia lineas enteras segun las escribe ripgrep, para poder parar en cuanto la ventana tenga bastantes.
+fn send_lines(output: &mut dyn BufRead, mut send: impl FnMut(&str) -> bool) {
+    let mut pending: Vec<u8> = Vec::new();
+    while let Ok(block) = output.fill_buf() {
+        let read = block.len();
+        pending.extend_from_slice(block);
+        output.consume(read);
+        let end = if read == 0 { pending.len() } else { pending.iter().rposition(|byte| *byte == b'\n').map_or(0, |last| last + 1) };
+        if end > 0 && !send(&String::from_utf8_lossy(&pending[..end])) || read == 0 {
+            return;
+        }
+        pending.drain(..end);
+    }
+}
+
+fn run_raw(rg: &Path, request: &Json, stop: &AtomicBool, sink: &EventSink) -> Result<Json, IpcError> {
+    let folder = Folder::new(request)?;
+    let finished = run(rg, &folder.args, folder.path, stop, |output| {
+        send_lines(output, |lines| {
+            let more = sink(Value::Json(json!({ "out": lines }))) && !stop.load(Ordering::Relaxed);
+            if !more {
+                stop.store(true, Ordering::Relaxed);
+            }
+            more
+        });
+    })
+    .map_err(|error| failed(format!("{}: {error}", rg.display())))?;
+    Ok(json!({ "code": i32::from(!finished.success), "errors": finished.errors, "loops": finished.loops }))
 }
 
 fn search_text(rg: &Path, request: &Json, stop: &AtomicBool, sink: &EventSink) -> Result<Json, IpcError> {

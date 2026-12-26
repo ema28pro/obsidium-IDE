@@ -406,12 +406,33 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 			]], 'viewsExtensionPoint.ts'),
 			loader: 'ts',
 		}));
-		// El buscador esta en Rust (search.rs). La ventana solo prepara los argumentos de ripgrep, con estos dos archivos de VS Code.
+		// El buscador esta en Rust (search.rs). La ventana decide que se busca con el codigo de VS Code que antes iba en el extension host.
 		build.onLoad({ filter: /[\\/]services[\\/]search[\\/]browser[\\/]searchService\.ts$/ }, args => ({
 			contents: `import { RustSearch } from ${JSON.stringify(join(portWorkbench, 'search.ts').replaceAll('\\', '/'))};\n${rewrite(args.path, [[
-				'\t\tthis.registerSearchResultProvider(Schemas.file, SearchProviderType.text, searchProvider);\n\t}\n',
-				'\t\tthis.registerSearchResultProvider(Schemas.file, SearchProviderType.text, searchProvider);\n\t}\n\n\toverride registerSearchResultProvider(scheme: string, type: SearchProviderType, provider: ISearchResultProvider) {\n\t\treturn super.registerSearchResultProvider(scheme, type, scheme === Schemas.vscodeRemote && type !== SearchProviderType.aiText ? this.instantiationService.createInstance(RustSearch, provider) : provider);\n\t}\n',
+				'\t\tthis.registerSearchResultProvider(Schemas.file, SearchProviderType.text, searchProvider);\n',
+				`\t\tthis.registerSearchResultProvider(Schemas.file, SearchProviderType.text, searchProvider);
+		const rustSearch = this.instantiationService.createInstance(RustSearch);
+		this.registerSearchResultProvider(Schemas.vscodeRemote, SearchProviderType.file, rustSearch);
+		this.registerSearchResultProvider(Schemas.vscodeRemote, SearchProviderType.text, rustSearch);
+		this.registerSearchResultProvider(Schemas.vscodeUserData, SearchProviderType.text, rustSearch);\n`,
 			]], 'searchService.ts')}`,
+			loader: 'ts',
+		}));
+		// Los notebooks piden sus archivos desde el extension host (src-extHostSearch.patch).
+		build.onLoad({ filter: /[\\/]api[\\/]browser[\\/]mainThreadSearch\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'\t$handleTelemetry(',
+				'\tasync $fileSearch(query: IFileQuery, token: CancellationToken): Promise<URI[]> {\n\t\treturn (await this._searchService.fileSearch(revive(query), token)).results.map(({ resource }) => resource);\n\t}\n\n\t$handleTelemetry(',
+			]], 'mainThreadSearch.ts'),
+			loader: 'ts',
+		}));
+		build.onLoad({ filter: /[\\/]services[\\/]search[\\/]node[\\/]fileSearch\.ts$/ }, args => ({
+			contents: rewrite(args.path, [
+				["import * as childProcess from 'child_process';\n", ''],
+				["import { Readable } from 'stream';\n", ''],
+				["import { StringDecoder } from 'string_decoder';\n", 'class StringDecoder { write(text: string) { return text; } }\n'],
+				["process.on('exit', () => {\n\tkillCmds.forEach(cmd => cmd());\n});\n", ''],
+			], 'fileSearch.ts'),
 			loader: 'ts',
 		}));
 		build.onLoad({ filter: /[\\/]services[\\/]search[\\/]node[\\/]ripgrepFileSearch\.ts$/ }, args => ({

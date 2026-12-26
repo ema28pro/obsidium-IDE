@@ -83,3 +83,35 @@ fn ctrl_p_reutiliza_la_lista_y_olvida_las_viejas() {
     }
     assert!(search.lists.lock().unwrap().iter().all(|(key, _)| key != "k"));
 }
+
+#[test]
+fn ctrl_p_usa_la_lista_que_filtra_la_ventana() {
+    let search = Search::new(Path::new("no-existe"));
+    let request = json!([{ "cacheKey": "k", "pattern": "a", "prepared": true, "folders": [{ "path": "." }, { "path": "x" }] }]);
+    let files = || search.call("files", Value::Json(request.clone())).unwrap().into_json();
+    assert!(files().is_null());
+    search.call("keep", Value::Json(json!(["k", ["a.txt\nb.txt", "ba.txt"]]))).unwrap();
+    assert_eq!(files()["files"], json!([[0, "a.txt"], [1, "ba.txt"]]));
+    search.call("clear", Value::Json(json!(["k"]))).unwrap();
+    assert!(files().is_null());
+}
+
+#[test]
+fn la_salida_se_envia_por_lineas_enteras() {
+    let text = "uno\nañ\nfin";
+    for size in 1..text.len() + 1 {
+        let mut sent = Vec::new();
+        send_lines(&mut BufReader::with_capacity(size, text.as_bytes()), |lines| {
+            sent.push(lines.to_owned());
+            true
+        });
+        assert_eq!(sent.concat(), text);
+        assert!(sent.iter().rev().skip(1).all(|lines| lines.ends_with('\n')));
+    }
+    let mut calls = 0;
+    send_lines(&mut BufReader::with_capacity(4, text.as_bytes()), |_| {
+        calls += 1;
+        false
+    });
+    assert_eq!(calls, 1);
+}
