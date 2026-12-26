@@ -113,6 +113,8 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Git:** cambios y comparación de archivos. Arriba salen tus repositorios y worktrees: pulsa la rama para cambiarla, **+** para
   abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
   todos (`git.enableSmartCommit`).
+- **Abrir con Obsidium:** clic derecho en una carpeta o un archivo; en Windows 11, dentro de *Mostrar más opciones*. Si
+  Obsidium ya está abierto, se usa ese mismo.
 - **Importar:** trae ajustes, atajos, fragmentos y extensiones de VS Code, VSCodium, Cursor, Windsurf, Antigravity,
   Trae, Kiro o Positron. No copia cuentas ni contraseñas.
 - **Avisos de inicio:** la barra de estado dice qué falta por cargar: la cuenta, Git o las extensiones.

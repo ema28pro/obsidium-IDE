@@ -16,6 +16,7 @@ import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/
 import { reconnect } from './scenarios/reconnect.mjs';
 import { webviewLocalhost } from './scenarios/webview-localhost.mjs';
 import { extensionUninstall } from './scenarios/extensions.mjs';
+import { openFiles } from './scenarios/open-files.mjs';
 import { secretsPersist } from './scenarios/secrets.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
 import { markdownPreview, settingsAndKeybindings } from './scenarios/ui.mjs';
@@ -42,6 +43,7 @@ const ALL_SCENARIOS = [
   reconnect,
   webviewLocalhost,
   extensionUninstall,
+  openFiles,
   secretsPersist,
   fileOps,
   markdownPreview,
