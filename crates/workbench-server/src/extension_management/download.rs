@@ -112,9 +112,8 @@ fn open_https_request(initial_url: &str, post_json: Option<&str>) -> Result<Opti
         };
         let resp = match call {
             Ok(resp) => resp,
-            Err(ureq::Error::Status(code, _)) if post_json.is_some() && (400..500).contains(&code) => {
-                return Ok(None);
-            }
+            // Los demas errores no significan que la extension no exista: puede ser el limite de peticiones.
+            Err(ureq::Error::Status(404, _)) if post_json.is_some() => return Ok(None),
             Err(e) => return Err(IpcError::new(err_code, format!("Error HTTP en {url}: {e}"))),
         };
         let status = resp.status();

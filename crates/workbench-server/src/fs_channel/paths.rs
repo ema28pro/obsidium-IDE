@@ -83,7 +83,8 @@ pub(super) fn uri_to_fs_path(val: &Value, support_vscode_resource: bool) -> Resu
     raw_uri_parts_to_path(scheme, authority, raw_path)
 }
 
-fn raw_uri_parts_to_path(scheme: &str, authority: &str, path: &str) -> Result<PathBuf, IpcError> {
+/// La ruta de una URI ya separada en partes. La usan tambien las extensiones.
+pub(crate) fn raw_uri_parts_to_path(scheme: &str, authority: &str, path: &str) -> Result<PathBuf, IpcError> {
     if path.is_empty() {
         return Err(fs_error(FsErrorCode::Unknown, "URI path is empty"));
     }
@@ -220,6 +221,7 @@ pub(super) fn same_path_exact(a: &Path, b: &Path) -> bool {
     normalize_path_for_comparison(a) == normalize_path_for_comparison(b)
 }
 
+#[cfg(windows)]
 pub(super) fn same_path_ignore_case(a: &Path, b: &Path) -> bool {
     normalize_path_for_comparison(a).to_lowercase()
         == normalize_path_for_comparison(b).to_lowercase()
@@ -253,8 +255,4 @@ pub(super) fn child_prefix(key: &str) -> String {
     } else {
         format!("{key}/")
     }
-}
-
-pub(super) fn same_path_exact_or_key(a: &Path, b: &Path) -> bool {
-    path_lock_key(a) == path_lock_key(b)
 }

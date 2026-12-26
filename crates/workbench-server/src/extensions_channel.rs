@@ -45,7 +45,7 @@ impl ExtensionsScanner {
         for (dir, builtin) in [(&self.builtin_dir, true), (&self.user_dir, false)] {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let (path, folder) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-                if folder.starts_with('.') || folder == "node_modules" || !path.is_dir() || (!builtin && obsolete.get(&folder) == Some(&Json::Bool(true))) {
+                if folder.starts_with('.') || folder.ends_with(".vsctmp") || folder == "node_modules" || !path.is_dir() || (!builtin && obsolete.get(&folder) == Some(&Json::Bool(true))) {
                     continue;
                 }
                 let Some((id, extension)) = self.read(&path, builtin, language, pack.as_ref()) else {
@@ -243,6 +243,8 @@ mod tests {
         write(&user, "c-1.0.0", manifest("c", "1.0.0"));
         write(&user, "vieja", manifest("vieja", "1.0.0"));
         write(&user, "rota", json!({ "name": "x" }));
+        // Lo que queda de una reinstalacion que no pudo borrar la carpeta anterior.
+        write(&user, "a-1.10.0.0a1b2c.vsctmp", manifest("a", "9.0.0"));
         std::fs::write(user.join(".obsolete"), r#"{"vieja":true}"#).unwrap();
         let scanner = ExtensionsScanner { builtin_dir: builtin, user_dir: user, authority: "127.0.0.1:1".into() };
         let found = scanner.scan("es", &[], &[]);

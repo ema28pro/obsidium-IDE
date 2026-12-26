@@ -29,23 +29,14 @@ impl FsChannel {
         let path = uri_to_fs_path(arg_at(args, 2)?, false)?;
         let opts = opt_json_object(args, 3);
 
-        let recursive = json_bool(opts, "recursive", false);
-        let excludes: Vec<String> = opts
-            .and_then(|m| m.get("excludes"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let correlation_id = opts
-            .and_then(|m| m.get("correlationId"))
-            .and_then(|v| v.as_i64());
-        let event_filter = opts
-            .and_then(|m| m.get("filter"))
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32);
+        let request = WatchRequest {
+            req_id,
+            path,
+            recursive: json_bool(opts, "recursive", false),
+            excludes: Excludes::new(opts.and_then(|m| m.get("excludes")).and_then(JsonValue::as_array).into_iter().flatten().filter_map(JsonValue::as_str)),
+            correlation_id: opts.and_then(|m| m.get("correlationId")).and_then(JsonValue::as_i64),
+            event_filter: opts.and_then(|m| m.get("filter")).and_then(JsonValue::as_u64).map(|v| v as u32),
+        };
 
         let session = {
             let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -56,58 +47,14 @@ impl FsChannel {
             return Ok(Value::Undefined);
         };
 
-        let meta = match fs::metadata(&path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                let mut ctl = session
-                    .watcher_ctl
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if ctl.stopped {
-                    return Ok(Value::Undefined);
-                }
-                let match_keys = missing_match_keys(&path);
-                let old_root = {
-                    let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
-                    subs.insert_waiting_replacing(WaitingEntry {
-                        req_id,
-                        requested_path: path,
-                        match_keys,
-                        recursive,
-                        excludes,
-                        correlation_id,
-                        event_filter,
-                        added_emitted: false,
-                    })
-                };
-                if let Some(old) = old_root {
-                    ctl.release_root(&old);
-                }
-                drop(ctl);
-                WatchSession::ensure_monitor_started(&session);
-                session.wake_monitor_items();
-                return Ok(Value::Undefined);
-            }
+        // El disco, antes de tomar los candados.
+        let found = match fs::metadata(&request.path) {
+            // Canonicalizar si es posible para que coincida con las rutas que entrega notify
+            // (p. ej. nombres cortos 8.3 en Windows o enlaces en /tmp en Linux).
+            Ok(meta) => Ok((meta.is_dir(), canonicalize_stripped(&request.path))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(missing_match_keys(&request.path)),
             Err(err) => return Err(to_fs_error(err)),
         };
-
-        let watched_is_dir = meta.is_dir();
-        let effective_recursive = recursive && watched_is_dir;
-
-        // Canonicalizar si es posible para que coincida con las rutas que entrega notify
-        // (p. ej. nombres cortos 8.3 en Windows o enlaces en /tmp en Linux).
-        let canonical_watch = canonicalize_stripped(&path);
-
-        let filter_cfg = WatchFilterConfig {
-            watched_norm: normalize_path_for_comparison(&canonical_watch),
-            watched_is_dir,
-            recursive: effective_recursive,
-            excludes,
-            correlation_id,
-            event_filter,
-        };
-
-        let key = path_lock_key(&canonical_watch);
 
         let mut ctl = session
             .watcher_ctl
@@ -116,34 +63,12 @@ impl FsChannel {
         if ctl.stopped {
             return Ok(Value::Undefined);
         }
-        if ctl.watcher.is_none() {
-            ctl.watcher = Some(start_watcher(
-                Arc::clone(&session.subs),
-                Arc::clone(&session.pending),
-                Arc::clone(&session.monitor),
-            )?);
-        }
-        // Un archivo se vigila desde su carpeta, como ya hace notify en Windows: con dos vigilantes
-        // sobre la misma carpeta cada cambio llegaria dos veces.
-        let root_path = match canonical_watch.parent() {
-            Some(parent) if !watched_is_dir => parent.to_path_buf(),
-            _ => canonical_watch,
-        };
-        ctl.acquire_root(&root_path, effective_recursive)?;
-
-        let old_root = {
-            let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
-            subs.insert_replacing(
-                key,
-                SubEntry {
-                    req_id,
-                    filter: filter_cfg,
-                    requested_path: path,
-                    root_path,
-                    requested_recursive: recursive,
-                    deleted_emitted: false,
-                },
-            )
+        let old_root = match found {
+            Ok((is_dir, canonical)) => session.attach(&mut ctl, request, is_dir, canonical)?.0,
+            Err(match_keys) => {
+                let mut subs = session.subs.lock().unwrap_or_else(|e| e.into_inner());
+                subs.insert_waiting_replacing(WaitingEntry { request, match_keys, added_emitted: false })
+            }
         };
         if let Some(old) = old_root {
             ctl.release_root(&old);
@@ -214,7 +139,7 @@ impl FsChannel {
             Some(authority) => remote_uris(sink, authority),
             None => sink,
         };
-        let session = WatchSession::new(session_id.clone(), sink, Arc::clone(&self.sessions));
+        let session = WatchSession::new(session_id.clone(), sink, Arc::clone(&self.sessions))?;
 
         let prev = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());

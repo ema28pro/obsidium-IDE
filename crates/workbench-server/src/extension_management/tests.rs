@@ -685,6 +685,23 @@ fn paquete_con_miembro_y_dependencia_ausentes() {
 }
 
 #[test]
+fn si_una_falla_la_siguiente_conserva_la_dependencia_comun() {
+    let root = tempfile::tempdir().unwrap();
+    let mut g = MockGallery::default();
+    let mut add = |name: &str, deps: &[&str]| g.add_vsix_version(root.path(), "pub", name, "1.0.0", "universal", false, "^1.80.0", deps, &[]);
+    let uri_a = add("a", &["pub.comun", "pub.rota"]);
+    let uri_b = add("b", &["pub.comun"]);
+    add("comun", &[]);
+    let broken = add("rota", &[]);
+    g.vsix_files.remove(&broken);
+    let mgr = mock_manager(root.path(), Arc::new(g));
+
+    let items = [("a", &uri_a), ("b", &uri_b)].map(|(name, uri)| json!({ "extension": gallery_arg("pub", name, "1.0.0", uri) }));
+    mgr.install_gallery_extensions(&items).unwrap();
+    assert_eq!(mgr.installed_ids(), HashSet::from(["pub.b".to_owned(), "pub.comun".to_owned()]));
+}
+
+#[test]
 fn ciclo_entre_dependencias_y_paquetes() {
     let root = tempfile::tempdir().unwrap();
     let mut g = MockGallery::default();

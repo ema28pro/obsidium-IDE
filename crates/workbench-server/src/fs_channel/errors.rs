@@ -8,8 +8,6 @@ pub(super) enum FsErrorCode {
     FileNotFound,
     FileNotADirectory,
     FileIsADirectory,
-    #[allow(dead_code)]
-    FileExceedsStorageQuota,
     FileTooLarge,
     FileWriteLocked,
     NoPermissions,
@@ -24,7 +22,6 @@ impl FsErrorCode {
             Self::FileNotFound => "EntryNotFound",
             Self::FileNotADirectory => "EntryNotADirectory",
             Self::FileIsADirectory => "EntryIsADirectory",
-            Self::FileExceedsStorageQuota => "EntryExceedsStorageQuota",
             Self::FileTooLarge => "EntryTooLarge",
             Self::FileWriteLocked => "EntryWriteLocked",
             Self::NoPermissions => "NoPermissions",
@@ -67,16 +64,17 @@ pub(super) fn to_fs_error(err: io::Error) -> IpcError {
     fs_error(code, err.to_string())
 }
 
-pub(super) fn to_fs_open_read_error(path: &Path, err: io::Error) -> IpcError {
+pub(super) fn open_read_error(path: &Path, err: io::Error) -> (FsErrorCode, String) {
     let code = io_error_code(&err);
-    if matches!(code, FsErrorCode::NoPermissions | FsErrorCode::Unknown) {
-        if let Ok(meta) = fs::metadata(path) {
-            if meta.is_dir() {
-                return fs_error(FsErrorCode::FileIsADirectory, "File is a directory");
-            }
-        }
+    if matches!(code, FsErrorCode::NoPermissions | FsErrorCode::Unknown) && fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        return (FsErrorCode::FileIsADirectory, "File is a directory".to_owned());
     }
-    fs_error(code, err.to_string())
+    (code, err.to_string())
+}
+
+pub(super) fn to_fs_open_read_error(path: &Path, err: io::Error) -> IpcError {
+    let (code, message) = open_read_error(path, err);
+    fs_error(code, message)
 }
 
 pub(super) fn to_fs_write_error(path: Option<&Path>, err: io::Error) -> IpcError {
@@ -106,21 +104,5 @@ pub(super) fn is_cross_device_error(err: &io::Error) -> bool {
     {
         // EXDEV
         err.raw_os_error() == Some(18)
-    }
-}
-
-pub(super) fn code_from_ipc_name(name: &str) -> FsErrorCode {
-    let prefix = name.strip_suffix(" (FileSystemError)").unwrap_or(name);
-    match prefix {
-        "EntryExists" => FsErrorCode::FileExists,
-        "EntryNotFound" => FsErrorCode::FileNotFound,
-        "EntryNotADirectory" => FsErrorCode::FileNotADirectory,
-        "EntryIsADirectory" => FsErrorCode::FileIsADirectory,
-        "EntryExceedsStorageQuota" => FsErrorCode::FileExceedsStorageQuota,
-        "EntryTooLarge" => FsErrorCode::FileTooLarge,
-        "EntryWriteLocked" => FsErrorCode::FileWriteLocked,
-        "NoPermissions" => FsErrorCode::NoPermissions,
-        "Unavailable" => FsErrorCode::Unavailable,
-        _ => FsErrorCode::Unknown,
     }
 }

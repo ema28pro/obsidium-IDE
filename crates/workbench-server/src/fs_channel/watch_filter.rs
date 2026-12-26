@@ -24,7 +24,7 @@ pub(super) struct WatchFilterConfig {
     pub(super) watched_norm: String,
     pub(super) watched_is_dir: bool,
     pub(super) recursive: bool,
-    pub(super) excludes: Vec<String>,
+    pub(super) excludes: Excludes,
     pub(super) correlation_id: Option<i64>,
     pub(super) event_filter: Option<u32>,
 }
@@ -48,7 +48,7 @@ impl WatchFilterConfig {
             }
         }
 
-        if !rel.is_empty() && is_excluded(&rel, &ev_norm, &self.excludes) {
+        if !rel.is_empty() && self.excludes.matches(&rel, &ev_norm) {
             return None;
         }
 
@@ -56,15 +56,12 @@ impl WatchFilterConfig {
     }
 
     pub(super) fn excludes_direct_child(&self, child_name: &str) -> bool {
-        if self.excludes.is_empty() {
-            return false;
-        }
         let ev_norm = if self.watched_norm == "/" || self.watched_norm.ends_with('/') {
             format!("{}{child_name}", self.watched_norm)
         } else {
             format!("{}/{child_name}", self.watched_norm)
         };
-        is_excluded(child_name, &ev_norm, &self.excludes)
+        self.excludes.matches(child_name, &ev_norm)
     }
 
     pub(super) fn accepts_change_type(&self, change_type: i32) -> bool {
@@ -102,73 +99,75 @@ fn strip_watched_prefix(watched_norm: &str, event_norm: &str) -> Option<String> 
     None
 }
 
-pub(super) fn is_excluded(rel_path: &str, full_norm: &str, excludes: &[String]) -> bool {
-    if excludes.is_empty() {
-        return false;
+/// Patrones ya troceados: se comparan con cada cambio del disco, y un `npm install` son miles.
+#[derive(Clone)]
+pub(super) struct Excludes(Arc<[Exclude]>);
+
+enum Exclude {
+    /// Ruta completa, con todo lo que haya debajo.
+    Absolute(String, Vec<Segment>),
+    /// Sin '/': cualquier carpeta o archivo con ese nombre (p. ej. "node_modules", "*.log").
+    Name(Vec<char>),
+    /// Con '/' (p. ej. "**/node_modules/**", "build/**", "**/a/b").
+    Relative(Vec<Segment>),
+}
+
+enum Segment {
+    /// `**`
+    Any,
+    Glob(Vec<char>),
+}
+
+fn same_case(text: &str) -> String {
+    if cfg!(windows) { text.to_lowercase() } else { text.to_owned() }
+}
+
+fn segments(path: &str) -> impl Iterator<Item = Vec<char>> {
+    path.split('/').filter(|segment| !segment.is_empty()).map(|segment| segment.chars().collect())
+}
+
+impl Excludes {
+    pub(super) fn new<'a>(patterns: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(patterns.into_iter().filter_map(Exclude::new).collect())
     }
 
-    #[cfg(windows)]
-    let (rel, full) = (rel_path.to_lowercase(), full_norm.to_lowercase());
-    #[cfg(not(windows))]
-    let (rel, full) = (rel_path.to_string(), full_norm.to_string());
-
-    let rel_segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
-
-    for raw_pat in excludes {
-        let mut pat = raw_pat.replace('\\', "/");
-        #[cfg(windows)]
-        {
-            pat = pat.to_lowercase();
+    pub(super) fn matches(&self, rel_path: &str, full_norm: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
         }
-        while pat.len() > 1 && pat.ends_with('/') {
-            pat.pop();
-        }
-        if pat.is_empty() {
-            continue;
-        }
-
-        // Patrón absoluto (empieza por '/' o letra de unidad 'c:/')
-        let is_abs = pat.starts_with('/')
-            || (pat.len() >= 2 && pat.as_bytes()[0].is_ascii_alphabetic() && pat.as_bytes()[1] == b':');
-        if is_abs {
-            let full_segs: Vec<&str> = full.split('/').filter(|s| !s.is_empty()).collect();
-            let pat_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
-            if glob_match_segments(&pat_segs, &full_segs)
-                || full.starts_with(&format!("{pat}/"))
-                || full == pat
-            {
-                return true;
+        let full = same_case(full_norm);
+        let rel: Vec<Vec<char>> = segments(&same_case(rel_path)).collect();
+        self.0.iter().any(|exclude| match exclude {
+            Exclude::Absolute(path, pattern) => {
+                full.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    || glob_match_segments(pattern, &segments(&full).collect::<Vec<_>>(), false)
             }
-            continue;
-        }
-
-        // Sin '/': nombre simple o glob de segmento (p. ej. "node_modules", "*.log")
-        if !pat.contains('/') {
-            let pat_chars: Vec<char> = pat.chars().collect();
-            if rel_segs
-                .iter()
-                .any(|seg| glob_match_segment(&pat_chars, &seg.chars().collect::<Vec<_>>()))
-            {
-                return true;
-            }
-            continue;
-        }
-
-        // Patrón relativo con '/' (p. ej. "**/node_modules/**", "build/**", "**/a/b")
-        let pat_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
-        if glob_match_segments(&pat_segs, &rel_segs) {
-            return true;
-        }
-        // También excluir descendientes si el patrón coincide con un directorio prefijo
-        // (p. ej. "**/ignored" debe excluir "ignored/file.txt").
-        for prefix_len in 1..rel_segs.len() {
-            if glob_match_segments(&pat_segs, &rel_segs[..prefix_len]) {
-                return true;
-            }
-        }
+            Exclude::Name(pattern) => rel.iter().any(|segment| glob_match_segment(pattern, segment)),
+            // "**/ignored" tambien excluye "ignored/file.txt".
+            Exclude::Relative(pattern) => glob_match_segments(pattern, &rel, true),
+        })
     }
+}
 
-    false
+impl Exclude {
+    fn new(raw: &str) -> Option<Self> {
+        let mut pattern = same_case(&raw.replace('\\', "/"));
+        while pattern.len() > 1 && pattern.ends_with('/') {
+            pattern.pop();
+        }
+        if pattern.is_empty() {
+            return None;
+        }
+        let pieces = || segments(&pattern).map(|segment| if segment == ['*', '*'] { Segment::Any } else { Segment::Glob(segment) }).collect();
+        let drive = matches!(pattern.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+        Some(if pattern.starts_with('/') || drive {
+            Self::Absolute(pattern.clone(), pieces())
+        } else if pattern.contains('/') {
+            Self::Relative(pieces())
+        } else {
+            Self::Name(pattern.chars().collect())
+        })
+    }
 }
 
 fn glob_match_segment(pat: &[char], txt: &[char]) -> bool {
@@ -200,36 +199,25 @@ fn glob_match_segment(pat: &[char], txt: &[char]) -> bool {
     p == pat.len()
 }
 
-fn glob_match_segments(pat: &[&str], txt: &[&str]) -> bool {
-    let m = pat.len();
-    let n = txt.len();
-    let mut dp = vec![vec![false; n + 1]; m + 1];
-    dp[0][0] = true;
-
-    for i in 1..=m {
-        if pat[i - 1] == "**" {
-            dp[i][0] = dp[i - 1][0];
-        }
-    }
-
-    for i in 1..=m {
-        let p_seg = pat[i - 1];
-        if p_seg == "**" {
-            for j in 1..=n {
-                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
-            }
-        } else {
-            let p_chars: Vec<char> = p_seg.chars().collect();
-            for j in 1..=n {
-                if dp[i - 1][j - 1] {
-                    let t_chars: Vec<char> = txt[j - 1].chars().collect();
-                    if glob_match_segment(&p_chars, &t_chars) {
-                        dp[i][j] = true;
-                    }
+/// Con `below` basta con que el patron coincida con una carpeta de las de arriba.
+fn glob_match_segments(pattern: &[Segment], path: &[Vec<char>], below: bool) -> bool {
+    // `row[n]`: lo que va de patron coincide con los `n` primeros trozos de la ruta.
+    let mut row = vec![false; path.len() + 1];
+    row[0] = true;
+    for segment in pattern {
+        match segment {
+            Segment::Any => {
+                for n in 1..row.len() {
+                    row[n] = row[n] || row[n - 1];
                 }
             }
+            Segment::Glob(glob) => {
+                for n in (1..row.len()).rev() {
+                    row[n] = row[n - 1] && glob_match_segment(glob, &path[n - 1]);
+                }
+                row[0] = false;
+            }
         }
     }
-
-    dp[m][n]
+    row[path.len()] || below && row[1..].contains(&true)
 }

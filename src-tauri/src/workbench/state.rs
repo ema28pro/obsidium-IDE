@@ -107,12 +107,6 @@ pub fn clamp_zoom(level: i32) -> i32 {
     level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL)
 }
 
-/// Suma un paso al nivel actual respetando los limites.
-#[allow(dead_code)]
-pub fn step_zoom(current: i32, delta: i32) -> i32 {
-    clamp_zoom(current.saturating_add(delta))
-}
-
 /// Factor real de escala de WebView2: `1.2 ^ level`, igual que Electron/VS Code.
 pub fn zoom_factor(level: i32) -> f64 {
     1.2_f64.powi(clamp_zoom(level))
@@ -301,6 +295,7 @@ pub fn url_for_key(base: &tauri::Url, key: &str) -> tauri::Url {
 pub struct StateStore {
     path: PathBuf,
     data: Mutex<StateFile>,
+    saving: Mutex<()>,
 }
 
 impl StateStore {
@@ -316,6 +311,7 @@ impl StateStore {
         Self {
             path,
             data: Mutex::new(data),
+            saving: Mutex::new(()),
         }
     }
 
@@ -342,7 +338,7 @@ impl StateStore {
             return;
         };
         let normalized = format!("#{r:02x}{g:02x}{b:02x}");
-        let snapshot = {
+        {
             let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let same_global = guard.last_theme_bg.as_deref() == Some(&normalized);
             let entry = guard.windows.entry(key.to_owned()).or_default();
@@ -351,11 +347,8 @@ impl StateStore {
             }
             entry.theme_bg = Some(normalized.clone());
             guard.last_theme_bg = Some(normalized);
-            guard.clone()
-        };
-        if let Err(error) = write_atomic(&self.path, &snapshot) {
-            eprintln!("[workbench] no se pudo guardar window-state.json: {error}");
         }
+        self.save();
     }
 
     pub fn open(&self) -> Vec<String> {
@@ -399,28 +392,31 @@ impl StateStore {
     }
 
     fn update(&self, f: impl FnOnce(&mut StateFile)) {
-        let snapshot = {
+        {
             let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let before = guard.clone();
             f(&mut guard);
             if *guard == before {
                 return;
             }
-            guard.clone()
-        };
-        if let Err(error) = write_atomic(&self.path, &snapshot) {
-            eprintln!("[workbench] no se pudo guardar window-state.json: {error}");
         }
+        self.save();
     }
 
     pub fn update_entry(&self, key: &str, f: impl FnOnce(&mut WindowEntry)) {
-        let snapshot = {
+        {
             let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let entry = guard.windows.entry(key.to_owned()).or_default();
             f(entry);
             entry.zoom = clamp_zoom(entry.zoom);
-            guard.clone()
-        };
+        }
+        self.save();
+    }
+
+    /// De uno en uno y siempre lo ultimo: dos ventanas a la vez usarian el mismo archivo temporal.
+    fn save(&self) {
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(error) = write_atomic(&self.path, &snapshot) {
             eprintln!("[workbench] no se pudo guardar window-state.json: {error}");
         }
@@ -452,13 +448,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zoom_steps_y_limites() {
+    fn varias_ventanas_guardan_a_la_vez() {
+        let dir = std::env::temp_dir().join(format!("obsidium-guardar-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("window-state.json");
+        let store = StateStore::load(path.clone());
+        std::thread::scope(|scope| {
+            for window in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    for zoom in 1..=5 {
+                        store.update_entry(&format!("/c:/{window}"), |entry| entry.zoom = zoom);
+                    }
+                });
+            }
+        });
+        let saved = StateStore::load(path);
+        assert!((0..8).all(|window| saved.get(&format!("/c:/{window}")).zoom == 5));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn limites_del_zoom() {
         assert_eq!(clamp_zoom(0), 0);
         assert_eq!(clamp_zoom(12), MAX_ZOOM_LEVEL);
         assert_eq!(clamp_zoom(-20), MIN_ZOOM_LEVEL);
-        assert_eq!(step_zoom(0, 1), 1);
-        assert_eq!(step_zoom(8, 1), 8);
-        assert_eq!(step_zoom(-8, -1), -8);
         assert!((zoom_factor(0) - 1.0).abs() < 1e-9);
         assert!((zoom_factor(1) - 1.2).abs() < 1e-9);
         assert!((zoom_factor(-1) - (1.0 / 1.2)).abs() < 1e-9);

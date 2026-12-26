@@ -28,14 +28,21 @@ pub(super) struct SubEntry {
     pub(super) deleted_emitted: bool,
 }
 
-pub(super) struct WaitingEntry {
+/// Lo que la ventana pide vigilar.
+#[derive(Clone)]
+pub(super) struct WatchRequest {
     pub(super) req_id: String,
-    pub(super) requested_path: PathBuf,
-    pub(super) match_keys: Vec<String>,
+    pub(super) path: PathBuf,
     pub(super) recursive: bool,
-    pub(super) excludes: Vec<String>,
+    pub(super) excludes: Excludes,
     pub(super) correlation_id: Option<i64>,
     pub(super) event_filter: Option<u32>,
+}
+
+/// Una ruta que aun no existe.
+pub(super) struct WaitingEntry {
+    pub(super) request: WatchRequest,
+    pub(super) match_keys: Vec<String>,
     pub(super) added_emitted: bool,
 }
 
@@ -55,8 +62,8 @@ impl Subs {
     }
 
     pub(super) fn insert_waiting_replacing(&mut self, entry: WaitingEntry) -> Option<PathBuf> {
-        let old = self.remove(&entry.req_id);
-        self.waiting.insert(entry.req_id.clone(), entry);
+        let old = self.remove(&entry.request.req_id);
+        self.waiting.insert(entry.request.req_id.clone(), entry);
         old
     }
 
@@ -104,13 +111,15 @@ impl Subs {
                     self.waiting.insert(
                         entry.req_id.clone(),
                         WaitingEntry {
-                            req_id: entry.req_id,
-                            requested_path: entry.requested_path,
+                            request: WatchRequest {
+                                req_id: entry.req_id,
+                                path: entry.requested_path,
+                                recursive: entry.requested_recursive,
+                                excludes: entry.filter.excludes,
+                                correlation_id: entry.filter.correlation_id,
+                                event_filter: entry.filter.event_filter,
+                            },
                             match_keys,
-                            recursive: entry.requested_recursive,
-                            excludes: entry.filter.excludes,
-                            correlation_id: entry.filter.correlation_id,
-                            event_filter: entry.filter.event_filter,
                             added_emitted: false,
                         },
                     );
