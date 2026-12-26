@@ -8,7 +8,7 @@ import {
   killAllTracked,
 } from './harness.mjs';
 import { diffExternalChange, stageTwoHunks } from './scenarios/git.mjs';
-import { commitMessage, commitMessageLarge } from './scenarios/commit-message.mjs';
+import { commitMessage, commitMessageExtension, commitMessageLarge } from './scenarios/commit-message.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
 import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
 import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
@@ -29,6 +29,7 @@ const ALL_SCENARIOS = [
   diffExternalChange,
   stageTwoHunks,
   commitMessage,
+  commitMessageExtension,
   commitMessageLarge,
   saveWorkspaceAs,
   externalSaveConflict,

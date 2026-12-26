@@ -14,7 +14,7 @@ const spanish = env.language.toLowerCase().startsWith('es');
 const text = (en: string, es: string) => spanish ? es : en;
 
 export function activate(context: ExtensionContext): void {
-	const detect = () => providers.forEach(provider => commands.executeCommand('setContext', `obsidium.commitMessage.${provider.id}`, !!provider.find()));
+	const detect = () => providers.forEach(provider => commands.executeCommand('setContext', `obsidium.commitMessage.${provider.id}`, !!(extensions.getExtension(provider.extension) || provider.find())));
 	detect();
 	context.subscriptions.push(extensions.onDidChange(detect));
 	for (const provider of providers) {
@@ -34,7 +34,12 @@ async function generate(provider: Provider, root: Uri, token: CancellationToken)
 	const git = extensions.getExtension('vscode.git')?.exports.getAPI(1);
 	const repository = git?.getRepository(root);
 	const exe = provider.find();
-	if (!repository || !exe) {
+	if (!repository) {
+		return;
+	}
+	if (!exe) { // Su extension lo descarga al usarla por primera vez.
+		window.showInformationMessage(text(`${provider.name} is not ready yet. Open its panel, sign in and try again when it finishes downloading.`,
+			`${provider.name} aún no está listo. Abre su panel, inicia sesión y prueba otra vez cuando termine de descargarse.`));
 		return;
 	}
 	const changes = await readChanges(git.git.path, repository.rootUri.fsPath);

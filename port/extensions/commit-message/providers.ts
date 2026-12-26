@@ -13,6 +13,8 @@ const TIMEOUT_MS = 120_000;
 export interface Provider {
 	readonly id: 'claude' | 'antigravity';
 	readonly name: string;
+	/** La extension que trae o descarga el programa. */
+	readonly extension: string;
 	find(): string | undefined;
 	ask(exe: string, prompt: string, token: CancellationToken): Promise<string>;
 }
@@ -24,6 +26,7 @@ export const providers: Provider[] = [
 	{
 		id: 'claude',
 		name: 'Claude Code',
+		extension: 'Anthropic.claude-code',
 		find: () => {
 			const extension = extensions.getExtension('Anthropic.claude-code');
 			return firstFile([extension && join(extension.extensionPath, 'resources/native-binary/claude.exe'), join(homedir(), '.local/bin/claude.exe'), ...inPath('claude.exe')]);
@@ -35,6 +38,7 @@ export const providers: Provider[] = [
 	{
 		id: 'antigravity',
 		name: 'Antigravity',
+		extension: 'Google.google-antigravity',
 		// La ultima es la copia que descarga su extension.
 		find: () => firstFile([process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'agy/bin/agy.exe'), ...inPath('agy.exe'),
 			join(homedir(), '.gemini/bin/agy.exe')]),

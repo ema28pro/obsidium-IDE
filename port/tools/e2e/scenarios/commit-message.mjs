@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assert } from '../harness.mjs';
+import { assert, E2E_DIR } from '../harness.mjs';
 
 const FALSO = `const fs = require('node:fs'), path = require('node:path');
 const dir = path.dirname(process.execPath), texto = fs.readFileSync(0, 'utf8');
@@ -15,17 +15,48 @@ const bar = `[...document.querySelectorAll('.scm-view .scm-input .action-label')
 const box = `document.querySelector('.scm-view .scm-input .view-lines')?.innerText.replace(/\\s+/g, ' ').trim()`;
 const filled = file => () => fs.existsSync(file) && fs.statSync(file).size > 0;
 
-/** Abre Source Control con cambios, dos .env y el Claude falso, y lo elige en la flecha. */
-async function generate(ctx, prepare = () => { }) {
-  const dir = path.join(ctx.dataDir, 'extensions', 'anthropic.claude-code-0.0.1');
-  const bin = path.join(dir, 'resources/native-binary');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'claude-code', publisher: 'Anthropic', version: '0.0.1', engines: { vscode: '*' } }));
-  fs.writeFileSync(path.join(dir, 'falso.js'), FALSO);
-  const compiled = spawnSync(process.execPath, ['build', '--compile', path.join(dir, 'falso.js'), '--outfile', path.join(bin, 'claude.exe')], { encoding: 'utf8' });
-  assert(compiled.status === 0, `No se pudo crear el claude.exe falso: ${compiled.stderr}`);
-  const received = path.join(bin, 'recibido.txt');
+const FALSO_AGY = `const { message } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const response = message.content.includes('CAMBIO_VISIBLE') ? 'feat: desde la extension' : 'faltan los cambios';
+console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response } }));`;
 
+function fakeExtension(ctx, publisher, name) {
+  const dir = path.join(ctx.dataDir, 'extensions', `${publisher}.${name}-0.0.1`.toLowerCase());
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, publisher, version: '0.0.1', engines: { vscode: '*' } }));
+  return dir;
+}
+
+/** Un .exe que ejecuta el .js de al lado. Crearlo tarda 14 s: se hace una vez y se enlaza. */
+function fakeProgram(code, exe) {
+  const shared = path.join(E2E_DIR, 'programa-falso.exe');
+  if (!fs.existsSync(shared)) {
+    const source = path.join(E2E_DIR, 'programa-falso.js');
+    fs.writeFileSync(source, `new Function('require', require('node:fs').readFileSync(process.execPath.replace(/exe$/i, 'js'), 'utf8'))(require);`);
+    const compiled = spawnSync(process.execPath, ['build', '--compile', source, '--outfile', shared], { encoding: 'utf8' });
+    assert(compiled.status === 0, `No se pudo crear el programa falso: ${compiled.stderr}`);
+  }
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe.replace(/exe$/, 'js'), code);
+  fs.linkSync(shared, exe);
+}
+
+/** Abre la flecha y pulsa la opcion de `name`. Devuelve todas las que habia. */
+async function choose(ctx, name) {
+  const items = `[document, ...[...document.querySelectorAll('.shadow-root-host')].map(h => h.shadowRoot)].flatMap(r => [...(r?.querySelectorAll('.monaco-menu .action-item') ?? [])]).filter(e => e.getBoundingClientRect().width > 0)`;
+  await ctx.sleep(1500); // El panel aun se esta colocando.
+  for (let i = 0; i < 3 && !await ctx.ev(`${items}.length`); i++) { // Si la lista se actualiza justo entonces, el menu se cierra.
+    await ctx.click(`(${bar})[1]`, 3000);
+    await ctx.sleep(1000);
+  }
+  const names = await ctx.ev(`${items}.map(e => e.textContent.trim())`);
+  ctx.note(JSON.stringify(names));
+  await ctx.snap('elegir.png');
+  await ctx.click(`${items}.find(e => e.textContent.trim() === 'Generate Commit Message with ${name}')`, 3000);
+  return names;
+}
+
+/** Abre Source Control con cambios, un archivo nuevo y dos .env. */
+async function openChanges(ctx, prepare = () => { }) {
   const write = (name, text) => fs.writeFileSync(path.join(ctx.wsDir, name), text);
   write('a.txt', 'uno\n');
   write('.env', 'CLAVE=vieja\n');
@@ -40,18 +71,20 @@ async function generate(ctx, prepare = () => { }) {
   await ctx.launch();
 
   assert(await ctx.click(`document.querySelector('.activitybar a.action-label[aria-label*="Source Control"]')`, 8000), 'No se pudo abrir Source Control');
-  assert(await ctx.until(`(${bar}).length === 2`, 15000), 'Falta el boton o la flecha para elegir');
+  assert(await ctx.until(`(${bar}).length === 2`, 25000), 'Falta el boton o la flecha para elegir');
+  return write;
+}
 
+/** Lo mismo con el Claude falso, y lo elige en la flecha. */
+async function generate(ctx, prepare) {
+  const bin = path.join(fakeExtension(ctx, 'Anthropic', 'claude-code'), 'resources/native-binary');
+  fakeProgram(FALSO, path.join(bin, 'claude.exe'));
+  const received = path.join(bin, 'recibido.txt');
+
+  const write = await openChanges(ctx, prepare);
   // Copilot esta sin configurar y Claude instalado: la flecha ofrece los dos.
-  const items = `[document, ...[...document.querySelectorAll('.shadow-root-host')].map(h => h.shadowRoot)].flatMap(r => [...(r?.querySelectorAll('.monaco-menu .action-item') ?? [])]).filter(e => e.getBoundingClientRect().width > 0)`;
-  await ctx.sleep(1500); // El panel aun se esta colocando.
-  await ctx.click(`(${bar})[1]`, 3000);
-  await ctx.sleep(600);
-  const names = await ctx.ev(`${items}.map(e => e.textContent.trim())`);
-  ctx.note(JSON.stringify(names));
-  await ctx.snap('elegir.png');
+  const names = await choose(ctx, 'Claude Code');
   assert(names.includes('Generate Commit Message') && names.includes('Generate Commit Message with Claude Code'), 'No se puede elegir entre Copilot y Claude');
-  await ctx.click(`${items}.find(e => e.textContent.trim() === 'Generate Commit Message with Claude Code')`, 3000);
   return { write, received, bin };
 }
 
@@ -77,6 +110,34 @@ export const commitMessage = {
     assert(alive(), 'El programa termino antes de cancelar');
     await ctx.click(`(${bar})[0]`, 3000);
     assert(await ctx.until(() => !alive(), 5000), 'Cancelar no cerro el programa');
+  },
+};
+
+export const commitMessageExtension = {
+  id: 'commit-message-extension',
+  lesson: 'Peticion del usuario: con la extension basta, sin instalar nada mas ni reiniciar',
+  title: 'Antigravity sale en el boton solo con su extension, y funciona en cuanto se descarga su programa',
+  async run(ctx) {
+    fakeExtension(ctx, 'Google', 'google-antigravity');
+    // Un equipo sin los programas de terminal.
+    const home = path.join(ctx.dataDir, 'home'), local = path.join(home, 'AppData/Local');
+    fs.mkdirSync(local, { recursive: true });
+    const before = { USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, PATH: process.env.PATH };
+    process.env.USERPROFILE = home;
+    process.env.LOCALAPPDATA = local;
+    process.env.PATH = before.PATH.split(path.delimiter).filter(dir => !['agy.exe', 'claude.exe'].some(exe => fs.existsSync(path.join(dir, exe)))).join(path.delimiter);
+    try {
+      await openChanges(ctx);
+    } finally {
+      Object.assign(process.env, before);
+    }
+    const names = await choose(ctx, 'Antigravity');
+    assert(names.includes('Generate Commit Message with Antigravity') && !names.includes('Generate Commit Message with Claude Code'), 'No salen las opciones esperadas');
+    assert(await ctx.until(`[...document.querySelectorAll('.notification-toast')].some(e => /Antigravity is not ready yet/.test(e.innerText))`, 8000), 'No avisa de que falta el programa');
+    await ctx.snap('aviso.png');
+    fakeProgram(FALSO_AGY, path.join(home, '.gemini/bin/agy.exe'));
+    await ctx.click(`(${bar})[0]`, 3000);
+    assert(await ctx.until(`(${box}) === 'feat: desde la extension'`, 12000), `No uso el programa descargado: ${await ctx.ev(box)}`);
   },
 };
 
