@@ -477,7 +477,8 @@ impl Shared {
             http::respond(out, "400 Bad Request", &[("Connection", "close")], b"")?;
             return Ok(false);
         }
-        if request.path != SECRET_KEY_PATH {
+        let import = request.path.strip_prefix("/importar/");
+        if request.path != SECRET_KEY_PATH && import.is_none() {
             http::respond(out, "405 Method Not Allowed", &[], b"")?;
             return Ok(true);
         }
@@ -489,6 +490,22 @@ impl Shared {
         if !main_host || !origin_ok || fetch_site_bad || !self.authorized(request) {
             http::respond(out, "403 Forbidden", &[("Connection", "close")], b"Origen o token no permitido")?;
             return Ok(false);
+        }
+        if let Some(id) = import {
+            let copied = importar::Destino::new(&self.data_dir.join("User"), |name| request.param(name))
+                .and_then(|to| importar::copiar_ajustes_sistema(id, &to));
+            match copied {
+                Some(Ok(copied)) => {
+                    let headers = [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store")];
+                    http::respond(out, "200 OK", &headers, json!({ "copiados": copied }).to_string().as_bytes())?;
+                }
+                Some(Err(error)) => {
+                    eprintln!("[workbench] no se pudieron copiar los ajustes de {id}: {error}");
+                    http::respond(out, "500 Internal Server Error", &[], b"")?;
+                }
+                None => http::respond(out, "404 Not Found", &[], b"")?,
+            }
+            return Ok(true);
         }
         let headers = [
             ("Content-Type", "application/octet-stream"),

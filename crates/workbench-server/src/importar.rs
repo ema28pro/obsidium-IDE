@@ -2,6 +2,7 @@
 
 use serde_json::{Value as Json, json};
 use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub struct EditorDef {
@@ -112,6 +113,10 @@ pub fn leer_editor_sistema(id: &str) -> Option<Json> {
     leer_editor(id, appdata.as_deref(), perfil.as_deref())
 }
 
+pub fn copiar_ajustes_sistema(id: &str, destino: &Destino) -> Option<io::Result<bool>> {
+    copiar_ajustes(id, raices_sistema().0.as_deref(), destino)
+}
+
 pub fn estado(reg: &dyn RegistroImportar, appdata: Option<&Path>, perfil: Option<&Path>) -> Json {
     let mut editores = Vec::new();
     for ed in EDITORES {
@@ -139,32 +144,74 @@ pub fn estado(reg: &dyn RegistroImportar, appdata: Option<&Path>, perfil: Option
     })
 }
 
+/// Las extensiones de otro editor y cuales tenia deshabilitadas.
 pub fn leer_editor(id: &str, appdata: Option<&Path>, perfil: Option<&Path>) -> Option<Json> {
     let ed = buscar_editor(id)?;
-    let user_dir = appdata.map(|root| root.join(ed.appdata).join("User"));
-    let settings = user_dir.as_ref().and_then(|u| leer_texto(&u.join("settings.json")));
-    let keybindings = user_dir.as_ref().and_then(|u| leer_texto(&u.join("keybindings.json")));
-    let snippets: Vec<Json> = user_dir
-        .as_ref()
-        .map(|u| leer_snippets(&u.join("snippets")))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(nombre, texto)| json!({ "nombre": nombre, "texto": texto }))
-        .collect();
     let extensiones = perfil
         .map(|root| leer_extensiones(&root.join(ed.perfil).join("extensions").join("extensions.json")))
         .unwrap_or_default();
-    let deshabilitadas = user_dir
-        .as_ref()
-        .map(|u| leer_deshabilitadas(&u.join("globalStorage").join("state.vscdb")))
+    let deshabilitadas = appdata
+        .map(|root| leer_deshabilitadas(&root.join(ed.appdata).join("User").join("globalStorage").join("state.vscdb")))
         .unwrap_or_default();
-    Some(json!({
-        "settings": settings,
-        "keybindings": keybindings,
-        "snippets": snippets,
-        "extensiones": extensiones,
-        "deshabilitadas": deshabilitadas,
-    }))
+    Some(json!({ "extensiones": extensiones, "deshabilitadas": deshabilitadas }))
+}
+
+/// Carpetas donde quedan los ajustes, los atajos y los fragmentos: la del perfil o la general, segun lo que comparta.
+pub struct Destino {
+    pub settings: PathBuf,
+    pub keybindings: PathBuf,
+    pub snippets: PathBuf,
+}
+
+impl Destino {
+    /// `perfil` da el perfil de cada cosa; vacio es el general.
+    pub fn new<'a>(user: &Path, perfil: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
+        let carpeta = |que: &str| match perfil(que).unwrap_or_default() {
+            "" => Some(user.to_path_buf()),
+            id if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => Some(user.join("profiles").join(id)),
+            _ => None,
+        };
+        Some(Self { settings: carpeta("settings")?, keybindings: carpeta("keybindings")?, snippets: carpeta("snippets")? })
+    }
+}
+
+/// `None` si no existe el editor; `false` si no habia nada que copiar.
+pub fn copiar_ajustes(id: &str, appdata: Option<&Path>, destino: &Destino) -> Option<io::Result<bool>> {
+    let origen = appdata?.join(buscar_editor(id)?.appdata).join("User");
+    let mut archivos = Vec::new();
+    for (nombre, carpeta) in [("settings.json", &destino.settings), ("keybindings.json", &destino.keybindings)] {
+        if let Some(texto) = leer_texto(&origen.join(nombre)) {
+            archivos.push((carpeta.join(nombre), texto));
+        }
+    }
+    for (nombre, texto) in leer_snippets(&origen.join("snippets")) {
+        archivos.push((destino.snippets.join("snippets").join(nombre), texto));
+    }
+    Some(archivos.iter().try_for_each(|(archivo, texto)| guardar(archivo, texto)).map(|()| !archivos.is_empty()))
+}
+
+/// Deja al lado una copia de lo que hubiera. Si la copia falla, no se toca el original.
+fn guardar(archivo: &Path, texto: &str) -> io::Result<()> {
+    let junto = |sufijo: &str| {
+        let mut nombre = archivo.as_os_str().to_owned();
+        nombre.push(sufijo);
+        PathBuf::from(nombre)
+    };
+    match std::fs::read(archivo) {
+        // Ya importado: repetirlo pisaria la copia del original.
+        Ok(actual) if actual == texto.as_bytes() => return Ok(()),
+        Ok(actual) if !actual.trim_ascii().is_empty() => {
+            std::fs::copy(archivo, junto(".antes-de-importar"))?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir_all(archivo.parent().unwrap_or(Path::new("")))?,
+        Err(error) => return Err(error),
+    }
+    // La interfaz ignora los `.vsctmp` (userFiles.ts). Con el cambio de nombre no queda nunca a medias.
+    let temporal = junto(".vsctmp");
+    std::fs::write(&temporal, texto).and_then(|()| std::fs::rename(&temporal, archivo)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporal);
+    })
 }
 
 fn leer_texto(path: &Path) -> Option<String> {
@@ -317,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn lee_extensiones_sin_duplicados_y_snippets() {
+    fn copia_los_ajustes_y_lee_extensiones_sin_duplicados() {
         let root = tempfile::tempdir().unwrap();
         let appdata = root.path().join("appdata");
         let perfil = root.path().join("perfil");
@@ -339,17 +386,29 @@ mod tests {
         .unwrap();
 
         let data = leer_editor("AntigravityIDE", Some(&appdata), Some(&perfil)).unwrap();
-        assert_eq!(data["settings"], "// comentario\n{\"a\":1}");
-        assert_eq!(data["keybindings"], "[{\"key\":\"ctrl+k\",\"command\":\"noop\"}]");
-        assert_eq!(
-            data["snippets"],
-            json!([
-                { "nombre": "global.code-snippets", "texto": "{}" },
-                { "nombre": "rust.json", "texto": "{}" },
-            ])
-        );
-        assert_eq!(data["extensiones"], json!(["a.b", "c.d"]));
-        assert_eq!(data["deshabilitadas"], json!([]));
+        assert_eq!(data, json!({ "extensiones": ["a.b", "c.d"], "deshabilitadas": [] }));
+
+        let nuestro = root.path().join("nuestro/User");
+        std::fs::create_dir_all(&nuestro).unwrap();
+        std::fs::write(nuestro.join("settings.json"), "{\"original\":true}").unwrap();
+        // Este perfil comparte los atajos con el general.
+        let destino = Destino::new(&nuestro, |que| (que == "snippets").then_some("-1a2b")).unwrap();
+        let leer = |archivo: &str| std::fs::read_to_string(nuestro.join(archivo)).unwrap();
+        for _ in 0..2 {
+            assert!(copiar_ajustes("AntigravityIDE", Some(&appdata), &destino).unwrap().unwrap());
+            assert_eq!(leer("settings.json"), "// comentario\n{\"a\":1}");
+            // Repetirla no pisa la copia del original.
+            assert_eq!(leer("settings.json.antes-de-importar"), "{\"original\":true}");
+        }
+        assert_eq!(leer("keybindings.json"), "[{\"key\":\"ctrl+k\",\"command\":\"noop\"}]");
+        assert_eq!(std::fs::read_dir(nuestro.join("profiles/-1a2b/snippets")).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&nuestro).unwrap().count(), 4);
+
+        assert!(!copiar_ajustes("Code", Some(&appdata), &destino).unwrap().unwrap());
+        assert!(copiar_ajustes("Desconocido", Some(&appdata), &destino).is_none());
+        for malo in ["..", "a/b", "a\\b", "C:"] {
+            assert!(Destino::new(&nuestro, |_| Some(malo)).is_none(), "{malo}");
+        }
     }
 
     #[test]
