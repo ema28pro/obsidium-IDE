@@ -1,0 +1,85 @@
+name: Montecarlo
+
+# Compara el servidor de main con el de la division y el de los arreglos, con casos al azar hasta que se estabiliza.
+on:
+  push:
+    branches: ['medir/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: montecarlo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: |
+          mkdir exes
+          for version in main=da803e9 division=origin/refactor/separar-archivos arreglos=origin/fix/revision-rust; do
+            nombre=${version%%=*}
+            git worktree add --detach "../$nombre" "${version#*=}"
+            mkdir "../$nombre/crates/workbench-server/examples"
+            cp port/tools/bench/servidor/montecarlo.rs "../$nombre/crates/workbench-server/examples/"
+            (cd "../$nombre" && cargo build --locked --release -p workbench-server --example montecarlo)
+            cp target/release/examples/montecarlo.exe "exes/$nombre.exe"
+          done
+          sha256sum exes/*
+      - uses: actions/upload-artifact@v6
+        with:
+          name: exes
+          path: exes/
+
+  medir:
+    needs: compilar
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        escenario: [abrir, listar, guardar-lista, vigilar, leer-a-la-vez]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        if: matrix.escenario == 'listar'
+        with:
+          repository: microsoft/TypeScript
+          ref: v5.9.3
+          path: proyecto
+      - uses: actions/download-artifact@v7
+        with:
+          name: exes
+          path: exes
+      - name: Traer ripgrep
+        if: matrix.escenario == 'listar'
+        run: |
+          curl -fsSL --retry 3 -o rg.zip https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-pc-windows-msvc.zip
+          destino='rg/node_modules/@vscode/ripgrep-universal/bin/win32-x64'
+          mkdir -p "$destino"
+          7z e rg.zip "-o$destino" rg.exe -r -y -bso0
+      - run: node port/tools/bench/servidor/montecarlo.mjs ${{ matrix.escenario }} exes rg "$(pwd -W)/proyecto" 70
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: montecarlo-${{ matrix.escenario }}
+          path: montecarlo-*.json
