@@ -905,14 +905,14 @@ impl Shared {
                 let sink: EventSink = Arc::new(move |value| weak.upgrade().is_some_and(|ipc| ipc.reply(204, id, &value)));
                 match target.listen(&event, arg, sink) {
                     Ok(subscription) => {
-                        ipc.active.lock().unwrap().insert(id, subscription);
+                        ipc.active.lock().unwrap_or_else(|e| e.into_inner()).insert(id, subscription);
                     }
                     Err(error) => eprintln!("[workbench] {channel}.{event}: {}", error.message),
                 }
             }
             103 => {
                 // Fuera del candado: soltar la suscripcion puede ejecutar codigo del canal.
-                let subscription = ipc.active.lock().unwrap().remove(&id);
+                let subscription = ipc.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 drop(subscription);
             }
             _ => {}

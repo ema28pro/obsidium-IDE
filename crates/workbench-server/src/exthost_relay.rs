@@ -100,7 +100,7 @@ impl ExtHostSession {
                     Ok(frames) => {
                         for frame in frames {
                             // Si no hay WebSocket activo, se descarta; el host reenviara al recibir ReplayRequest.
-                            let writer = self.writer.lock().unwrap().clone();
+                            let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner()).clone();
                             if let Some(writer) = writer {
                                 let _ = writer.send_binary(&frame.bytes);
                             }
@@ -121,7 +121,7 @@ impl ExtHostSession {
     }
 
     fn reap_child(&self) {
-        let Some(mut res) = self.child.lock().unwrap().take() else { return };
+        let Some(mut res) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         let deadline = Instant::now() + GRACE;
         while matches!(res.child.try_wait(), Ok(None)) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -137,7 +137,7 @@ impl ExtHostSession {
             return None;
         }
         let generation = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if self.disposed.load(Ordering::Acquire) {
                 return None;
             }
@@ -145,13 +145,13 @@ impl ExtHostSession {
             state.disconnected_until = None;
             state.generation
         };
-        let old = self.writer.lock().unwrap().replace(new_writer.clone());
+        let old = self.writer.lock().unwrap_or_else(|e| e.into_inner()).replace(new_writer.clone());
         if let Some(old) = old {
             old.abort();
         }
         // El handshake ya mando Pause y {}; ahora reanudamos al cliente y pedimos replay a Bun.
         let _ = new_writer.send_binary(&RESUME_FRAME);
-        if let Some(pipe) = self.pipe_write.lock().unwrap().as_mut() {
+        if let Some(pipe) = self.pipe_write.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             if let Err(error) = pipe.write_all(&REPLAY_REQUEST_FRAME) {
                 eprintln!("[workbench] exthost ({}): fallo enviando ReplayRequest: {error}", short_token(&self.token));
             }
@@ -211,7 +211,7 @@ impl ExtHostSession {
                 eprintln!("[workbench] exthost ({}): Disconnect recibido", short_token(&self.token));
                 return Ok(true);
             }
-            let mut guard = self.pipe_write.lock().unwrap();
+            let mut guard = self.pipe_write.lock().unwrap_or_else(|e| e.into_inner());
             let Some(pipe) = guard.as_mut() else {
                 return Err(io::Error::new(ErrorKind::BrokenPipe, "pipe cerrado"));
             };
@@ -222,7 +222,7 @@ impl ExtHostSession {
 
     fn on_socket_dropped(&self, writer: &Arc<WsWriter>, generation: u64, grace: Duration) {
         {
-            let mut guard = self.writer.lock().unwrap();
+            let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, writer)) {
                 if let Some(old) = guard.take() {
                     old.close();
@@ -232,7 +232,7 @@ impl ExtHostSession {
         if self.disposed.load(Ordering::Acquire) {
             return;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.generation == generation {
             state.disconnected_until = Some((Instant::now() + grace, false));
             eprintln!(
@@ -244,7 +244,7 @@ impl ExtHostSession {
     }
 
     pub(crate) fn shorten_grace(&self, now: Instant, short_grace: Duration) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((deadline, shortened)) = state.disconnected_until.as_mut() {
             if !*shortened {
                 *shortened = true;
@@ -264,7 +264,7 @@ impl ExtHostSession {
     pub(crate) fn is_grace_expired(&self, now: Instant) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .disconnected_until
             .is_some_and(|(deadline, _)| now >= deadline)
     }
@@ -273,11 +273,11 @@ impl ExtHostSession {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.state.lock().unwrap().disconnected_until = None;
-        if let Some(writer) = self.writer.lock().unwrap().take() {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).disconnected_until = None;
+        if let Some(writer) = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take() {
             writer.close();
         }
-        self.pipe_write.lock().unwrap().take();
+        self.pipe_write.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 

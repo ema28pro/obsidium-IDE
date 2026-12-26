@@ -35,7 +35,10 @@ function syncZoom(level: number): number {
 	return clamped;
 }
 
+let zoomChanged = false;
+
 async function applyZoom(level: number): Promise<void> {
+	zoomChanged = true;
 	const clamped = clampZoom(level);
 	const internals = tauriInternals();
 	if (internals) {
@@ -59,7 +62,7 @@ async function applyZoom(level: number): Promise<void> {
 	const internals = tauriInternals();
 	if (internals) {
 		internals.invoke<number>('plugin:workbench|get_zoom', {}).then(level => {
-			if (typeof level === 'number' && Number.isFinite(level)) {
+			if (!zoomChanged && typeof level === 'number' && Number.isFinite(level)) {
 				syncZoom(level);
 			}
 		}).catch(() => {});

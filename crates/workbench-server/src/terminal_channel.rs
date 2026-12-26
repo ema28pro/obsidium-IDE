@@ -247,12 +247,12 @@ impl Terminal {
             terminal.flow.notify_all();
             terminal.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(master);
-        }).map_err(|e| IpcError::new("Error", format!("Could not wait for terminal: {e}")))?;
+        }).map_err(|e| self.abort_start(format!("Could not wait for terminal: {e}")))?;
 
         let terminal = Arc::clone(self);
         thread::Builder::new().name(format!("terminal-reader-{}", self.id)).spawn(move || {
             terminal.read_output(reader);
-        }).map_err(|e| IpcError::new("Error", format!("Could not start terminal reader: {e}")))?;
+        }).map_err(|e| self.abort_start(format!("Could not start terminal reader: {e}")))?;
         Ok(Json::Null)
     }
 
@@ -295,6 +295,22 @@ impl Terminal {
             processes.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
         }
         self.emit("$onProcessExitEvent", json!({ "id": self.id, "event": code }));
+    }
+
+    /// El programa ya corre pero nadie lo va a atender: no debe quedar vivo ni en la lista.
+    fn abort_start(&self, message: String) -> IpcError {
+        self.kill();
+        let master = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.exited = true;
+            state.master.take()
+        };
+        self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(master);
+        if let Some(processes) = self.processes.upgrade() {
+            processes.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        }
+        IpcError::new("Error", message)
     }
 
     /// Termina el programa y todo lo que lanzo.

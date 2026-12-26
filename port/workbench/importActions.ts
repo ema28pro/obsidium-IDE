@@ -71,6 +71,9 @@ async function backupAndWrite(fileService: IFileService, target: URI, text: stri
 	// Si la copia falla, el error sube y no se toca el archivo actual.
 	if (await fileService.exists(target)) {
 		const existing = await fileService.readFile(target);
+		if (existing.value.toString() === text) {
+			return; // Ya importado: repetirlo pisaria la copia del original.
+		}
 		if (existing.value.toString().trim().length > 0) {
 			await fileService.writeFile(joinPath(dirname(target), `${basename(target)}.antes-de-importar`), existing.value);
 		}
@@ -279,22 +282,23 @@ class ObsidiumImportContribution implements IWorkbenchContribution {
 
 	private async importPending(instantiationService: IInstantiationService, logService: ILogService): Promise<void> {
 		try {
-			const state = await fetchJson<ImportStateResponse>('/importar');
-			const pending = state.pendiente;
-			if (!pending) {
-				return;
-			}
-			await fetch('/importar', { method: 'DELETE', cache: 'no-store' });
-			if (!pending.ajustes && !pending.extensiones) {
-				return;
-			}
-			const editorNombre = state.editores.find(e => e.id === pending.id)?.nombre ?? pending.id;
-			await instantiationService.invokeFunction(accessor =>
-				runImport(accessor, pending.id, editorNombre, {
-					ajustes: pending.ajustes,
-					extensiones: pending.extensiones,
-				}),
-			);
+			// Una sola ventana a la vez.
+			await navigator.locks.request('obsidium-import', { ifAvailable: true }, async lock => {
+				const state = lock && await fetchJson<ImportStateResponse>('/importar');
+				const pending = state?.pendiente;
+				if (!pending) {
+					return;
+				}
+				const editorNombre = state.editores.find(e => e.id === pending.id)?.nombre ?? pending.id;
+				await instantiationService.invokeFunction(accessor =>
+					runImport(accessor, pending.id, editorNombre, {
+						ajustes: pending.ajustes,
+						extensiones: pending.extensiones,
+					}),
+				);
+				// Al terminar, no antes: si se cierra la ventana a medias, sigue la proxima vez.
+				await fetch('/importar', { method: 'DELETE', cache: 'no-store' });
+			});
 		} catch (error) {
 			logService.warn('[obsidium] error comprobando importacion pendiente:', error);
 		}
