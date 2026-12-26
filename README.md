@@ -113,6 +113,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Git:** cambios y comparación de archivos. Arriba salen tus repositorios y worktrees: pulsa la rama para cambiarla, **+** para
   abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
   todos (`git.enableSmartCommit`).
+- **Mensajes de commit con IA:** el botón ✨ los escribe con Claude Code o Antigravity si los tienes instalados, también con
+  Copilot apagado. Envía tus cambios con tu propia cuenta y gasta de tu cuota. No envía `.env` ni claves, y si hay
+  demasiados cambios pregunta antes.
 - **Importar:** trae ajustes, atajos, fragmentos y extensiones de VS Code, VSCodium, Cursor, Windsurf, Antigravity,
   Trae, Kiro o Positron. No copia cuentas ni contraseñas.
 - **Avisos de inicio:** la barra de estado dice qué falta por cargar: la cuenta, Git o las extensiones.
