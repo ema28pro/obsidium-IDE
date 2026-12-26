@@ -74,15 +74,14 @@ function Test-Instalacion {
             $extRoot = "$env:APPDATA\com.fixerr.obsidium\workbench\extensions"
             $importOk = $false
             for ($j = 0; $j -lt 60 -and -not $importOk; $j++) {
-                $ext = Get-ChildItem "$extRoot\mechatroner.rainbow-csv-*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+                $faltan = @('mechatroner.rainbow-csv', 'editorconfig.editorconfig', 'mikestead.dotenv' | Where-Object { -not (Test-Path "$extRoot\$_-*") })
                 $pend = (Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue).PSObject.Properties['Importar']
-                if ($ext -and -not $pend) { $importOk = $true; break }
+                if (-not $faltan -and -not $pend) { $importOk = $true; break }
                 Start-Sleep 1
             }
             if (-not $importOk) {
-                $ext = Get-ChildItem "$extRoot\mechatroner.rainbow-csv-*" -Directory -ErrorAction SilentlyContinue
                 $pend = (Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue).PSObject.Properties['Importar']
-                throw "La importacion desde VSCodium no termino en 60 s (extension=$([bool]$ext), pendiente=$($null -ne $pend))"
+                throw "La importacion desde VSCodium no termino en 60 s (faltan=$($faltan -join ', '), pendiente=$($null -ne $pend))"
             }
             "Importacion desde VSCodium comprobada ($j s)"
         }
@@ -158,7 +157,7 @@ function Con-Importacion {
     }
     try {
         New-FakeFile "$env:APPDATA\VSCodium\User\settings.json" '{"editor.tabSize": 3}'
-        New-FakeFile "$env:USERPROFILE\.vscode-oss\extensions\extensions.json" '[{"identifier":{"id":"mechatroner.rainbow-csv"}}]'
+        New-FakeFile "$env:USERPROFILE\.vscode-oss\extensions\extensions.json" '[{"identifier":{"id":"mechatroner.rainbow-csv"}},{"identifier":{"id":"EditorConfig.EditorConfig"}},{"identifier":{"id":"mikestead.dotenv"}}]'
         & $Paso @Argumentos
     } finally {
         foreach ($f in $creados) { Remove-Item $f -Force -ErrorAction SilentlyContinue }

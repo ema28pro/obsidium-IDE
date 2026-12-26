@@ -189,7 +189,12 @@ if (existsSync(typescriptClient)) {
 	if (limited === code && !code.includes('memory-limit.cjs')) {
 		throw new Error('typescript-language-features: no se encontro el limite de memoria');
 	}
-	writeFileSync(file, limited);
+	// Al llegar al tope, Bun lo dice con otras palabras que V8. Sin esto se reinicia sin explicar por que.
+	const recognized = limited.replace(/(\w+)\.stderr\?\.includes\((['"])JavaScript heap out of memory\2\)/, '/JavaScript heap out of memory|Bun has run out of memory/.test($1.stderr??"")');
+	if (recognized === limited && !code.includes('Bun has run out of memory')) {
+		throw new Error('typescript-language-features: no se encontro el aviso de falta de memoria');
+	}
+	writeFileSync(file, recognized);
 	cpSync(join(import.meta.dirname, 'memory-limit.cjs'), join(typescriptClient, 'memory-limit.cjs'));
 }
 
