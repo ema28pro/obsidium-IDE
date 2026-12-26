@@ -115,7 +115,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo test --locked -p obsidium -p workbench-server -p exthost -p vault
+      - run: cargo test --locked -p obsidium -p workbench-server -p exthost -p vault -p nls
 
   windows:
     needs: plan
@@ -143,6 +143,11 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: npm ci
+      # Antes de la interfaz: sus textos los numera crates/nls.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       # Solo cambia con los parches y los scripts: se guarda ya hecha.
       - name: Recuperar la interfaz ya empaquetada
@@ -153,7 +158,7 @@ jobs:
             out-workbench
             out-exthost
             !out-exthost/build
-          key: interfaz-${{ env.VSCODE_COMMIT }}-${{ hashFiles('port/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**', '!port/tools/readme/**', '!port/tools/bench/**') }}
+          key: interfaz-${{ env.VSCODE_COMMIT }}-${{ hashFiles('port/**', 'crates/nls/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**', '!port/tools/readme/**', '!port/tools/bench/**') }}
 
       - name: Instalar las dependencias de VS Code
         if: steps.interfaz.outputs.cache-hit != 'true'
@@ -187,11 +192,6 @@ jobs:
           cp vscode/ThirdPartyNotices.txt out-licencias/vscode-ThirdPartyNotices.txt
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/oven-sh/bun/bun-v$BUN_VERSION/LICENSE.md" -o out-licencias/bun-LICENSE.md
           du -sm out-workbench out-exthost out-bun
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
 
       # "Fat LTO" solo aqui: en una PC normal alarga mucho cada compilacion.
       - name: Compilar y crear el instalador
