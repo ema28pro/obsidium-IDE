@@ -15,13 +15,17 @@ const [MINIMO, CADA, SEGUIDAS, CALENTAR] = [200, 25, 4, 10];
 
 const programas = Object.fromEntries(VERSIONES.map(version => {
 	const carpeta = mkdtempSync(join(tmpdir(), `medir-${version}-`));
-	const hijo = spawn(join(exes, `${version}.exe`), [escenario, carpeta, rg, proyecto], { stdio: ['pipe', 'pipe', 'inherit'] });
+	const hijo = spawn(join(exes, `${version}.exe`), [escenario, carpeta, rg, proyecto], { stdio: ['pipe', 'pipe', 'pipe'] });
+	let errores = '';
+	hijo.stderr.on('data', texto => { errores = (errores + texto).slice(-1500); });
+	const cerrado = new Promise(resolve => hijo.on('close', resolve));
+	hijo.stdin.on('error', () => { });
 	const lineas = createInterface({ input: hijo.stdout })[Symbol.asyncIterator]();
 	return [version, {
 		medir: async semilla => {
 			hijo.stdin.write(`${semilla}\n`);
 			const { value, done } = await lineas.next();
-			if (done) { throw new Error(`${version} termino en la semilla ${semilla}`); }
+			if (done) { throw new Error(`${version} termino en la semilla ${semilla} con ${await cerrado}: ${errores}`); }
 			return JSON.parse(value);
 		},
 		cerrar: () => hijo.stdin.end(),
@@ -53,7 +57,15 @@ while (!estable && Date.now() < fin) {
 	const semilla = 1 + vuelta++;
 	const orden = VERSIONES.map(version => [Math.random(), version]).sort((a, b) => a[0] - b[0]);
 	const caso = {};
-	for (const [, version] of orden) { caso[version] = await programas[version].medir(semilla); }
+	try {
+		for (const [, version] of orden) { caso[version] = await programas[version].medir(semilla); }
+	} catch (error) {
+		// Lo medido hasta aqui se publica igual, como no estable.
+		console.log(`::error title=Montecarlo ${escenario}::${error.message.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
+		process.exitCode = 1;
+		estable = false;
+		break;
+	}
 	if (vuelta <= CALENTAR) { continue; }
 	if (VERSIONES.some(version => caso[version].error)) { descartadas++; continue; }
 	for (const metrica in MARGEN) {

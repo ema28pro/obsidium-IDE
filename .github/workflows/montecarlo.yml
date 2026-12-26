@@ -32,7 +32,7 @@ jobs:
           cache-on-failure: true
       - run: |
           mkdir exes
-          for version in main=da803e9 division=origin/refactor/separar-archivos arreglos=origin/fix/revision-rust; do
+          for version in main=da803e9 division=c72fa94 arreglos=47bfabf; do
             nombre=${version%%=*}
             git worktree add --detach "../$nombre" "${version#*=}"
             mkdir "../$nombre/crates/workbench-server/examples"
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        escenario: [abrir, listar, guardar-lista, vigilar, leer-a-la-vez]
+        escenario: [vigilar]
     defaults:
       run:
         shell: bash

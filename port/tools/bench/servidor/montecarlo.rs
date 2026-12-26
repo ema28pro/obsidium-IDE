@@ -130,7 +130,9 @@ impl Random {
         (from * (to / from).powf(self.unit())) as usize
     }
     fn word(&mut self, from: usize, to: usize) -> String {
-        (0..self.range(from, to)).map(|_| (b'a' + self.range(0, 25) as u8) as char).collect()
+        let word: String = (0..self.range(from, to)).map(|_| (b'a' + self.range(0, 25) as u8) as char).collect();
+        // Windows los reserva.
+        if matches!(word.as_str(), "aux" | "con" | "nul" | "prn") { word + "x" } else { word }
     }
 }
 
