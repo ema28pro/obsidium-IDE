@@ -20,7 +20,8 @@ jobs:
       - uses: actions/checkout@v5
       # La misma version de VS Code que el instalador.
       - id: vscode
-        run: echo "commit=$(sed -n 's/^  VSCODE_COMMIT: //p' .github/workflows/instalador.yml)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "commit=$(sed -n 's/^  VSCODE_COMMIT: //p' .github/workflows/instalador.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: microsoft/vscode

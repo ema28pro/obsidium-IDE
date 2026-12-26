@@ -14,6 +14,8 @@ const config = ts.getParsedCommandLineOfConfigFile(join(src, 'tsconfig.json'), {
 const own = globSync('port/workbench/**/*.ts', { cwd: repo }).map(file => join(repo, file).replaceAll('\\', '/'));
 const program = ts.createProgram([...own, ...config.fileNames.filter(file => file.endsWith('.d.ts'))], {
 	...config.options,
+	rootDir: undefined,
+	outDir: undefined,
 	// Los modulos propios se importan entre ellos sin extension, como los resuelve esbuild.
 	module: ts.ModuleKind.ESNext,
 	moduleResolution: ts.ModuleResolutionKind.Bundler,

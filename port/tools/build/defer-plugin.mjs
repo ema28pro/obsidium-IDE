@@ -390,16 +390,6 @@ export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = 
 					});
 				}
 
-				// Exporta el registro de clientes nombrados: los clientes nulos de extension host se registran desde noChat/.
-				build.onLoad({ filter: /[\\/]services[\\/]extensions[\\/]common[\\/]extHostCustomers\.ts$/ }, args => {
-					const text = mustReplace(
-						readFileSync(args.path, 'utf8'),
-						'class ExtHostCustomersRegistryImpl {',
-						'export class ExtHostCustomersRegistryImpl {',
-						'extHostCustomers.ts (exportar registro)'
-					);
-					return { contents: text, loader: 'ts' };
-				});
 				// Extraer imports de efectos secundarios (y singletons diferidos) de workbench.common.main, extensionHost.contribution y terminal.all.
 				build.onLoad({ filter: /[\\/]workbench[\\/](workbench\.common\.main|api[\\/]browser[\\/]extensionHost\.contribution|contrib[\\/]terminal[\\/]terminal\.all)\.ts$/ }, args => {
 					const rel = toVsRelative(args.path);

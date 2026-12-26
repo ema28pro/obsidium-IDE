@@ -19,7 +19,7 @@ import type {
 	MainThreadBrowserTunnelProxyShape,
 	MainThreadRemoteAgentHostsShape,
 } from 'vs/workbench/api/common/extHost.protocol.js';
-import { ExtHostCustomersRegistryImpl } from 'vs/workbench/services/extensions/common/extHostCustomers.js';
+import { extHostNamedCustomer } from 'vs/workbench/services/extensions/common/extHostCustomers.js';
 import { noChatError } from './error';
 
 class NoChatMainThreadAgentEditorComments implements MainThreadAgentEditorCommentsShape {
@@ -60,6 +60,8 @@ class NoChatMainThreadChatAgents2 implements MainThreadChatAgentsShape2 {
 	$registerAgentCompletionsProvider(...args: unknown[]): void { /* sin chat */ }
 	$unregisterAgentCompletionsProvider(...args: unknown[]): void { /* sin chat */ }
 	$updateAgent(...args: unknown[]): void { /* sin chat */ }
+	$handleProgressChunk(...args: unknown[]): Promise<void> { return Promise.resolve(); }
+	$handleAnchorResolve(...args: unknown[]): void { /* sin chat */ }
 	$unregisterAgent(...args: unknown[]): void { /* sin chat */ }
 	$transferActiveChatSession(...args: unknown[]): Promise<void> { return Promise.resolve(); }
 	$provideCustomAgents(...args: unknown[]): Promise<never[]> { return Promise.resolve([]); }
@@ -172,19 +174,18 @@ class NoChatMainThreadRemoteAgentHosts implements MainThreadRemoteAgentHostsShap
 
 // Solo se llama cuando el chat no se carga: nunca al importar el modulo.
 export function registerNoChatExtHostCustomers(): void {
-	const registry = ExtHostCustomersRegistryImpl.INSTANCE;
-	registry.registerNamedCustomer(MainContext.MainThreadAgentEditorComments, NoChatMainThreadAgentEditorComments);
-	registry.registerNamedCustomer(MainContext.MainThreadLanguageModels, NoChatMainThreadLanguageModels);
-	registry.registerNamedCustomer(MainContext.MainThreadChatAgents2, NoChatMainThreadChatAgents2);
-	registry.registerNamedCustomer(MainContext.MainThreadChatArtifactIntegrations, NoChatMainThreadChatArtifactIntegrations);
-	registry.registerNamedCustomer(MainContext.MainThreadCodeMapper, NoChatMainThreadCodeMapper);
-	registry.registerNamedCustomer(MainContext.MainThreadLanguageModelTools, NoChatMainThreadLanguageModelTools);
-	registry.registerNamedCustomer(MainContext.MainThreadChatContext, NoChatMainThreadChatContext);
-	registry.registerNamedCustomer(MainContext.MainThreadChatDebug, NoChatMainThreadChatDebug);
-	registry.registerNamedCustomer(MainContext.MainThreadChatStatus, NoChatMainThreadChatStatus);
-	registry.registerNamedCustomer(MainContext.MainThreadChatQuota, NoChatMainThreadChatQuota);
-	registry.registerNamedCustomer(MainContext.MainThreadChatInputNotification, NoChatMainThreadChatInputNotification);
-	registry.registerNamedCustomer(MainContext.MainThreadChatSessions, NoChatMainThreadChatSessions);
-	registry.registerNamedCustomer(MainContext.MainThreadBrowserTunnelProxy, NoChatMainThreadBrowserTunnelProxy);
-	registry.registerNamedCustomer(MainContext.MainThreadRemoteAgentHosts, NoChatMainThreadRemoteAgentHosts);
+	extHostNamedCustomer(MainContext.MainThreadAgentEditorComments)(NoChatMainThreadAgentEditorComments);
+	extHostNamedCustomer(MainContext.MainThreadLanguageModels)(NoChatMainThreadLanguageModels);
+	extHostNamedCustomer(MainContext.MainThreadChatAgents2)(NoChatMainThreadChatAgents2);
+	extHostNamedCustomer(MainContext.MainThreadChatArtifactIntegrations)(NoChatMainThreadChatArtifactIntegrations);
+	extHostNamedCustomer(MainContext.MainThreadCodeMapper)(NoChatMainThreadCodeMapper);
+	extHostNamedCustomer(MainContext.MainThreadLanguageModelTools)(NoChatMainThreadLanguageModelTools);
+	extHostNamedCustomer(MainContext.MainThreadChatContext)(NoChatMainThreadChatContext);
+	extHostNamedCustomer(MainContext.MainThreadChatDebug)(NoChatMainThreadChatDebug);
+	extHostNamedCustomer(MainContext.MainThreadChatStatus)(NoChatMainThreadChatStatus);
+	extHostNamedCustomer(MainContext.MainThreadChatQuota)(NoChatMainThreadChatQuota);
+	extHostNamedCustomer(MainContext.MainThreadChatInputNotification)(NoChatMainThreadChatInputNotification);
+	extHostNamedCustomer(MainContext.MainThreadChatSessions)(NoChatMainThreadChatSessions);
+	extHostNamedCustomer(MainContext.MainThreadBrowserTunnelProxy)(NoChatMainThreadBrowserTunnelProxy);
+	extHostNamedCustomer(MainContext.MainThreadRemoteAgentHosts)(NoChatMainThreadRemoteAgentHosts);
 }

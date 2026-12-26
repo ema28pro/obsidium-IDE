@@ -2,7 +2,7 @@
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
 use crate::environment::remote_uri;
-use crate::extensions_channel::{compare_versions, read_object};
+use crate::extensions_channel::{compare_versions, localize, read_object};
 use crate::value::Value;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -3191,24 +3191,6 @@ fn write_json_pretty(path: &Path, value: &Json) -> Result<(), IpcError> {
 
 fn meta_bool(meta: &Map<String, Json>, key: &str) -> bool {
     meta.get(key).and_then(Json::as_bool).unwrap_or(false)
-}
-
-fn localize(value: &mut Json, messages: &Map<String, Json>) {
-    match value {
-        Json::String(text) => {
-            if let Some(key) = text.strip_prefix('%').and_then(|rest| rest.strip_suffix('%')) {
-                if let Some(msg) = messages
-                    .get(key)
-                    .and_then(|m| m.as_str().or_else(|| m.get("message").and_then(Json::as_str)))
-                {
-                    *text = msg.to_owned();
-                }
-            }
-        }
-        Json::Array(items) => items.iter_mut().for_each(|i| localize(i, messages)),
-        Json::Object(fields) => fields.values_mut().for_each(|f| localize(f, messages)),
-        _ => {}
-    }
 }
 
 fn random_hex(len: usize) -> Result<String, IpcError> {

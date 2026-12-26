@@ -13,7 +13,7 @@ index 00000000000..9d8701bf36c
 +import { URI } from '../../../base/common/uri.js';
 +import type { INodeModuleFactory } from './extHostRequireInterceptor.js';
 +
-+// RSCode sends no telemetry (port/notes.md, milestone 19): the telemetry and experimentation client packages
++// Obsidium sends no telemetry: the telemetry and experimentation client packages
 +// built-in extensions require are served as inert modules, so their network code is never loaded.
 +
 +class InertTelemetryReporter {

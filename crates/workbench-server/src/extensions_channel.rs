@@ -139,7 +139,7 @@ pub(crate) fn read_object(path: &Path) -> Map<String, Json> {
 }
 
 /// Sustituye `%clave%` por su texto, que puede ser `{ message, comment }`.
-fn localize(value: &mut Json, messages: &Map<String, Json>) {
+pub(crate) fn localize(value: &mut Json, messages: &Map<String, Json>) {
     match value {
         Json::String(text) => {
             let key = text.strip_prefix('%').and_then(|rest| rest.strip_suffix('%'));

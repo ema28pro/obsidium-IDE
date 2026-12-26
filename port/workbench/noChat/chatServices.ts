@@ -10,7 +10,7 @@ import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/
 import { IChatOutputRendererService } from 'vs/workbench/contrib/chat/browser/chatOutputItemRenderer.js';
 import { IChatService } from 'vs/workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatAgentService } from 'vs/workbench/contrib/chat/common/participants/chatAgents.js';
-import { ILanguageModelToolsService, ToolSet } from 'vs/workbench/contrib/chat/common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsService, ToolAndToolSetEnablementMap, ToolSet } from 'vs/workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ILanguageModelToolsConfirmationService } from 'vs/workbench/contrib/chat/common/tools/languageModelToolsConfirmationService.js';
 import { IChatEditingService } from 'vs/workbench/contrib/chat/common/editing/chatEditingService.js';
 import { IChatUtilityModelService } from 'vs/workbench/contrib/chat/common/chatUtilityModelService.js';
@@ -91,10 +91,10 @@ export class NoChatToolsService implements ILanguageModelToolsService {
 	getFullReferenceNames(): never[] { return []; }
 	getFullReferenceName(tool: { readonly id?: string; readonly toolReferenceName?: string }): string { return tool.toolReferenceName ?? tool.id ?? ''; }
 	createFullReferenceNameResolver() { return (tool: { readonly id?: string; readonly toolReferenceName?: string }) => tool.toolReferenceName ?? tool.id ?? ''; }
-	getFullReferenceNameMap(): Map<never, string> { return new Map(); }
+	getFullReferenceNameMap(): Map<never, string> { return new Map<never, string>(); }
 	getToolByFullReferenceName(): undefined { return undefined; }
 	getDeprecatedFullReferenceNames(): Map<string, Set<string>> { return new Map(); }
-	toToolAndToolSetEnablementMap(): Map<never, boolean> { return new Map(); }
+	toToolAndToolSetEnablementMap(): ToolAndToolSetEnablementMap { return ToolAndToolSetEnablementMap.fromEntries([]); }
 	toFullReferenceNames(): string[] { return []; }
 	toToolReferences(): never[] { return []; }
 }
