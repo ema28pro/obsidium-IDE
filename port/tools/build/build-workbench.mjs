@@ -17,7 +17,7 @@ const src = resolve(repo, process.env.VSCODE_SRC
 // Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
 const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
-const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts'];
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -222,6 +222,13 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			}
 			return { contents: text, loader: 'ts' };
 		});
+		// Al abrir varios repositorios quedan todos seleccionados, y cerrar uno con el menu los cerraba todos: actua solo sobre el pulsado.
+		build.onLoad({ filter: /[\\/]scm[\\/]browser[\\/]scmRepositoriesViewPane\.ts$/ }, args => ({
+			contents: rewrite(args.path, [
+				['new RepositoryActionRunner(() => {\n\t\t\t\treturn this.getTreeSelection();\n\t\t\t})', 'new RepositoryActionRunner(() => [])'],
+			], 'scmRepositoriesViewPane.ts'),
+			loader: 'ts',
+		}));
 		// El servidor de Antigravity solo deja que lo incrusten `localhost` y 127.0.0.1, no `<id>.localhost`. Solo su panel cambia de
 		// origen: los de las demas extensiones siguen aislados entre si.
 		build.onLoad({ filter: /[\\/]webview[\\/]browser[\\/]webviewElement\.ts$/ }, args => {
