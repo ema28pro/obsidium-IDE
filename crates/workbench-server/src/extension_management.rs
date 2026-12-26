@@ -1,6 +1,8 @@
 //! Canal `extensions` de VS Code (`ExtensionManagementChannel`): instalar, desinstalar y listar.
 
-use crate::channel::{Channel, EventSink, IpcError, Subscription};
+mod import;
+
+use crate::channel::{Cancellations, Channel, EventSink, IpcError, Subscription};
 use crate::environment::remote_uri;
 use crate::extensions_channel::{compare_versions, localize, read_object};
 use crate::value::Value;
@@ -183,6 +185,7 @@ pub struct ExtensionManagement {
     gallery: Arc<dyn GalleryProvider>,
     op_lock: Mutex<()>,
     listeners: Arc<Mutex<Listeners>>,
+    imports: Cancellations,
 }
 
 impl ExtensionManagement {
@@ -207,6 +210,7 @@ impl ExtensionManagement {
             gallery,
             op_lock: Mutex::new(()),
             listeners: Arc::new(Mutex::new(Listeners::default())),
+            imports: Cancellations::default(),
         };
         let _ = service.clean_up();
         service
@@ -1414,6 +1418,17 @@ impl Channel for ExtensionManagement {
                     .and_then(Json::as_array)
                     .ok_or_else(|| IpcError::new("Invalid", "Se esperaba lista de extensiones"))?;
                 Ok(Value::Json(self.install_gallery_extensions(list)?))
+            }
+            // De Obsidium: [id para cancelar, extensiones, opciones].
+            "obsidiumImport" => {
+                let args = arg.into_json();
+                let ids: Vec<String> = args[1].as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect();
+                let running = self.imports.start(args[0].as_str().unwrap_or_default());
+                Ok(Value::Json(self.import_extensions(&ids, &args[2], &running)))
+            }
+            "obsidiumCancelImport" => {
+                self.imports.cancel(args.first().and_then(Value::as_str).unwrap_or_default());
+                Ok(Value::Undefined)
             }
             "uninstall" => {
                 let local = args
@@ -3788,6 +3803,39 @@ mod tests {
             .unwrap()
             .into_json();
         assert_eq!(batch_res.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn importa_varias_extensiones_a_la_vez() {
+        let root = tempfile::tempdir().unwrap();
+        let mut g = MockGallery::default();
+        for name in ["uno", "dos", "tres", "cuatro", "cinco", "seis"] {
+            g.add_vsix_version(root.path(), "pub", name, "1.0.0", "universal", false, "^1.80.0", &[], &[]);
+        }
+        g.add_vsix_version(root.path(), "pub", "pack", "1.0.0", "universal", false, "^1.80.0", &[], &["pub.uno"]);
+        let pack = g.entries.get_mut("pub.pack").unwrap();
+        pack["versions"][0]["properties"].as_array_mut().unwrap().push(json!({ "key": "Microsoft.VisualStudio.Code.ExtensionPack", "value": "pub.uno" }));
+        g.add_vsix_version(root.path(), "pub", "vieja", "1.0.0", "universal", false, "^99.0.0", &[], &[]);
+        let gallery = Arc::new(g);
+        let mgr = mock_manager(root.path(), gallery.clone());
+        let (on_did_install, _sub) = capture_events(&mgr, "onDidInstallExtensions");
+
+        let ids = json!(["Pub.Uno", "pub.dos", "pub.tres", "pub.vieja", "pub.no-esta", "pub.cuatro", "pub.pack", "pub.cinco", "pub.seis"]);
+        let import = |id: &str| {
+            let options = json!({ "isMachineScoped": false, "context": { "extensionInstallSource": "settingsSync" } });
+            mgr.call("obsidiumImport", Value::Array(vec![Value::String(id.into()), Value::Json(ids.clone()), Value::Json(options)])).unwrap().into_json()
+        };
+        // `uno` llega con el paquete.
+        assert_eq!(import("1"), json!({ "installed": 6, "notFound": ["pub.no-esta"], "failed": ["pub.vieja"] }));
+        assert_eq!(mgr.get_installed(Some(EXT_TYPE_USER), "en").len(), 7);
+        assert_eq!(gallery.downloaded_uris.lock().unwrap().len(), 7);
+        let events = on_did_install.lock().unwrap();
+        assert!(events.iter().flat_map(|e| e.as_array().unwrap()).all(|r| r["context"]["extensionInstallSource"] == "settingsSync"));
+
+        // Cancelada antes de empezar no pide nada.
+        let running = mgr.imports.start("2");
+        mgr.call("obsidiumCancelImport", Value::Array(vec![Value::String("2".into())])).unwrap();
+        assert_eq!(mgr.import_extensions(&["pub.otra".into()], &json!({}), &running), json!({ "installed": 0, "notFound": [], "failed": [] }));
     }
 
     #[test]

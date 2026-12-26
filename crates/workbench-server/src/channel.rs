@@ -3,6 +3,7 @@
 use crate::value::Value;
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Error que viaja como `ResponseType.PromiseError` ({ message, name, stack }).
@@ -35,6 +36,42 @@ pub trait Channel: Send + Sync + 'static {
     /// Las llamadas con la misma clave se ejecutan de una en una y en orden de llegada.
     fn lane(&self, _command: &str, _arg: &Value) -> Option<i64> {
         None
+    }
+}
+
+/// Trabajos largos que el cliente puede cancelar con el identificador que les puso.
+#[derive(Default)]
+pub struct Cancellations(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl Cancellations {
+    pub fn start(&self, id: &str) -> Running<'_> {
+        let cancelled = Arc::<AtomicBool>::default();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned(), cancelled.clone());
+        Running { owner: self, id: id.to_owned(), cancelled }
+    }
+
+    pub fn cancel(&self, id: &str) {
+        if let Some(cancelled) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+pub struct Running<'a> {
+    owner: &'a Cancellations,
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Running<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.owner.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 

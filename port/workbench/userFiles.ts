@@ -125,7 +125,7 @@ class UserFilesProvider extends Disposable implements Provider {
 		return joinPath(disk.root, path.slice(HOME.length));
 	}
 
-	private async getDisk(): Promise<Disk | undefined> {
+	async getDisk(): Promise<Disk | undefined> {
 		let expired = false;
 		const disk = await raceTimeout(this.disk.p, CONNECT_TIMEOUT, () => expired = true);
 		if (expired) {
@@ -268,6 +268,11 @@ export function createUserFiles(database: Provider, logService: ILogService): Us
 
 export function connectUserFiles(fileService: IFileService, remoteAgentService: IRemoteAgentService, logService: ILogService): void {
 	current?.connect(fileService, remoteAgentService).catch(error => logService.error('[obsidium] ajustes sin conexion:', error));
+}
+
+/** Espera a que se copien los de la base de datos. `false` si no se pudo. */
+export async function userFilesOnDisk(): Promise<boolean> {
+	return !!await current?.getDisk();
 }
 
 export async function resetUserFiles(): Promise<void> {

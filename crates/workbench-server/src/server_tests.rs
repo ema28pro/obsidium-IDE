@@ -617,6 +617,13 @@ fn rutas_importar_exigen_token_y_rechazan_id_desconocido() {
 
     assert_eq!(http_path(port, "GET", "/importar/Desconocido", None, Some(&cookie), None, "").0, 404);
     assert_eq!(http_path(port, "GET", "/importar/../Code", None, Some(&cookie), None, "").0, 404);
+
+    // Copiar ajustes escribe: ademas del token, exige que lo pida la propia ventana.
+    let origin = format!("http://127.0.0.1:{port}");
+    assert_eq!(http_path(port, "POST", "/importar/Desconocido", None, None, Some(&origin), "").0, 403);
+    assert_eq!(http_path(port, "POST", "/importar/Desconocido", None, Some(&cookie), Some("http://otro.example"), "").0, 403);
+    assert_eq!(http_path(port, "POST", "/importar/Desconocido", None, Some(&cookie), Some(&origin), "").0, 404);
+    assert_eq!(http_path(port, "POST", "/importar/Code?settings=..", None, Some(&cookie), Some(&origin), "").0, 404);
 }
 
 #[test]

@@ -24,17 +24,25 @@ export const importResume = {
   lesson: 'La importacion pendiente se borraba antes de hacerla: al cerrar la ventana a medias se perdia',
   title: 'Una importacion interrumpida sigue la proxima vez y no pisa la copia de los ajustes originales',
   async run(ctx) {
-    await ctx.launch();
+    // El otro editor, con sus ajustes.
+    const { APPDATA } = process.env, other = path.join(ctx.dataDir, 'otro');
+    fs.mkdirSync(path.join(other, 'Code/User'), { recursive: true });
+    fs.writeFileSync(path.join(other, 'Code/User/settings.json'), '{"editor.tabSize":3}');
+    process.env.APPDATA = other;
+    try {
+      await ctx.launch();
+    } finally {
+      process.env.APPDATA = APPDATA;
+    }
     await beforeLoad(ctx, `(() => {
       const real = window.fetch, json = value => new Response(JSON.stringify(value));
       window.fetch = async (input, init) => {
         const url = String(input?.url ?? input);
         if (url === '/importar' && init?.method === 'DELETE') { localStorage.borrada = '1'; return new Response(null, { status: 204 }); }
-        if (url === '/importar') return json({ editores: [{ id: 'falso', nombre: 'Falso' }], pendiente: localStorage.borrada ? null : { id: 'falso', ajustes: true, extensiones: false } });
-        if (url === '/importar/falso') {
+        if (url === '/importar') return json({ editores: [{ id: 'Code', nombre: 'VS Code' }], pendiente: localStorage.borrada ? null : { id: 'Code', ajustes: true, extensiones: false } });
+        if (url.startsWith('/importar/Code?') && init?.method === 'POST') {
           localStorage.intentos = Number(localStorage.intentos ?? 0) + 1;
           if (localStorage.intentos === '1') return new Promise(() => { }); // La ventana se cierra a medias.
-          return json({ settings: '{"editor.tabSize":3}', keybindings: null, snippets: [], extensiones: [], deshabilitadas: [] });
         }
         return real(input, init);
       };

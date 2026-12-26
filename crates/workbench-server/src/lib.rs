@@ -1,6 +1,7 @@
 //! Backend en Rust del workbench web de VS Code (ver docs/PLAN.md).
 
 pub mod channel;
+pub mod commit_message;
 pub mod environment;
 #[cfg(windows)]
 pub mod exthost_relay;
@@ -61,6 +62,7 @@ pub fn bind_with_trust(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir:
             let management = extension_management::ExtensionManagement::new(&data_dir.join("extensions"), &workbench_root.join("extensions"), authority);
             channels.insert("extensions".into(), Arc::new(management));
             channels.insert("NativeMcpDiscoveryHelper".into(), Arc::new(mcp_discovery::NativeMcpDiscoveryHelper::new(authority)));
+            channels.insert("obsidiumCommitMessage".into(), Arc::new(commit_message::CommitMessage::default()));
             let mut fixed = |name: &str, answers: &[(&'static str, Json)]| {
                 channels.insert(name.into(), Arc::new(Fixed(answers.iter().cloned().collect())));
             };
