@@ -17,6 +17,7 @@ import { importResume, nativeWindow } from './scenarios/native-window.mjs';
 import { reconnect } from './scenarios/reconnect.mjs';
 import { webviewLocalhost } from './scenarios/webview-localhost.mjs';
 import { extensionUninstall } from './scenarios/extensions.mjs';
+import { userFiles, userFilesFailed } from './scenarios/user-files.mjs';
 import { secretsPersist } from './scenarios/secrets.mjs';
 import { fileOps, findInFiles } from './scenarios/files-search.mjs';
 import { markdownPreview, settingsAndKeybindings } from './scenarios/ui.mjs';
@@ -45,6 +46,8 @@ const ALL_SCENARIOS = [
   reconnect,
   webviewLocalhost,
   extensionUninstall,
+  userFiles,
+  userFilesFailed,
   secretsPersist,
   fileOps,
   markdownPreview,
