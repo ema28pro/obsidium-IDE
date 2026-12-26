@@ -20,7 +20,7 @@ const GRACE: Duration = Duration::from_secs(6);
 
 struct RelayState {
     generation: u64,
-    disconnected_until: Option<(Instant, bool)>,
+    disconnected_until: Option<Instant>,
 }
 
 struct ChildResources {
@@ -234,7 +234,7 @@ impl ExtHostSession {
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.generation == generation {
-            state.disconnected_until = Some((Instant::now() + grace, false));
+            state.disconnected_until = Some(Instant::now() + grace);
             eprintln!(
                 "[workbench] exthost ({}): socket caido, host sigue vivo ({}s de gracia)",
                 short_token(&self.token),
@@ -245,19 +245,10 @@ impl ExtHostSession {
 
     pub(crate) fn shorten_grace(&self, now: Instant, short_grace: Duration) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((deadline, shortened)) = state.disconnected_until.as_mut() {
-            if !*shortened {
-                *shortened = true;
-                let shorter = now + short_grace;
-                if shorter < *deadline {
-                    *deadline = shorter;
-                    eprintln!(
-                        "[workbench] exthost ({}): nueva conexion activa, gracia acortada a {}s",
-                        short_token(&self.token),
-                        short_grace.as_secs()
-                    );
-                }
-            }
+        let shorter = now + short_grace;
+        if let Some(deadline) = state.disconnected_until.as_mut().filter(|deadline| shorter < **deadline) {
+            *deadline = shorter;
+            eprintln!("[workbench] exthost ({}): espera de reconexion acortada a {}s", short_token(&self.token), short_grace.as_secs());
         }
     }
 
@@ -266,7 +257,7 @@ impl ExtHostSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .disconnected_until
-            .is_some_and(|(deadline, _)| now >= deadline)
+            .is_some_and(|deadline| now >= deadline)
     }
 
     pub(crate) fn dispose(&self) {

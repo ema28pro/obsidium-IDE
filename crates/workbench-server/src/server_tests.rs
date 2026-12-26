@@ -443,6 +443,24 @@ fn vencida_la_gracia_se_libera_y_una_reconexion_posterior_se_rechaza() {
 }
 
 #[test]
+fn al_cerrar_una_ventana_solo_se_libera_la_suya() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::start(dir.path(), Duration::from_secs(3600));
+    let mut closed = h.open_session();
+    let mut open = h.connect(false, "otra-ventana", None).unwrap();
+    open.send_regular(&[0]);
+    assert!(open.wait_until(|got| got.iter().any(|g| g.kind == 200)));
+    closed.drop_socket();
+    // El corte tarda un momento en notarse.
+    std::thread::sleep(Duration::from_millis(300));
+    h.shared.shorten_grace_times(Duration::from_millis(100));
+    h.wait_for("liberar la ventana cerrada", || h.sessions() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    open.call(2, "echo", "sigo aqui");
+    assert!(open.wait_until(|got| replies(got) == [2]));
+}
+
+#[test]
 fn disconnect_libera_la_sesion_de_inmediato() {
     let dir = tempfile::tempdir().unwrap();
     // Gracia larga: si se libera, no fue por el plazo.

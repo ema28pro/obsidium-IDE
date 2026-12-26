@@ -90,7 +90,12 @@
 		if (!calm) {
 			splashLogo?.animate([{ opacity: 0, transform: 'scale(1.15)' }], { duration: 220, easing: 'ease-out', fill: 'forwards' });
 		}
-		const remove = () => el.remove();
+		const logo = splashLogo;
+		splashLogo = null;
+		const remove = () => {
+			logo?.getAnimations().forEach(animation => animation.cancel()); // El latido no acaba nunca.
+			el.remove();
+		};
 		el.animate([{ opacity: 0 }], { duration: calm ? 120 : 320, easing: 'ease-out', fill: 'forwards' }).finished.then(remove, remove);
 		setTimeout(remove, 1000);
 	};

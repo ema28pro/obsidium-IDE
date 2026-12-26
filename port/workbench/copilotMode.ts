@@ -128,8 +128,9 @@ class CopilotModeContribution extends Disposable implements IWorkbenchContributi
 			return;
 		}
 		this.update();
+		const ready = new Set([COPILOT_READY_CONTEXT]);
 		this._register(Event.any<unknown>(
-			Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(new Set([COPILOT_READY_CONTEXT]))),
+			Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(ready)),
 			Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatAIDisabledSettingId)),
 		)(() => this.update()));
 	}

@@ -38,6 +38,9 @@ pub struct Options {
     pub channels: Box<dyn FnOnce(&str) -> HashMap<String, Arc<dyn Channel>> + Send>,
 }
 
+/// Lo que se espera a quien estaba sin conexion cuando se cierra una ventana: otra que se este reconectando tiene tiempo.
+const CLOSED_WINDOW_GRACE: Duration = Duration::from_secs(15);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Timings {
     pub(crate) keepalive: Duration,
@@ -138,6 +141,22 @@ impl Server {
     pub fn url(&self, folder: Option<&str>) -> String {
         let folder = folder.map(|f| format!("&folder={}", encode_component(f))).unwrap_or_default();
         format!("http://127.0.0.1:{}/?tkn={}{folder}", self.shared.port, self.shared.token)
+    }
+
+    /// Avisa de que se cerro una ventana. Al destruirla la pagina no siempre se despide, y su motor de extensiones
+    /// seguiria vivo las horas que se espera a una reconexion.
+    pub fn window_closed(&self) -> impl Fn() + Send + Sync + use<> {
+        let shared = Arc::downgrade(&self.shared);
+        move || {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                // Las conexiones de la ventana tardan un momento en caer. Las de las demas siguen abiertas.
+                std::thread::sleep(Duration::from_secs(3));
+                if let Some(shared) = shared.upgrade() {
+                    shared.shorten_grace_times(CLOSED_WINDOW_GRACE);
+                }
+            });
+        }
     }
 
     pub fn run(self) -> io::Result<()> {
@@ -289,9 +308,8 @@ impl Shared {
         }
     }
 
-    fn shorten_grace_times(&self) {
+    fn shorten_grace_times(&self, short_grace: Duration) {
         let now = Instant::now();
-        let short_grace = self.timings.short_grace_time;
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         for session in sessions.management.values() {
             session.shorten_grace(now, short_grace);
@@ -589,7 +607,7 @@ impl Shared {
         };
 
         // Llego una conexion valida: acorta el plazo de sesiones desconectadas antiguas.
-        self.shorten_grace_times();
+        self.shorten_grace_times(self.timings.short_grace_time);
 
         match desired_type {
             Some(1) => self.handle_management(&mut reader, writer, &mut handshake, reconnection, reconnection_token, initial_chunk),
@@ -946,7 +964,7 @@ fn reject_ws(writer: &WsWriter, handshake: &mut Protocol, token: &str, reason: &
 
 struct ManagementState {
     generation: u64,
-    disconnected_until: Option<(Instant, bool)>,
+    disconnected_until: Option<Instant>,
     disposed: bool,
 }
 
@@ -987,7 +1005,7 @@ impl ManagementSession {
         if state.disposed || state.generation != generation {
             return;
         }
-        state.disconnected_until = Some((Instant::now() + grace, false));
+        state.disconnected_until = Some(Instant::now() + grace);
         eprintln!(
             "[workbench] management ({}): socket caido, esperando reconexion {}s",
             short_token(&self.token),
@@ -997,19 +1015,10 @@ impl ManagementSession {
 
     fn shorten_grace(&self, now: Instant, short_grace: Duration) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((deadline, shortened)) = state.disconnected_until.as_mut() {
-            if !*shortened {
-                *shortened = true;
-                let shorter = now + short_grace;
-                if shorter < *deadline {
-                    *deadline = shorter;
-                    eprintln!(
-                        "[workbench] management ({}): nueva conexion activa, gracia acortada a {}s",
-                        short_token(&self.token),
-                        short_grace.as_secs()
-                    );
-                }
-            }
+        let shorter = now + short_grace;
+        if let Some(deadline) = state.disconnected_until.as_mut().filter(|deadline| shorter < **deadline) {
+            *deadline = shorter;
+            eprintln!("[workbench] management ({}): espera de reconexion acortada a {}s", short_token(&self.token), short_grace.as_secs());
         }
     }
 
@@ -1018,7 +1027,7 @@ impl ManagementSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .disconnected_until
-            .is_some_and(|(deadline, _)| now >= deadline)
+            .is_some_and(|deadline| now >= deadline)
     }
 
     fn dispose(&self, send_disconnect: bool) {
