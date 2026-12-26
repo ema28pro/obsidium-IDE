@@ -231,7 +231,7 @@ Ventana de Tauri v2 (WebView2)
   como tienda de extensiones.
 - El extension host se empaqueta en `out-exthost/` desde el mismo árbol, con los
   parches de `port/patches/` (`port/tools/build/build-exthost`).
-- La ventana la crea `src-tauri/src/workbench.rs`: abre el workbench, sirve la
+- La ventana la crea `src-tauri/src/workbench/window.rs`: abre el workbench, sirve la
   carpeta desde el servidor y manda los enlaces externos al navegador.
 - El servidor solo escucha en `127.0.0.1`, exige el token y valida el origen. El
   puerto es 28549; si está ocupado, usa uno libre.

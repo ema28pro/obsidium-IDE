@@ -10,7 +10,7 @@ sus licencias:
    - Parches y build tool: `port/patches/*.patch`, `port/tools/build/build-exthost`,
      `port/tools/lib/vscode-src.ts`, `port/product.json` (adaptado con el nombre
      Obsidium).
-   - `resolve_missing_path` en `crates/workbench-server/src/fs_channel.rs`
+   - `resolve_missing_path` en `crates/workbench-server/src/fs_channel/watch_roots.rs`
      (adaptada de su vigilante de archivos).
    - Copyright (c) Artur Rok y contribuidores de RSCode.
 
@@ -26,7 +26,7 @@ sus licencias:
 
 3. **SideX** (https://github.com/Sidenai/sidex) — MIT
    - Patrones de arrastre de barra de titulo, ventanas secundarias y estado de ventana
-     adaptados en `src-tauri/src/titlebar.js` y `src-tauri/src/workbench.rs`.
+     adaptados en `src-tauri/src/titlebar.js` y `src-tauri/src/workbench/window.rs`.
    - Copyright (c) 2025 - present Siden Technologies Inc.
 
 4. **Veyra Studio** (https://github.com/fcopensource/veyraeditor) — MIT
