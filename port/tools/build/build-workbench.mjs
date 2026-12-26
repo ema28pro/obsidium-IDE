@@ -151,6 +151,15 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			loader: 'ts',
 			resolveDir: portWorkbench,
 		}));
+		// Ajustes, atajos y fragmentos en archivos normales (userFiles.ts).
+		build.onLoad({ filter: /[\\/]workbench[\\/]browser[\\/]web\.main\.ts$/ }, args => ({
+			contents: `import { connectUserFiles, createUserFiles, resetUserFiles } from ${JSON.stringify(join(portWorkbench, 'userFiles.ts').replaceAll('\\', '/'))};\n${rewrite(args.path, [
+				['fileService.registerProvider(Schemas.vscodeUserData, userDataProvider);', 'fileService.registerProvider(Schemas.vscodeUserData, this._register(createUserFiles(userDataProvider, logService)));'],
+				['this._register(RemoteFileSystemProviderClient.register(remoteAgentService, fileService, logService));', 'this._register(RemoteFileSystemProviderClient.register(remoteAgentService, fileService, logService));\n\t\tconnectUserFiles(fileService, remoteAgentService, logService);'],
+				['await provider?.reset();', 'await resetUserFiles();\n\t\t\t\t\t\tawait provider?.reset();'],
+			], 'web.main.ts')}`,
+			loader: 'ts',
+		}));
 		// El servidor es este mismo equipo: `Local`, como en el escritorio, y no 127.0.0.1:28549.
 		build.onLoad({ filter: /[\\/]services[\\/]label[\\/]common[\\/]labelService\.ts$/ }, args => {
 			const text = readFileSync(args.path, 'utf8');

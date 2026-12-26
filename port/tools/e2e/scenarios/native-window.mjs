@@ -5,8 +5,8 @@ import { assert } from '../harness.mjs';
 
 const beforeLoad = (ctx, source) => ctx.cdp('Page.addScriptToEvaluateOnNewDocument', { source });
 
-/** Los ajustes viven en la base de datos del navegador. Con `value` escribe; sin el, lee. */
-const userFile = (ctx, name, value) => ctx.ev(`new Promise((done, fail) => {
+/** Donde VS Code web guarda los ajustes: la base de datos del navegador. Con `value` escribe; sin el, lee. */
+export const databaseFile = (ctx, name, value) => ctx.ev(`new Promise((done, fail) => {
   const open = indexedDB.open('vscode-web-db');
   open.onerror = () => fail(open.error);
   open.onsuccess = () => {
@@ -16,6 +16,8 @@ const userFile = (ctx, name, value) => ctx.ev(`new Promise((done, fail) => {
     request.onsuccess = () => { open.result.close(); done(request.result instanceof Uint8Array ? new TextDecoder().decode(request.result) : String(request.result)); };
   };
 })`);
+
+const settingsFile = (ctx, suffix = '') => path.join(ctx.dataDir, 'User', `settings.json${suffix}`);
 
 export const importResume = {
   id: 'import-resume',
@@ -37,24 +39,25 @@ export const importResume = {
         return real(input, init);
       };
     })()`);
-    await userFile(ctx, 'settings.json', '{ "original": true }');
+    fs.mkdirSync(path.dirname(settingsFile(ctx)), { recursive: true });
+    fs.writeFileSync(settingsFile(ctx), '{ "original": true }');
     await ctx.reload();
     assert(await ctx.until(`localStorage.intentos === '1'`, 15000), 'No empezo la importacion pendiente');
     assert(!await ctx.ev(`localStorage.borrada`), 'La importacion pendiente se borro antes de terminar');
     await ctx.reload();
     assert(await ctx.until(`localStorage.borrada === '1'`, 15000), 'La importacion no siguio al volver, o no se dio por terminada');
-    const check = async () => {
-      const [settings, backup] = [await userFile(ctx, 'settings.json'), await userFile(ctx, 'settings.json.antes-de-importar')];
+    const check = () => {
+      const [settings, backup] = ['', '.antes-de-importar'].map(suffix => fs.readFileSync(settingsFile(ctx, suffix), 'utf8'));
       assert(/tabSize/.test(settings), `No se copiaron los ajustes: ${settings}`);
       assert(/original/.test(backup), `La copia ya no es el original: ${backup}`);
     };
-    await check();
+    check();
 
     // Repetirla no toca la copia del original.
     await ctx.ev(`localStorage.removeItem('borrada')`);
     await ctx.reload();
     assert(await ctx.until(`localStorage.borrada === '1'`, 15000), 'No se repitio la importacion');
-    await check();
+    check();
   },
 };
 
