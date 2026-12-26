@@ -34,7 +34,9 @@ function Test-Instalacion {
     foreach ($file in $Ausentes) {
         if (Test-Path "$dir\$file") { throw "No deberia estar $file en $dir" }
     }
-    if (-not (Test-Path 'HKCU:\Software\Classes\Directory\shell\Obsidium\command')) { throw 'Falta "Abrir con Obsidium"' }
+    foreach ($clase in 'Directory', '*') {
+        if (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\$clase\shell\Obsidium\command")) { throw "Falta `"Abrir con Obsidium`" en $clase" }
+    }
     if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd")) { throw 'Falta el comando obsidium' }
     if ($NodeEquipo) {
         $ruta = ([IO.File]::ReadAllText("$dir\node-del-equipo.txt") -replace '^\uFEFF', '').Trim()
@@ -120,12 +122,13 @@ function Desinstalar-Y-Comprobar {
         "$env:LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd",
         'HKCU:\Software\Obsidium\Instalador',
         'HKCU:\Software\Classes\Directory\shell\Obsidium',
-        'HKCU:\Software\Classes\Directory\Background\shell\Obsidium'
+        'HKCU:\Software\Classes\Directory\Background\shell\Obsidium',
+        'HKCU:\Software\Classes\*\shell\Obsidium'
     )
-    for ($i = 0; $i -lt 120 -and ($restos | Where-Object { Test-Path $_ }); $i++) {
+    for ($i = 0; $i -lt 120 -and ($restos | Where-Object { Test-Path -LiteralPath $_ }); $i++) {
         Start-Sleep -Milliseconds 250
     }
-    $quedan = $restos | Where-Object { Test-Path $_ }
+    $quedan = $restos | Where-Object { Test-Path -LiteralPath $_ }
     if ($quedan) {
         $archivos = Get-ChildItem $dir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { $_.FullName.Substring($dir.Length) }
         throw "Quedaron restos tras desinstalar: $($quedan -join ', '). Dentro: $($archivos -join ', ')"

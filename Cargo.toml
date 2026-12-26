@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/vault",
-    "crates/rscode-exthost",
+    "crates/exthost",
     "crates/workbench-server",
     "src-tauri",
 ]

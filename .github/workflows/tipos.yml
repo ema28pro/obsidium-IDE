@@ -1,0 +1,42 @@
+name: Tipos
+
+# Revisa los tipos de la interfaz propia (port/workbench) contra VS Code. Corre al subir cualquier rama: sale en su PR.
+on:
+  push:
+    paths: ['port/workbench/**', 'port/tools/build/check-types.mjs', '.github/workflows/tipos.yml', '.github/workflows/instalador.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tipos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tipos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # La misma version de VS Code que el instalador.
+      - id: vscode
+        run: |
+          echo "commit=$(sed -n 's/^  VSCODE_COMMIT: //p' .github/workflows/instalador.yml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: microsoft/vscode
+          ref: ${{ steps.vscode.outputs.commit }}
+          path: vscode
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: vscode/.nvmrc
+      - name: Instalar las dependencias de VS Code
+        working-directory: vscode
+        run: |
+          npm install -g "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Revisar los tipos
+        env:
+          VSCODE_SRC: ${{ github.workspace }}/vscode
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: node port/tools/build/check-types.mjs

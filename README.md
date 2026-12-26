@@ -113,6 +113,10 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Git:** cambios y comparación de archivos. Arriba salen tus repositorios y worktrees: pulsa la rama para cambiarla, **+** para
   abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
   todos (`git.enableSmartCommit`).
+- **Ajustes en archivos:** `settings.json`, atajos y fragmentos están en `%APPDATA%\com.fixerr.obsidium\workbench\User`, como en
+  VS Code. Puedes copiarlos a otro equipo o editarlos con otro programa.
+- **Abrir con Obsidium:** clic derecho en una carpeta o un archivo; en Windows 11, dentro de *Mostrar más opciones*. Si
+  Obsidium ya está abierto, se usa ese mismo.
 - **Mensajes de commit con IA:** el botón ✨ los escribe con Claude Code o Antigravity si los tienes instalados, también con
   Copilot apagado. Envía tus cambios con tu propia cuenta y gasta de tu cuota. No envía `.env` ni claves, y si hay
   demasiados cambios pregunta antes.
@@ -188,7 +192,7 @@ En desarrollo, solo para Windows x64. Lo de la lista de funciones ya está; falt
 **Fallo conocido:** al preparar por partes los cambios de un archivo en Git, el segundo fragmento puede no quedar
 preparado.
 
-El vault, los wikilinks y el grafo **todavía no están**: son la fase 4 de [docs/PLAN.md](docs/PLAN.md). Los riesgos y
+El vault, los wikilinks y el grafo **todavía no están**: están pendientes en [docs/PLAN.md](docs/PLAN.md). Los riesgos y
 su estado, en [docs/LECCIONES.md](docs/LECCIONES.md).
 
 ## Hoja de ruta
@@ -216,7 +220,7 @@ Ventana de Tauri v2 (WebView2)
         ├─ terminal                  portable-pty
         ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
-              │ pipe                 crates/rscode-exthost
+              │ pipe                 crates/exthost
               ▼
         extension host de Visual Studio Code en Bun o Node (también busca, con ripgrep)
 ```
@@ -272,12 +276,12 @@ La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR i
 crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
-  rscode-exthost/    arranque del extension host en Bun o Node y su pipe de Windows
-  vault/             vault, wikilinks, backlinks y grafo (fase 4)
+  exthost/           arranque del extension host en Bun o Node y su pipe de Windows
+  vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador
 port/                parches de Visual Studio Code, product.json y herramientas
                      de build y de paridad
-docs/                PLAN.md, LECCIONES.md y EXTHOST-REAL.md
+docs/                PLAN.md (lo pendiente) y LECCIONES.md (fallos de otros editores)
 out-workbench/       workbench empaquetado (generado, fuera de git)
 out-exthost/         extension host empaquetado (generado, fuera de git)
 ```

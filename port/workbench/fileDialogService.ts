@@ -16,14 +16,7 @@ import {
 import { WORKSPACE_EXTENSION } from 'vs/platform/workspace/common/workspace.js';
 import { EditorOpenSource } from 'vs/platform/editor/common/editor.js';
 import { AbstractFileDialogService } from 'vs/workbench/services/dialogs/browser/abstractFileDialogService.js';
-
-type TauriInternals = {
-	invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
-};
-
-function tauriInternals(): TauriInternals | undefined {
-	return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
-}
+import { tauriInternals } from './tauri';
 
 function serializeFilters(filters?: FileFilter[]): Array<{ name: string; extensions: string[] }> {
 	if (!filters?.length) {

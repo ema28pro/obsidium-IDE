@@ -17,7 +17,7 @@ const src = resolve(repo, process.env.VSCODE_SRC
 // Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
 const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
-const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts'];
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts', 'openFiles.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -150,6 +150,15 @@ const createObsidiumPluginRaw = ({ handleWebMain }) => ({
 			contents: readFileSync(join(portWorkbench, 'fileDialogService.ts'), 'utf8'),
 			loader: 'ts',
 			resolveDir: portWorkbench,
+		}));
+		// Ajustes, atajos y fragmentos en archivos normales (userFiles.ts).
+		build.onLoad({ filter: /[\\/]workbench[\\/]browser[\\/]web\.main\.ts$/ }, args => ({
+			contents: `import { connectUserFiles, createUserFiles, resetUserFiles } from ${JSON.stringify(join(portWorkbench, 'userFiles.ts').replaceAll('\\', '/'))};\n${rewrite(args.path, [
+				['fileService.registerProvider(Schemas.vscodeUserData, userDataProvider);', 'fileService.registerProvider(Schemas.vscodeUserData, this._register(createUserFiles(userDataProvider, logService)));'],
+				['this._register(RemoteFileSystemProviderClient.register(remoteAgentService, fileService, logService));', 'this._register(RemoteFileSystemProviderClient.register(remoteAgentService, fileService, logService));\n\t\tconnectUserFiles(fileService, remoteAgentService, logService);'],
+				['await provider?.reset();', 'await resetUserFiles();\n\t\t\t\t\t\tawait provider?.reset();'],
+			], 'web.main.ts')}`,
+			loader: 'ts',
 		}));
 		// El servidor es este mismo equipo: `Local`, como en el escritorio, y no 127.0.0.1:28549.
 		build.onLoad({ filter: /[\\/]services[\\/]label[\\/]common[\\/]labelService\.ts$/ }, args => {
@@ -521,36 +530,8 @@ if (!injected) {
 // Textos traducibles: indices definitivos en todos los JS (workers incluidos) y tablas para el servidor.
 nls.finalize(out, [wbResult, workerResult].filter(Boolean).flatMap(result => Object.keys(result.metafile.outputs)).filter(file => file.endsWith('.js')).map(file => resolve(src, file)));
 
-// Combinar metafiles para los informes.
-const meta = workerResult
-	? {
-		inputs: { ...workerResult.metafile.inputs, ...wbResult.metafile.inputs },
-		outputs: { ...workerResult.metafile.outputs, ...wbResult.metafile.outputs },
-	}
-	: wbResult.metafile;
-
-// --- Informe de peso, tamano de carga inicial, chunks diferidos y cadenas de importacion estatica.
+// --- Tamano de la carga inicial y de los trozos diferidos.
 {
-	const outputs = Object.entries(meta.outputs);
-	const lines = [];
-	for (const [file, info] of outputs) {
-		if (!file.endsWith('.js')) {
-			continue;
-		}
-		const groups = new Map();
-		for (const [input, { bytesInOutput }] of Object.entries(info.inputs)) {
-			const m = input.replaceAll('\\', '/').match(/src\/vs\/(workbench\/(?:contrib|services|api)\/[^/]+|[^/]+\/[^/]+)/);
-			const key = m ? m[1] : input.includes('node_modules') ? 'node_modules' : 'other';
-			groups.set(key, (groups.get(key) ?? 0) + bytesInOutput);
-		}
-		lines.push(`${file} ${(info.bytes / 1048576).toFixed(2)} MB`);
-		for (const [key, bytes] of [...groups].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
-			lines.push(`  ${(bytes / 1048576).toFixed(3)} MB  ${key}`);
-		}
-	}
-	if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/peso-workbench.txt'), lines.join('\n'));
-	if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/meta-workbench.json'), JSON.stringify(meta));
-
 	// Calcular carga inicial (workbench.js + imports estaticos) y chunks diferidos.
 	const wbMeta = wbResult.metafile;
 	const wbOutKey = Object.keys(wbMeta.outputs).find(k => k.replaceAll('\\', '/').endsWith('/vs/code/browser/workbench/workbench.js'));
@@ -638,68 +619,6 @@ const meta = workerResult
 				console.log(`    desglose otros exclusivos (transitivos): ${(otherDeferredBytes / 1048576).toFixed(2)} MB`);
 			}
 		}
-
-		// Analizar aristas de frontera en wbMeta.inputs para los grupos candidatos a diferir.
-		const initialInputs = new Set();
-		const initialInputBytes = new Map();
-		for (const outKey of initialOutputs) {
-			for (const [inp, { bytesInOutput }] of Object.entries(wbMeta.outputs[outKey].inputs)) {
-				initialInputs.add(inp);
-				initialInputBytes.set(inp, (initialInputBytes.get(inp) ?? 0) + bytesInOutput);
-			}
-		}
-		const norm = p => p.replaceAll('\\', '/');
-		const groups = {
-			chat: p => /src\/vs\/workbench\/contrib\/(chat|chatWindow|inlineChat|agentsVoice|imageCarousel)\//.test(p),
-			sessions: p => /src\/vs\/workbench\/contrib\/(sessions|sessionChanges)\//.test(p),
-			agentHost: p => /src\/vs\/(platform|workbench\/services)\/agentHost\//.test(p),
-			mcp: p => /src\/vs\/(workbench\/contrib|workbench\/services|platform)\/mcp\//.test(p),
-			notebook: p => /src\/vs\/workbench\/contrib\/(notebook|interactive|replNotebook)\//.test(p),
-			debug: p => /src\/vs\/workbench\/contrib\/debug\//.test(p),
-			testing: p => /src\/vs\/workbench\/contrib\/testing\//.test(p),
-		};
-		const chainLines = [];
-		for (const [name, pred] of Object.entries(groups)) {
-			let groupBytes = 0;
-			let groupFiles = 0;
-			for (const inp of initialInputs) {
-				if (pred(norm(inp))) {
-					groupBytes += initialInputBytes.get(inp) ?? 0;
-					groupFiles++;
-				}
-			}
-			const edges = new Map();
-			for (const inp of initialInputs) {
-				const nInp = norm(inp);
-				if (pred(nInp)) continue;
-				for (const imp of wbMeta.inputs[inp]?.imports ?? []) {
-					if (imp.external || imp.kind === 'dynamic-import') continue;
-					if (initialInputs.has(imp.path) && pred(norm(imp.path))) {
-						if (!edges.has(nInp)) edges.set(nInp, new Set());
-						edges.get(nInp).add(norm(imp.path));
-					}
-				}
-			}
-			chainLines.push(`\n=== GROUP ${name}: ${(groupBytes / 1048576).toFixed(3)} MB (${groupFiles} files in initial load), ${edges.size} external importers ===`);
-			const topFiles = [...initialInputs]
-				.filter(inp => pred(norm(inp)))
-				.map(inp => [norm(inp), initialInputBytes.get(inp) ?? 0])
-				.sort((a, b) => b[1] - a[1])
-				.slice(0, 15);
-			if (topFiles.length) {
-				chainLines.push('  TOP FILES STILL IN INITIAL LOAD:');
-				for (const [f, b] of topFiles) {
-					chainLines.push(`    ${(b / 1024).toFixed(1).padStart(7)} KB  ${f}`);
-				}
-			}
-			for (const [importer, targets] of [...edges.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-				chainLines.push(`  IMPORTER: ${importer}`);
-				for (const t of [...targets].sort()) {
-					chainLines.push(`    -> ${t}`);
-				}
-			}
-		}
-		if (existsSync(join(repo, '.agent'))) writeFileSync(join(repo, '.agent/import-chains.txt'), chainLines.join('\n'));
 	}
 }
 

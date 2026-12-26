@@ -5,7 +5,7 @@ Este proyecto incluye código derivado de las siguientes fuentes, conforme a
 sus licencias:
 
 1. **RSCode** (https://github.com/rokartur/rscode) — Apache License 2.0
-   - `crates/rscode-exthost`, reducido: arranque del extension host en Bun o Node,
+   - `crates/exthost`, reducido: arranque del extension host en Bun o Node,
      su job de Windows y los named pipes.
    - Parches y build tool: `port/patches/*.patch`, `port/tools/build/build-exthost`,
      `port/tools/lib/vscode-src.ts`, `port/product.json` (adaptado con el nombre
@@ -38,15 +38,14 @@ sus licencias:
    - Maquina de estados de arranque (`Booting`/`Ready`/`Error`) inspirada en `dscode/src/stores/startup.ts`.
    - Copyright (c) 2024-2026 DSCode Contributors.
 
-6. **CodeMirror** (MIT) — editor de la fase CodeMirror (rama legacy-codemirror).
-7. **Monaco Editor** (MIT) — el componente editor (código de VS Code).
-8. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
+6. **Monaco Editor** (MIT) — el componente editor (código de VS Code).
+7. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
    Rust/npm según sus licencias (MIT/Apache-2.0), listadas en
    Cargo.lock y package-lock.json.
-9. **Bun** (https://github.com/oven-sh/bun) — MIT, con JavaScriptCore/WebKit bajo LGPL-2
+8. **Bun** (https://github.com/oven-sh/bun) — MIT, con JavaScriptCore/WebKit bajo LGPL-2
    - El instalador incluye `bun.exe` sin modificar, para ejecutar las extensiones.
      Su licencia completa va en `licencias/bun-LICENSE.md`.
-10. **Tauri** (https://github.com/tauri-apps/tauri) — MIT o Apache 2.0
+9. **Tauri** (https://github.com/tauri-apps/tauri) — MIT o Apache 2.0
    - `src-tauri/installer/installer.nsi` es su plantilla de NSIS con tres ganchos añadidos.
 
 Obsidium mismo se distribuye bajo MIT (ver LICENSE).

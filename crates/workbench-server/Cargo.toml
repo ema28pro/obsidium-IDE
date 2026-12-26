@@ -6,7 +6,7 @@ license = "MIT"
 description = "Servidor local que habla el protocolo remoto de VS Code con el workbench web"
 
 [dependencies]
-exthost = { path = "../rscode-exthost" }
+exthost = { path = "../exthost" }
 base64 = "0.23"
 getrandom = "0.4"
 sha1 = "0.11"

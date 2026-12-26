@@ -230,7 +230,7 @@ function stripLine(text, exactLine, label) {
 	return mustReplace(text, exactLine, `// [obsidium-defer] diferido: ${exactLine}`, label);
 }
 
-export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts'] }) {
+export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts', 'openFiles.ts'] }) {
 	const chunkGroups = [...deferGroups].filter(g => expandGroup(g).some(sub => GROUP_SIDE_EFFECT_IMPORTS[sub]));
 	const expandedSet = new Set(chunkGroups.flatMap(expandGroup));
 	const hasAnyDefer = chunkGroups.length > 0;
@@ -390,16 +390,6 @@ export function createDeferPlugin({ repo, src, deferGroups, ownWebMainModules = 
 					});
 				}
 
-				// Exporta el registro de clientes nombrados: los clientes nulos de extension host se registran desde noChat/.
-				build.onLoad({ filter: /[\\/]services[\\/]extensions[\\/]common[\\/]extHostCustomers\.ts$/ }, args => {
-					const text = mustReplace(
-						readFileSync(args.path, 'utf8'),
-						'class ExtHostCustomersRegistryImpl {',
-						'export class ExtHostCustomersRegistryImpl {',
-						'extHostCustomers.ts (exportar registro)'
-					);
-					return { contents: text, loader: 'ts' };
-				});
 				// Extraer imports de efectos secundarios (y singletons diferidos) de workbench.common.main, extensionHost.contribution y terminal.all.
 				build.onLoad({ filter: /[\\/]workbench[\\/](workbench\.common\.main|api[\\/]browser[\\/]extensionHost\.contribution|contrib[\\/]terminal[\\/]terminal\.all)\.ts$/ }, args => {
 					const rel = toVsRelative(args.path);

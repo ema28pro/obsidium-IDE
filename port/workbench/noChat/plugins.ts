@@ -6,8 +6,7 @@ import { InstantiationType, registerSingleton } from 'vs/platform/instantiation/
 import { ContributionEnablementState } from 'vs/workbench/contrib/chat/common/enablement.js';
 import { IAgentPluginService } from 'vs/workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { IPluginInstallService } from 'vs/workbench/contrib/chat/common/plugins/pluginInstallService.js';
-
-const noChatError = (what: string) => new Error(`Chat no esta disponible en esta ventana (${what}).`);
+import { noChatError } from './error';
 
 export class NoChatAgentPluginService implements IAgentPluginService {
 	declare readonly _serviceBrand: undefined;

@@ -1,5 +1,6 @@
 //! Peticiones HTTP/1.1 minimas para servir el workbench en 127.0.0.1.
 
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -116,13 +117,17 @@ pub fn mime(path: &Path) -> &'static str {
 }
 
 pub fn respond(out: &mut impl Write, status: &str, headers: &[(&str, &str)], body: &[u8]) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\n", body.len());
+    respond_head(out, status, headers, body.len() as u64)?;
+    out.write_all(body)
+}
+
+fn respond_head(out: &mut impl Write, status: &str, headers: &[(&str, &str)], len: u64) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\nX-Content-Type-Options: nosniff\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    out.write_all(head.as_bytes())?;
-    out.write_all(body)
+    out.write_all(head.as_bytes())
 }
 
 /// Tamano y fecha: cambia al actualizar la aplicacion y evita releer los 27 MB del workbench.
@@ -142,13 +147,23 @@ pub fn respond_file(out: &mut impl Write, request: &Request, path: &Path, header
             return respond(out, "304 Not Modified", &all, b"");
         }
     }
-    match std::fs::read(path) {
-        Ok(body) => {
-            all.push(("Content-Type", mime(path)));
-            respond(out, "200 OK", &all, &body)
-        }
-        Err(_) => respond(out, "404 Not Found", &[], b"No encontrado"),
+    let opened = File::open(path).and_then(|file| file.metadata().map(|meta| (file, meta)));
+    let Some((mut file, meta)) = opened.ok().filter(|(_, meta)| meta.is_file()) else {
+        return respond(out, "404 Not Found", &[], b"No encontrado");
+    };
+    all.push(("Content-Type", mime(path)));
+    respond_head(out, "200 OK", &all, meta.len())?;
+    // Por trozos: el workbench entero son 27 MB, y no hace falta tenerlos en memoria.
+    let mut buffer = vec![0; meta.len().min(256 * 1024) as usize];
+    let mut left = meta.len();
+    while left > 0 {
+        let chunk = left.min(buffer.len() as u64) as usize;
+        // Si el archivo encoge entre medias falla y se corta la conexion, para no dar por bueno un archivo a medias.
+        file.read_exact(&mut buffer[..chunk])?;
+        out.write_all(&buffer[..chunk])?;
+        left -= chunk as u64;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -182,6 +197,19 @@ mod tests {
         assert!(second.starts_with("HTTP/1.1 304") && second.ends_with("\r\n\r\n"), "{second}");
         std::fs::write(&path, "distinto").unwrap();
         assert!(get(&tag).ends_with("distinto"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn archivo_mayor_que_el_trozo_llega_entero() {
+        let path = std::env::temp_dir().join(format!("obsidium-trozos-{}.js", std::process::id()));
+        let body: Vec<u8> = (0..600_001u32).map(|n| b'a' + (n % 23) as u8).collect();
+        std::fs::write(&path, &body).unwrap();
+        let request = Request::read(&mut &b"GET /a.js HTTP/1.1\r\n\r\n"[..]).unwrap().unwrap();
+        let mut out = Vec::new();
+        respond_file(&mut out, &request, &path, &[]).unwrap();
+        assert!(String::from_utf8_lossy(&out[..200]).contains("Content-Length: 600001\r\n"));
+        assert!(out.ends_with(&body) && out[..out.len() - body.len()].ends_with(b"\r\n\r\n"));
         std::fs::remove_file(&path).unwrap();
     }
 

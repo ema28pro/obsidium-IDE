@@ -1,4 +1,4 @@
-//! `obsidium [carpeta]`: ventana con el workbench de VS Code servido por
+//! `obsidium [carpeta o archivo]`: ventana con el workbench de VS Code servido por
 //! `workbench-server`.
 
 pub(crate) mod app_id;
@@ -10,7 +10,7 @@ pub(crate) mod state;
 use state::{
     MIN_HEIGHT, MIN_WIDTH, MonitorRect, PerformanceSettings, StartupFlags, StateStore, WindowBounds,
     clamp_bounds_to_monitors, clamp_inactive_minutes, clamp_zoom, encode_base64,
-    folder_key_from_url, parse_hex_color, restorable, url_for_key, zoom_factor,
+    folder_key_from_str, folder_key_from_url, parse_hex_color, restorable, url_for_key, zoom_factor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -147,6 +147,10 @@ pub(crate) struct WorkbenchRuntime {
     folders: Mutex<HashMap<String, String>>,
     /// Ultima geometria normal (no maximizada ni minimizada) de cada ventana, sin escribir en disco al redimensionar.
     normal_bounds: Mutex<HashMap<String, WindowBounds>>,
+    /// La ventana usada por ultima vez: ahi se abren los archivos.
+    last_focused: Mutex<String>,
+    /// Archivos que cada ventana aun no ha recogido (`openFiles.ts`): puede estar cargando todavia.
+    pending_files: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl WorkbenchRuntime {
@@ -704,6 +708,9 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
         WindowEvent::Focused(focused) => {
             let rt = tracked_app.state::<WorkbenchRuntime>();
             sync_window_memory_usage(&tracked_window, &rt, Some(*focused));
+            if *focused {
+                rt.last_focused.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&tracked_label);
+            }
         }
         WindowEvent::CloseRequested { .. } => {
             let rt = tracked_app.state::<WorkbenchRuntime>();
@@ -762,17 +769,79 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
     Ok(window)
 }
 
-/// La carpeta pedida en la linea de comandos.
+/// La carpeta o el archivo de la linea de comandos.
 pub fn requested() -> Option<PathBuf> {
-    parse_args(std::env::args_os().skip(1))
+    parse_args(std::env::args_os().skip(1), Path::new(""))
 }
 
 /// `--workbench` ya no hace falta: se acepta por los accesos directos que lo llevan.
-fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Option<PathBuf> {
-    args.skip_while(|arg| arg == "--workbench").next().and_then(|folder| std::path::absolute(folder).ok())
+/// Una ruta relativa parte de `cwd`.
+fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>, cwd: &Path) -> Option<PathBuf> {
+    args.find(|arg| arg != "--workbench").and_then(|path| std::path::absolute(cwd.join(path)).ok())
 }
 
-pub fn run(folder: Option<PathBuf>) {
+/// Que hacer con una ruta pedida.
+#[derive(Debug, PartialEq)]
+enum Target {
+    /// Una carpeta o un area de trabajo, con la clave de `folder_key_from_url`: tiene su ventana.
+    Window(String),
+    /// Un archivo suelto, como ruta de URI: va a la ventana que haya.
+    File(String),
+}
+
+impl Target {
+    fn of(path: &Path) -> Self {
+        let uri = workbench_server::environment::uri_path(path);
+        if !path.is_file() {
+            Self::Window(folder_key_from_str(&uri))
+        } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("code-workspace")) {
+            Self::Window(format!("ws:{}", folder_key_from_str(&uri)))
+        } else {
+            Self::File(uri)
+        }
+    }
+}
+
+/// Deja el archivo para que lo recoja la ventana, y la avisa por si ya habia terminado de cargar.
+fn open_file(window: &WebviewWindow, path: String) {
+    let runtime = window.state::<WorkbenchRuntime>();
+    let mut pending = runtime.pending_files.lock().unwrap_or_else(|e| e.into_inner());
+    pending.entry(window.label().to_owned()).or_default().push(path);
+    drop(pending);
+    let _ = window.eval("window.dispatchEvent(new Event('obsidium-open-files'))");
+}
+
+#[tauri::command]
+fn take_files(window: WebviewWindow, runtime: tauri::State<'_, WorkbenchRuntime>) -> Result<Vec<String>, String> {
+    ensure_workbench_window(&window)?;
+    Ok(runtime.pending_files.lock().unwrap_or_else(|e| e.into_inner()).remove(window.label()).unwrap_or_default())
+}
+
+/// Se ha vuelto a lanzar Obsidium estando abierto. Sin ruta, una ventana nueva.
+fn open_from_other_instance(app: &AppHandle, path: Option<PathBuf>) {
+    let Some(runtime) = app.try_state::<WorkbenchRuntime>() else { return };
+    let windows = app.webview_windows();
+    let (window, key) = match path.as_deref().map(Target::of) {
+        Some(Target::File(path)) => {
+            let last = runtime.last_focused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let window = windows.get(&last).or_else(|| windows.values().next());
+            if let Some(window) = window {
+                open_file(window, path);
+            }
+            (window, String::new())
+        }
+        Some(Target::Window(key)) => (windows.values().find(|window| runtime.folder_for(window) == key), key),
+        None => (None, String::new()),
+    };
+    if let Some(window) = window {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    } else if let Ok(base) = format!("{}/?tkn={}", runtime.origin, runtime.token).parse() {
+        spawn_workbench_window(app.clone(), url_for_key(&base, &key));
+    }
+}
+
+pub fn run(target: Option<PathBuf>) {
     // Antes de crear cualquier ventana o WebView2.
     app_id::init();
     let context = tauri::generate_context!();
@@ -783,13 +852,22 @@ pub fn run(folder: Option<PathBuf>) {
             dialogs::pick_open,
             dialogs::pick_save,
             open_window,
+            take_files,
             save_theme,
             toggle_devtools,
             snap::update_maximize_rect,
             set_performance,
         ])
         .build();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Otro proceso usaria otro puerto, y con el otra base de datos: sin sesiones ni ajustes. En depuracion, con puerto propio, si convive.
+    if !(cfg!(debug_assertions) && std::env::var_os("OBSIDIUM_PORT").is_some()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            let args = args.into_iter().skip(1).map(Into::into);
+            open_from_other_instance(app, parse_args(args, Path::new(&cwd)));
+        }));
+    }
+    builder
         .plugin(plugin)
         .setup(move |app| {
             let root = root();
@@ -804,9 +882,14 @@ pub fn run(folder: Option<PathBuf>) {
             let initial_perf = state.performance();
             let active_flags = state.resolve_startup_flags(remembers);
             let browser_args = build_webview2_browser_args(active_flags);
-            let url: tauri::Url = server.url(folder.as_deref().map(workbench_server::environment::uri_path).as_deref()).parse()?;
+            let url: tauri::Url = server.url(None).parse()?;
+            let (key, file) = match target.as_deref().map(Target::of) {
+                Some(Target::Window(key)) => (key, None),
+                Some(Target::File(path)) => (String::new(), Some(path)),
+                None => (String::new(), None),
+            };
             // Sin carpeta pedida se vuelve a donde se estaba.
-            let restored = if folder.is_none() && remembers {
+            let restored = if key.is_empty() && remembers {
                 restorable(&state.open(), |path, is_workspace| {
                     dialogs::uri_path_to_native_path(path).is_some_and(|path| if is_workspace { path.is_file() } else { path.is_dir() })
                 })
@@ -838,14 +921,20 @@ pub fn run(folder: Option<PathBuf>) {
                 memory,
                 folders: Mutex::new(HashMap::new()),
                 normal_bounds: Mutex::new(HashMap::new()),
+                last_focused: Mutex::default(),
+                pending_files: Mutex::default(),
             });
 
+            let mut window = None;
             if restored.is_empty() {
-                create_workbench_window(app.handle(), url)?;
+                window = Some(create_workbench_window(app.handle(), url_for_key(&url, &key))?);
             } else {
                 for key in restored {
-                    create_workbench_window(app.handle(), url_for_key(&url, &key))?;
+                    window = Some(create_workbench_window(app.handle(), url_for_key(&url, &key))?);
                 }
+            }
+            if let (Some(window), Some(file)) = (window, file) {
+                open_file(&window, file);
             }
             Ok(())
         })
@@ -1079,17 +1168,32 @@ mod tests {
 
 #[cfg(test)]
 mod args_tests {
-    use super::parse_args;
+    use super::{Target, parse_args};
+    use std::path::Path;
 
     #[test]
     fn la_carpeta_se_pasa_con_o_sin_workbench() {
         let folder = std::env::temp_dir();
-        let parse = |args: &[&str]| parse_args(args.iter().map(Into::into));
+        let parse = |args: &[&str]| parse_args(args.iter().map(Into::into), Path::new(""));
         let path = folder.to_str().unwrap();
         let expected = std::path::absolute(&folder).ok();
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&["--workbench"]), None);
         assert_eq!(parse(&[path]), expected);
         assert_eq!(parse(&["--workbench", path]), expected);
+        assert_eq!(parse_args(["src".into()].into_iter(), &folder), std::path::absolute(folder.join("src")).ok());
+    }
+
+    #[test]
+    fn distingue_carpeta_area_de_trabajo_y_archivo() {
+        let dir = std::env::temp_dir().join(format!("obsidium-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [file, workspace] = ["a b.txt", "x.code-workspace"].map(|name| dir.join(name));
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(&workspace, "").unwrap();
+        assert!(matches!(Target::of(&dir), Target::Window(key) if !key.starts_with("ws:")));
+        assert!(matches!(Target::of(&workspace), Target::Window(key) if key.starts_with("ws:")));
+        assert!(matches!(Target::of(&file), Target::File(path) if path.ends_with("/a b.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

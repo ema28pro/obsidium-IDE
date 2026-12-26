@@ -2509,7 +2509,8 @@ impl FsChannel {
             };
             let name = entry.file_name().to_string_lossy().into_owned();
             let entry_path = entry.path();
-            let file_type = match fs::symlink_metadata(&entry_path) {
+            // En Windows ya viene con el listado: no se vuelve a preguntar por cada archivo.
+            let file_type = match entry.metadata() {
                 Ok(lstat) => {
                     if is_symlink_or_junction(&entry_path, &lstat) {
                         match stat_path(&entry_path) {
