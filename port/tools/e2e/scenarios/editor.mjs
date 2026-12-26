@@ -129,6 +129,7 @@ export const altgrAndSpanish = {
       { ch: '\\', code: 'Backquote', vk: 220, mod: 3 },
       { ch: '|', code: 'Digit1', vk: 49, mod: 3 },
       { ch: '~', code: 'Digit4', vk: 52, mod: 3 },
+      { ch: '`', code: 'Backslash', vk: 191, mod: 3 },
       { ch: 'ñ', code: 'Semicolon', vk: 192, mod: 0 },
       { ch: 'á', code: 'KeyA', vk: 65, mod: 0 },
     ];
@@ -155,7 +156,7 @@ export const altgrAndSpanish = {
     })()`);
     const editorGroupsAfter = await ctx.ev(`document.querySelectorAll('.editor-group-container').length`);
     await ctx.key('s', 'KeyS', 83, 2);
-    await ctx.sleep(800);
+    await ctx.until(() => fs.statSync(editorFile).size > 0, 10000, 100);
     const editorDisk = fs.readFileSync(editorFile, 'utf8');
     const editorDom = await ctx.ev(`((${editorLinesExpr})?.textContent || '').replace(/\\u00a0/g, ' ')`);
     ctx.note(`editor disco=${JSON.stringify(editorDisk)} dom=${JSON.stringify(editorDom)} quickOpen=${quickOpenPoppedEditor} grupos=${editorGroupsAfter}`);
@@ -193,6 +194,47 @@ export const altgrAndSpanish = {
     assert(missingEditor.length === 0, `En el editor faltaron caracteres AltGr/espanol: ${JSON.stringify(missingEditor)} (obtenido=${JSON.stringify(editorDisk)})`);
     assert(termWrote, 'El comando en el terminal integrado no escribio term_out.txt');
     assert(missingTerm.length === 0, `En el terminal faltaron caracteres AltGr/espanol: ${JSON.stringify(missingTerm)} (obtenido=${JSON.stringify(termDisk)})`);
+  },
+};
+
+export const deadBacktick = {
+  id: 'dead-backtick',
+  lesson: 'En el teclado latinoamericano ` es Ctrl+Alt+}, una tecla muerta: no escribe hasta la siguiente pulsacion',
+  title: 'La comilla ` se escribe con Ctrl+Alt+} en cualquier tipo de archivo',
+  async run(ctx) {
+    const user = path.join(ctx.dataDir, 'User');
+    const settings = JSON.stringify({ 'editor.autoClosingQuotes': 'never', 'editor.quickSuggestions': false });
+    for (const sub of ['User', 'Machine']) {
+      fs.mkdirSync(path.join(ctx.dataDir, sub), { recursive: true });
+      fs.writeFileSync(path.join(ctx.dataDir, sub, 'settings.json'), settings);
+    }
+    // Los de Jupyter en archivos con celdas: `]` esta en esa misma tecla y no debe quedarsela.
+    fs.writeFileSync(path.join(user, 'keybindings.json'), JSON.stringify(['[', ']', '\\'].map(key => ({ key: `ctrl+alt+${key}`, command: 'workbench.action.showCommands', when: 'editorTextFocus' }))));
+    const names = ['a.txt', 'b.md', 'c.ts', 'd.py', 'e.json', 'f.html'];
+    for (const name of names) fs.writeFileSync(path.join(ctx.wsDir, name), '');
+    await ctx.launch();
+
+    const editor = `[...document.querySelectorAll('.editor-instance .view-lines')].find(el => el.getBoundingClientRect().width > 50)`;
+    const dead = async () => {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await ctx.cdp('Input.dispatchKeyEvent', { type, key: 'Dead', code: 'Backslash', windowsVirtualKeyCode: 191, nativeVirtualKeyCode: 191, modifiers: 3 });
+      }
+    };
+    const wrong = [];
+    for (const name of names) {
+      await ctx.openInExplorer(name);
+      await ctx.until(`document.querySelector('.tab.active')?.innerText.includes('${name}') && !!(${editor})`, 5000);
+      await ctx.click(editor, 5000);
+      await dead();
+      await ctx.key('`', 'Space', 32, 0, '`'); // Una, con espacio.
+      await ctx.key('x', 'KeyX', 88, 0, 'x');
+      await dead();
+      await ctx.key('`', 'Backslash', 191, 3, '``'); // Dos, repitiendola.
+      const text = `(${editor})?.textContent`;
+      if (!await ctx.until(`${text} === '\`x\`\`'`, 3000)) wrong.push(`${name}: ${JSON.stringify(await ctx.ev(text))}`);
+    }
+    assert(!await ctx.ev(`[...document.querySelectorAll('.quick-input-widget')].some(el => el.getBoundingClientRect().height > 0)`), 'Un atajo se quedo con la tecla');
+    assert(!wrong.length, `No se escribio bien en: ${wrong.join(', ')}`);
   },
 };
 

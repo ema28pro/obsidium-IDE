@@ -12,7 +12,7 @@ import { commitMessage, commitMessageExtension, commitMessageLarge } from './sce
 import { gitRepositories, gitSmartCommit } from './scenarios/git-repositories.mjs';
 import { jsDebug } from './scenarios/js-debug.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
-import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
+import { encodings, altgrAndSpanish, deadBacktick, longLineJson } from './scenarios/editor.mjs';
 import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
 import { importResume, nativeWindow } from './scenarios/native-window.mjs';
 import { reconnect } from './scenarios/reconnect.mjs';
@@ -43,6 +43,7 @@ const ALL_SCENARIOS = [
   externalSaveConflict,
   encodings,
   altgrAndSpanish,
+  deadBacktick,
   terminalProfiles,
   terminalSurvives,
   terminalReload,
