@@ -1,0 +1,31 @@
+{
+  "name": "commit-message",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "publisher": "obsidium",
+  "version": "1.0.0",
+  "license": "MIT",
+  "engines": { "vscode": "^1.100.0" },
+  "categories": ["Other"],
+  "main": "./dist/extension.js",
+  "extensionKind": ["workspace"],
+  "enabledApiProposals": ["contribSourceControlInputBoxMenu"],
+  "extensionDependencies": ["vscode.git"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "obsidium.commitMessage.claude", "title": "%claude%", "icon": "$(sparkle)" },
+      { "command": "obsidium.commitMessage.antigravity", "title": "%antigravity%", "icon": "$(sparkle)" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "obsidium.commitMessage.claude", "when": "false" },
+        { "command": "obsidium.commitMessage.antigravity", "when": "false" }
+      ],
+      "scm/inputBox": [
+        { "command": "obsidium.commitMessage.claude", "when": "scmProvider == git && obsidium.commitMessage.claude" },
+        { "command": "obsidium.commitMessage.antigravity", "when": "scmProvider == git && obsidium.commitMessage.antigravity" }
+      ]
+    }
+  }
+}

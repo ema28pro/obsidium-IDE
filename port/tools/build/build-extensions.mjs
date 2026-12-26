@@ -162,6 +162,17 @@ await Promise.all(Array.from({ length: PARALLEL }, async () => {
 	}
 }));
 
+// La nuestra que escribe mensajes de commit.
+if (!requested.length || requested.includes('commit-message')) {
+	const from = join(root, 'port/extensions/commit-message'), to = join(target, 'commit-message');
+	rmSync(to, { recursive: true, force: true });
+	const { run: bundle } = await import(pathToFileURL(join(source, 'esbuild-extension-common.mts')).href);
+	await bundle({ platform: 'node', entryPoints: { extension: join(from, 'extension.ts') }, srcDir: from, outdir: join(to, 'dist'), additionalOptions: { sourcemap: false } }, []);
+	for (const file of ['package.json', 'package.nls.json', 'package.nls.es.json']) {
+		cpSync(join(from, file), join(to, file));
+	}
+}
+
 // El servidor de TypeScript; la extension lo busca en `../node_modules/typescript`.
 const typescript = join(target, 'node_modules/typescript');
 rmSync(typescript, { recursive: true, force: true });

@@ -8,6 +8,7 @@ import {
   killAllTracked,
 } from './harness.mjs';
 import { diffExternalChange, stageTwoHunks } from './scenarios/git.mjs';
+import { commitMessage, commitMessageExtension, commitMessageLarge } from './scenarios/commit-message.mjs';
 import { gitRepositories, gitSmartCommit } from './scenarios/git-repositories.mjs';
 import { jsDebug } from './scenarios/js-debug.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
@@ -32,6 +33,9 @@ const TIMEOUT_MS = 60_000;
 const ALL_SCENARIOS = [
   diffExternalChange,
   stageTwoHunks,
+  commitMessage,
+  commitMessageExtension,
+  commitMessageLarge,
   gitRepositories,
   gitSmartCommit,
   jsDebug,

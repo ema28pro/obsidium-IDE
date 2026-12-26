@@ -117,6 +117,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
   VS Code. Puedes copiarlos a otro equipo o editarlos con otro programa.
 - **Abrir con Obsidium:** clic derecho en una carpeta o un archivo; en Windows 11, dentro de *Mostrar más opciones*. Si
   Obsidium ya está abierto, se usa ese mismo.
+- **Mensajes de commit con IA:** el botón ✨ los escribe con Claude Code o Antigravity si los tienes instalados, también con
+  Copilot apagado. Envía tus cambios con tu propia cuenta y gasta de tu cuota. No envía `.env` ni claves, y si hay
+  demasiados cambios pregunta antes.
 - **Importar:** trae ajustes, atajos, fragmentos y extensiones de VS Code, VSCodium, Cursor, Windsurf, Antigravity,
   Trae, Kiro o Positron. No copia cuentas ni contraseñas.
 - **Avisos de inicio:** la barra de estado dice qué falta por cargar: la cuenta, Git o las extensiones.
