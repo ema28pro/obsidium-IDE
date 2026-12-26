@@ -1,4 +1,4 @@
-; "Abrir con Obsidium" en las carpetas y el comando `obsidium` en la terminal, solo para este usuario.
+; "Abrir con Obsidium" en carpetas y archivos, y el comando `obsidium` en la terminal, solo para este usuario.
 ; El comando va en WindowsApps, que ya esta en el PATH de cada usuario: asi no hay que modificar el PATH.
 !define OBSIDIUM_CMD "$LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd"
 !define OBSIDIUM_INST_KEY "Software\Obsidium\Instalador"
@@ -419,6 +419,7 @@ Var NodeIdx
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro OBSIDIUM_MENU "Directory" "%V"
   !insertmacro OBSIDIUM_MENU "Directory\Background" "%V"
+  !insertmacro OBSIDIUM_MENU "*" "%1"
   ClearErrors
   FileOpen $0 "${OBSIDIUM_CMD}" w
   ${IfNot} ${Errors}
@@ -514,6 +515,7 @@ Var NodeIdx
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\Obsidium"
     DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Obsidium"
+    DeleteRegKey HKCU "Software\Classes\*\shell\Obsidium"
     DeleteRegKey HKCU "${OBSIDIUM_INST_KEY}"
     DeleteRegKey /ifempty HKCU "Software\Obsidium"
     Delete "${OBSIDIUM_CMD}"
