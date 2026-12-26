@@ -560,7 +560,10 @@ impl Shared {
                 "workbench.enableExperiments": false,
                 "extensions.autoCheckUpdates": false,
                 "workbench.startupEditor": "none",
-                "window.menuBarVisibility": "classic"
+                "window.menuBarVisibility": "classic",
+                // Sin el segundo proceso de TypeScript, solo para la sintaxis mientras carga el proyecto: unos 220 MB.
+                "typescript.tsserver.useSyntaxServer": "never",
+                "js/ts.tsserver.useSyntaxServer": "never"
             },
         });
         if !has_copilot {
