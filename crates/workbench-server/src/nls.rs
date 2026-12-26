@@ -9,7 +9,6 @@ use serde_json::{Map, Value as Json};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 /// Cookie que escribe `localeService.ts` al elegir idioma.
@@ -30,7 +29,6 @@ pub struct Pack {
 pub struct Nls {
     out_dir: PathBuf,
     extensions_dir: PathBuf,
-    cache: Mutex<HashMap<String, (String, Option<Arc<Script>>)>>,
 }
 
 struct Resolved {
@@ -155,7 +153,7 @@ fn stamp(path: &Path) -> Option<String> {
 
 impl Nls {
     pub fn new(out_dir: PathBuf, extensions_dir: PathBuf) -> Self {
-        Self { out_dir, extensions_dir, cache: Mutex::default() }
+        Self { out_dir, extensions_dir }
     }
 
     /// Idioma y version del script que toca servir, sin construirlo: solo mira el disco.
@@ -171,18 +169,13 @@ impl Nls {
         Some(Resolved { language: pack.language, main, tag })
     }
 
-    /// Script con los textos del idioma, o `None` (ingles). Se guarda en memoria mientras el paquete no cambie.
-    pub fn script(&self, raw: &str) -> Option<Arc<Script>> {
+    /// Script con los textos del idioma, o `None` (ingles). No se guarda: el navegador ya tiene su copia y la valida con `version`.
+    pub fn script(&self, raw: &str) -> Option<Script> {
         let resolved = self.resolve(raw)?;
-        let cached = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&resolved.language).cloned();
-        if let Some((_, script)) = cached.filter(|(tag, _)| *tag == resolved.tag) {
-            return script;
-        }
-        let script = self.build(&resolved).map(Arc::new);
+        let script = self.build(&resolved);
         if script.is_none() {
             eprintln!("[workbench] paquete de idioma {} no valido: se usa ingles", resolved.language);
         }
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(resolved.language, (resolved.tag, script.clone()));
         script
     }
 
@@ -310,10 +303,9 @@ mod tests {
     }
 
     #[test]
-    fn se_guarda_y_se_renueva_si_el_paquete_cambia() {
+    fn se_renueva_si_el_paquete_cambia() {
         let (root, nls) = setup(Some(r#"{"contents":{"vs/a":{"uno":"Uno"}}}"#));
-        let (first, again) = (nls.script("es").unwrap(), nls.script("es").unwrap());
-        assert!(Arc::ptr_eq(&first, &again));
+        let first = nls.script("es").unwrap();
         let main = root.path().join("extensions/ms-ceintl.vscode-language-pack-es-1.0.0/translations/main.i18n.json");
         std::fs::write(main, r#"{"contents":{"vs/a":{"uno":"Uno cambiado"}}}"#).unwrap();
         let changed = nls.script("es").unwrap();

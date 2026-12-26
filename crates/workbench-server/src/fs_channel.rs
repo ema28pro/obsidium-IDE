@@ -775,6 +775,18 @@ struct OpenHandle {
     _lock: Option<ResourceLockGuard>,
 }
 
+type OpenHandles = Arc<Mutex<HashMap<i32, OpenHandle>>>;
+
+/// Cierra el archivo si sigue abierto: uno a medio escribir impediria volver a guardarlo.
+struct HeldHandle(OpenHandles, i32);
+
+impl Drop for HeldHandle {
+    fn drop(&mut self) {
+        let handle = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+        drop(handle);
+    }
+}
+
 struct StreamSubscription {
     cancelled: Arc<AtomicBool>,
 }
@@ -2428,7 +2440,7 @@ pub struct FsChannel {
     /// Autoridad remota con la que el workbench nombra los archivos en los avisos de cambios.
     authority: Option<String>,
     locks: Arc<ResourceLocks>,
-    handles: Mutex<HashMap<i32, OpenHandle>>,
+    handles: OpenHandles,
     next_fd: AtomicI32,
     sessions: Arc<Mutex<HashMap<String, Arc<WatchSession>>>>,
 }
@@ -2444,7 +2456,7 @@ impl FsChannel {
         Self {
             authority: None,
             locks: Arc::new(ResourceLocks::default()),
-            handles: Mutex::new(HashMap::new()),
+            handles: OpenHandles::default(),
             next_fd: AtomicI32::new(1),
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -3456,6 +3468,13 @@ fn code_from_ipc_name(name: &str) -> FsErrorCode {
 }
 
 impl Channel for FsChannel {
+    fn held(&self, command: &str, reply: &Value) -> Option<Subscription> {
+        match (command, reply) {
+            ("open", Value::Int(fd)) => Some(Box::new(HeldHandle(self.handles.clone(), *fd))),
+            _ => None,
+        }
+    }
+
     fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
         let args = as_args(&arg)?;
         match command {
@@ -3522,6 +3541,25 @@ mod tests {
             m.insert("authority".to_string(), json!("localhost:8080"));
         }
         Value::Json(v)
+    }
+
+    #[test]
+    fn un_archivo_a_medio_escribir_se_suelta_al_irse_la_ventana() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a.txt");
+        let ch = Arc::new(FsChannel::new());
+        let open = |ch: &FsChannel| ch.call("open", Value::Array(vec![uri_for(&path), Value::Json(json!({ "create": true }))])).unwrap();
+        let first = open(&ch);
+        let held = ch.held("open", &first).unwrap();
+        assert!(ch.held("stat", &first).is_none());
+
+        let (sent, received) = mpsc::channel();
+        let (other, uri) = (ch.clone(), uri_for(&path));
+        thread::spawn(move || sent.send(other.call("open", Value::Array(vec![uri, Value::Json(json!({ "create": true }))])).is_ok()));
+        assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(held);
+        assert!(received.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(ch.call("close", Value::Array(vec![first])).is_err());
     }
 
     #[test]

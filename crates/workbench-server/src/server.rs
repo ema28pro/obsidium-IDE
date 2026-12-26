@@ -412,15 +412,16 @@ impl Shared {
             }
             // Textos del idioma elegido: el script que apunta `html_with`, validado por el ETag.
             "/nls.js" => {
-                let Some(script) = request.param("l").and_then(|language| self.nls.script(language)) else {
-                    http::respond(out, "404 Not Found", &[], b"")?;
-                    return Ok(true);
-                };
-                let etag = format!("\"{}\"", script.tag);
+                let language = request.param("l").unwrap_or_default();
+                let etag = self.nls.version(language).map(|(_, tag)| format!("\"{tag}\"")).unwrap_or_default();
                 let mut headers = vec![("Cache-Control", "no-cache"), ("ETag", etag.as_str())];
-                if request.header("if-none-match") == Some(etag.as_str()) {
+                if !etag.is_empty() && request.header("if-none-match") == Some(etag.as_str()) {
                     http::respond(out, "304 Not Modified", &headers, b"")?;
                 } else {
+                    let Some(script) = self.nls.script(language) else {
+                        http::respond(out, "404 Not Found", &[], b"")?;
+                        return Ok(true);
+                    };
                     headers.push(("Content-Type", "text/javascript"));
                     http::respond(out, "200 OK", &headers, script.body.as_bytes())?;
                 }
@@ -895,6 +896,10 @@ impl Shared {
                 let lane = target.lane(&command, &arg).map(|key| (channel.clone(), key));
                 let job = move || match target.call(&command, arg) {
                     Ok(value) => {
+                        if let Some(held) = target.held(&command, &value) {
+                            // Clave negativa: las del cliente no lo son.
+                            ipc.active.lock().unwrap_or_else(|e| e.into_inner()).insert(-1 - id, held);
+                        }
                         ipc.reply(201, id, &value);
                     }
                     Err(error) => {

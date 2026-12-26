@@ -51,6 +51,8 @@ const result = await Bun.build({
 	entrypoints: [`${build}/src/bootstrap-exthost.ts`],
 	target: 'node',
 	format: 'esm',
+	// El motor guarda el texto entero en memoria. Los nombres se quedan, para que los errores se entiendan.
+	minify: { whitespace: true, syntax: true },
 	packages: 'external',
 	outdir: 'out-exthost',
 	plugins: [{

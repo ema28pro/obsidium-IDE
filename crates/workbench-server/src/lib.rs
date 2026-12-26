@@ -14,6 +14,7 @@ pub mod mcp_discovery;
 pub mod nls;
 mod path_identity;
 pub mod protocol;
+pub mod search;
 pub mod secret_key;
 pub mod server;
 pub mod terminal_channel;
@@ -63,6 +64,7 @@ pub fn bind_with_trust(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir:
             channels.insert("extensions".into(), Arc::new(management));
             channels.insert("NativeMcpDiscoveryHelper".into(), Arc::new(mcp_discovery::NativeMcpDiscoveryHelper::new(authority)));
             channels.insert("obsidiumCommitMessage".into(), Arc::new(commit_message::CommitMessage::default()));
+            channels.insert("obsidiumSearch".into(), Arc::new(search::Search::new(&app_root)));
             let mut fixed = |name: &str, answers: &[(&'static str, Json)]| {
                 channels.insert(name.into(), Arc::new(Fixed(answers.iter().cloned().collect())));
             };

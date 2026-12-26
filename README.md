@@ -217,12 +217,13 @@ Ventana de Tauri v2 (WebView2)
         ▼
   Servidor en Rust: crates/workbench-server
         ├─ archivos                  un solo vigilante de cambios por ventana (notify)
+        ├─ búsqueda                  ripgrep, y la lista de archivos de Ctrl+P
         ├─ terminal                  portable-pty
         ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
               │ pipe                 crates/exthost
               ▼
-        extension host de Visual Studio Code en Bun o Node (también busca, con ripgrep)
+        extension host de Visual Studio Code en Bun o Node
 ```
 
 - El workbench se empaqueta con esbuild en `out-workbench/`
