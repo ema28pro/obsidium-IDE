@@ -353,11 +353,12 @@ pub fn resolve_wiki(
     // 4) Por sufijo de ruta (estilo Obsidian: "sub/nota")
     if t2.contains('/') {
         let suffix = format!("/{t2}");
-        for (k, v) in paths {
-            if k.ends_with(&suffix) {
-                return Some(v.clone());
-            }
-        }
+        // La ruta mas corta y, a igualdad, la primera por orden: un HashMap no tiene orden fijo.
+        return paths
+            .iter()
+            .filter(|(k, _)| k.ends_with(&suffix))
+            .min_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+            .map(|(_, v)| v.clone());
     }
     None
 }
@@ -396,6 +397,10 @@ pub fn resolve_md(
 // Preprocesado para la vista previa Markdown
 // ---------------------------------------------------------------------------
 
+fn html_attribute(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 fn is_image(path: &str) -> bool {
     let lower = path.to_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"]
@@ -425,7 +430,8 @@ pub fn preprocess_links(
             let target = &caps["target"];
             if let Some(r) = resolve_md(from, target).filter(|r| is_image(r)) {
                 let enc = urlencoding::encode(&r);
-                return format!(r#"<img data-embed="{enc}" alt="{label}" />"#);
+                let alt = html_attribute(label);
+                return format!(r#"<img data-embed="{enc}" alt="{alt}" />"#);
             }
             caps[0].to_string() // fuera del vault: se deja como está
         })
@@ -463,11 +469,39 @@ pub fn preprocess_links(
             match resolved.as_deref().filter(|r| is_image(r)) {
                 Some(r) => {
                     let enc = urlencoding::encode(r);
-                    let alt = urlencoding::encode(&display);
+                    let alt = html_attribute(&display);
                     format!(r#"<img data-embed="{enc}" alt="{alt}" />"#)
                 }
                 None => caps[0].to_string(),
             }
         })
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sufijo_repetido_elige_siempre_la_misma_nota() {
+        let paths: HashMap<String, String> = ["z/sub/nota.md", "b/sub/nota.md", "a/larga/sub/nota.md"]
+            .iter()
+            .map(|p| (p.to_string(), p.to_string()))
+            .collect();
+        let empty = HashMap::new();
+        assert_eq!(resolve_wiki(&empty, &empty, &paths, "sub/nota.md").as_deref(), Some("b/sub/nota.md"));
+        assert_eq!(resolve_wiki(&empty, &empty, &paths, "otra/nota.md"), None);
+    }
+
+    #[test]
+    fn el_texto_alternativo_no_puede_anadir_html() {
+        let html = preprocess_links(
+            r#"![a" onerror="x](foto.png) ![[foto.png|Mi foto <1>]]"#,
+            "nota.md",
+            &|t| Some(t.to_string()),
+            &|_, t| Some(t.to_string()),
+        );
+        assert!(html.contains(r#"alt="a&quot; onerror=&quot;x""#), "{html}");
+        assert!(html.contains(r#"alt="Mi foto &lt;1&gt;""#), "{html}");
+    }
 }

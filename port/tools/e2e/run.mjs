@@ -14,6 +14,7 @@ import { jsDebug } from './scenarios/js-debug.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
 import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
 import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
+import { importResume, nativeWindow } from './scenarios/native-window.mjs';
 import { reconnect } from './scenarios/reconnect.mjs';
 import { webviewLocalhost } from './scenarios/webview-localhost.mjs';
 import { extensionUninstall } from './scenarios/extensions.mjs';
@@ -43,6 +44,8 @@ const ALL_SCENARIOS = [
   terminalProfiles,
   terminalSurvives,
   terminalReload,
+  importResume,
+  nativeWindow,
   reconnect,
   webviewLocalhost,
   extensionUninstall,

@@ -122,7 +122,8 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 			}
 			return super.pickFileFolderAndOpenSimplified(schema, options, false);
 		}
-		return this.pickFileAndOpen(options);
+		// Windows no tiene un dialogo para archivos y carpetas a la vez: como VS Code, el de carpetas.
+		return this.pickFolderAndOpen(options);
 	}
 
 	async pickFileAndOpen(options: IPickAndOpenOptions): Promise<void> {
@@ -245,7 +246,8 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		if (!this.canUseNative()) {
 			return super.showOpenDialogSimplified(schema, options);
 		}
-		const directory = Boolean(options.canSelectFolders && !options.canSelectFiles);
+		// Si se piden archivos y carpetas, VS Code muestra en Windows el de carpetas (vscode.d.ts, OpenDialogOptions).
+		const directory = Boolean(options.canSelectFolders);
 		return this.nativeOpen({
 			title: options.title,
 			directory,

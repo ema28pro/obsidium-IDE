@@ -19,6 +19,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Tope de memoria por lectura. VS Code pide 256 KB y sigue pidiendo hasta el final del archivo.
+const MAX_READ: u64 = 16 * 1024 * 1024;
+
 const FILE_TYPE_UNKNOWN: i32 = 0;
 const FILE_TYPE_FILE: i32 = 1;
 const FILE_TYPE_DIRECTORY: i32 = 2;
@@ -2795,7 +2798,7 @@ impl FsChannel {
     fn cmd_read(&self, args: &[Value]) -> Result<Value, IpcError> {
         let fd = value_as_i32(arg_at(args, 0)?)?;
         let pos = value_as_u64(arg_at(args, 1)?)?;
-        let length = value_as_u64(arg_at(args, 2)?)? as usize;
+        let length = value_as_u64(arg_at(args, 2)?)?.min(MAX_READ) as usize;
 
         let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         let handle = handles
@@ -3935,6 +3938,15 @@ mod tests {
             res,
             Value::Array(vec![Value::VsBuffer(b"WORLD".to_vec()), Value::Int(5)])
         );
+
+        // Una longitud absurda no reserva esa memoria: devuelve lo que hay.
+        let huge = ch
+            .call(
+                "read",
+                Value::Array(vec![Value::Int(rfd), Value::Int(6), Value::Json(json!(1u64 << 50))]),
+            )
+            .unwrap();
+        assert_eq!(huge, res);
 
         let eof = ch
             .call(
