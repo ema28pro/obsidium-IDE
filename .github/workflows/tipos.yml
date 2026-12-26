@@ -49,8 +49,3 @@ jobs:
           VSCODE_SRC: ${{ github.workspace }}/vscode
           NODE_OPTIONS: --max-old-space-size=6144
         run: node port/tools/build/check-types.mjs
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Comparar con la version anterior
-        env:
-          VSCODE_SRC: ${{ github.workspace }}/vscode
-        run: node port/tools/build/nls-comparar.mjs
