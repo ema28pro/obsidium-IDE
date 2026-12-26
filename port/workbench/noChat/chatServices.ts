@@ -14,8 +14,7 @@ import { ILanguageModelToolsService, ToolSet } from 'vs/workbench/contrib/chat/c
 import { ILanguageModelToolsConfirmationService } from 'vs/workbench/contrib/chat/common/tools/languageModelToolsConfirmationService.js';
 import { IChatEditingService } from 'vs/workbench/contrib/chat/common/editing/chatEditingService.js';
 import { IChatUtilityModelService } from 'vs/workbench/contrib/chat/common/chatUtilityModelService.js';
-
-const noChatError = (what: string) => new Error(`Chat no esta disponible en esta ventana (${what}).`);
+import { noChatError } from './error';
 
 export class NoChatAgentService implements IChatAgentService {
 	declare _serviceBrand: undefined;

@@ -2,9 +2,9 @@
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
 use crate::environment::remote_uri;
+use crate::extensions_channel::{compare_versions, read_object};
 use crate::value::Value;
 use serde_json::{Map, Value as Json, json};
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -258,7 +258,7 @@ impl ExtensionManagement {
         let obsolete = if builtin {
             Map::new()
         } else {
-            read_json_object(&self.user_dir.join(".obsolete"))
+            read_object(&self.user_dir.join(".obsolete"))
         };
         let mut found: BTreeMap<String, Json> = BTreeMap::new();
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -285,7 +285,7 @@ impl ExtensionManagement {
     }
 
     fn read_local_extension(&self, dir: &Path, builtin: bool, language: &str) -> Option<(String, Json)> {
-        let mut manifest = read_json_object(&dir.join("package.json"));
+        let mut manifest = read_object(&dir.join("package.json"));
         let text = |key: &str| manifest.get(key)?.as_str().filter(|s| !s.is_empty());
         let publisher = text("publisher")?.to_owned();
         let name = text("name")?.to_owned();
@@ -296,9 +296,9 @@ impl ExtensionManagement {
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
 
-        let mut messages = read_json_object(&dir.join("package.nls.json"));
+        let mut messages = read_object(&dir.join("package.nls.json"));
         if !language.is_empty() && !language.eq_ignore_ascii_case("en") {
-            messages.extend(read_json_object(
+            messages.extend(read_object(
                 &dir.join(format!("package.nls.{}.json", language.to_ascii_lowercase())),
             ));
         }
@@ -894,7 +894,7 @@ impl ExtensionManagement {
         temp_guard.disarm();
 
         // Quita la nueva carpeta de .obsolete y marca versiones previas distintas como obsoletas.
-        let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+        let mut obsolete = read_object(&self.user_dir.join(".obsolete"));
         let was_obsolete = obsolete.remove(&folder_name).is_some();
         let mut newly_obsoleted = Vec::new();
         for (_, old_folder) in &existing_dirs {
@@ -918,7 +918,7 @@ impl ExtensionManagement {
             return Ok(());
         }
         let _lock = self.op_lock.lock().map_err(|_| IpcError::new("Internal", "Lock poisoned"))?;
-        let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+        let mut obsolete = read_object(&self.user_dir.join(".obsolete"));
         for tx in records.iter().rev() {
             // Ya estaba instalada: borrarla quitaria la extension que tenia el usuario.
             if tx.existed {
@@ -940,7 +940,7 @@ impl ExtensionManagement {
     }
 
     fn find_user_folders_by_id(&self, target_id: &str) -> Vec<(PathBuf, String)> {
-        let obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+        let obsolete = read_object(&self.user_dir.join(".obsolete"));
         let mut matches = Vec::new();
         for entry in fs::read_dir(&self.user_dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -952,7 +952,7 @@ impl ExtensionManagement {
             {
                 continue;
             }
-            let manifest = read_json_object(&path.join("package.json"));
+            let manifest = read_object(&path.join("package.json"));
             let (Some(pub_s), Some(name_s)) = (
                 manifest.get("publisher").and_then(Json::as_str),
                 manifest.get("name").and_then(Json::as_str),
@@ -1130,7 +1130,7 @@ impl ExtensionManagement {
         for local in locals {
             folders.push(self.resolve_user_folder(local)?);
         }
-        let mut obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+        let mut obsolete = read_object(&self.user_dir.join(".obsolete"));
         for folder in folders {
             obsolete.insert(folder, Json::Bool(true));
         }
@@ -1219,7 +1219,7 @@ impl ExtensionManagement {
         let profile = self.default_profile_uri();
         let updated_list = {
             let _lock = self.op_lock.lock().map_err(|_| IpcError::new("Internal", "Lock poisoned"))?;
-            let obsolete = read_json_object(&self.user_dir.join(".obsolete"));
+            let obsolete = read_object(&self.user_dir.join(".obsolete"));
             let mut patch = Map::new();
             patch.insert("pinned".into(), Json::Bool(pinned));
             let mut updated = Vec::new();
@@ -1314,7 +1314,7 @@ impl ExtensionManagement {
         }
 
         let obsolete_path = self.user_dir.join(".obsolete");
-        let mut obsolete = read_json_object(&obsolete_path);
+        let mut obsolete = read_object(&obsolete_path);
         if obsolete.is_empty() {
             return Ok(());
         }
@@ -1674,7 +1674,7 @@ fn build_install_result(
 fn load_product_config(builtin_dir: &Path) -> (String, ProductVersion) {
     let runtime = builtin_dir
         .parent()
-        .map(|p| read_json_object(&p.join("product.json")))
+        .map(|p| read_object(&p.join("product.json")))
         .unwrap_or_default();
     let port: Map<String, Json> = serde_json::from_str(PORT_PRODUCT_JSON).unwrap_or_default();
     let gallery_url = extract_gallery_base_url(&runtime)
@@ -3177,11 +3177,6 @@ fn write_obsolete(user_dir: &Path, obsolete: &Map<String, Json>) -> Result<(), I
     }
 }
 
-fn read_json_object(path: &Path) -> Map<String, Json> {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
-}
-
 fn read_json_object_strict(path: &Path) -> Result<Map<String, Json>, IpcError> {
     let text = fs::read_to_string(path).map_err(|e| IpcError::new("Invalid", e.to_string()))?;
     serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -3214,16 +3209,6 @@ fn localize(value: &mut Json, messages: &Map<String, Json>) {
         Json::Object(fields) => fields.values_mut().for_each(|f| localize(f, messages)),
         _ => {}
     }
-}
-
-fn compare_versions(a: &Json, b: &Json) -> Ordering {
-    let parse = |v: &Json| {
-        let text = v.as_str().unwrap_or_default().split('+').next().unwrap_or_default().to_owned();
-        let (nums, pre) = text.split_once('-').map_or((text.as_str(), None), |(n, p)| (n, Some(p)));
-        let nums: Vec<u64> = nums.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-        (nums, pre.is_none(), pre.map(str::to_owned))
-    };
-    parse(a).cmp(&parse(b))
 }
 
 fn random_hex(len: usize) -> Result<String, IpcError> {

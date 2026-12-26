@@ -10,8 +10,7 @@ import { AgentNetworkFilterService, IAgentNetworkFilterService } from 'vs/platfo
 import { ITerminalChatService } from 'vs/workbench/contrib/terminal/browser/terminal.js';
 import { IFocusedSessionHostService, ISessionHost, SessionHostContent, SessionHostKind } from 'vs/workbench/services/sessions/browser/sessionHost.js';
 import { ISessionWorkspacesService, IWorkspaceRecency } from 'vs/workbench/services/sessions/common/sessionWorkspaces.js';
-
-const noChatError = (method: string) => new Error(`Chat no esta disponible en esta ventana (${method}).`);
+import { noChatError } from './error';
 
 // La barra de titulo lee la sesion enfocada: siempre hay una ventana, sin sesion ni chat.
 export class NoChatFocusedSessionHostService implements IFocusedSessionHostService {

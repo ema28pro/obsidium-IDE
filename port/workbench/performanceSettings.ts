@@ -15,6 +15,7 @@ import {
 	WorkbenchPhase,
 	registerWorkbenchContribution2,
 } from 'vs/workbench/common/contributions.js';
+import { tauriInternals } from './tauri';
 
 const REDUCE_MEMORY_KEY = 'obsidium.performance.reduceMemoryWhenMinimized';
 const REDUCE_MEMORY_INACTIVE_KEY = 'obsidium.performance.reduceMemoryWhenInactive';
@@ -27,10 +28,6 @@ const MIN_INACTIVE_MINUTES = 1;
 const MAX_INACTIVE_MINUTES = 120;
 const LOW_INACTIVE_MINUTES_WARN_THRESHOLD = 3;
 
-type TauriInternals = {
-	invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
-};
-
 type PerformanceSettings = {
 	reduceMemoryWhenMinimized: boolean;
 	reduceMemoryWhenInactive: boolean;
@@ -38,10 +35,6 @@ type PerformanceSettings = {
 	softwareRasterization: boolean;
 	compactJavaScriptMemory: boolean;
 };
-
-function tauriInternals(): TauriInternals | undefined {
-	return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
-}
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'obsidium',

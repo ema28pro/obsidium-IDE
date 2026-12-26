@@ -15,8 +15,7 @@ import { IInlineChatSessionService } from 'vs/workbench/contrib/inlineChat/brows
 import { IAICustomizationWorkspaceService } from 'vs/workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService, IHarnessDescriptor } from 'vs/workbench/contrib/chat/common/customizationHarnessService.js';
 import { ThemeIcon } from 'vs/base/common/themables.js';
-
-const noChatError = (what: string) => new Error(`Chat no esta disponible en esta ventana (${what}).`);
+import { noChatError } from './error';
 
 // El de VS Code falla al leer `rootState`, y el menu de cuentas lo lee al arrancar: aqui es un estado que nunca llega.
 export class NoChatAgentHostService extends NullAgentHostService {

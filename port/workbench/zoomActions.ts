@@ -10,17 +10,10 @@ import { KeybindingWeight } from 'vs/platform/keybinding/common/keybindingsRegis
 import { ServicesAccessor } from 'vs/platform/instantiation/common/instantiation.js';
 import { IExtensionService } from 'vs/workbench/services/extensions/common/extensions.js';
 import { zoomLevelToZoomFactor } from 'vs/platform/window/common/window.js';
+import { tauriInternals } from './tauri';
 
 const MIN_ZOOM_LEVEL = -8;
 const MAX_ZOOM_LEVEL = 8;
-
-type TauriInternals = {
-	invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
-};
-
-function tauriInternals(): TauriInternals | undefined {
-	return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
-}
 
 function clampZoom(level: number): number {
 	return Math.max(MIN_ZOOM_LEVEL, Math.min(MAX_ZOOM_LEVEL, Math.round(level)));

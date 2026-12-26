@@ -20,8 +20,7 @@ import type {
 	MainThreadRemoteAgentHostsShape,
 } from 'vs/workbench/api/common/extHost.protocol.js';
 import { ExtHostCustomersRegistryImpl } from 'vs/workbench/services/extensions/common/extHostCustomers.js';
-
-const noChatError = (what: string) => new Error(`Chat no esta disponible en esta ventana (${what}).`);
+import { noChatError } from './error';
 
 class NoChatMainThreadAgentEditorComments implements MainThreadAgentEditorCommentsShape {
 	dispose(): void { /* sin chat */ }

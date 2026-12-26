@@ -185,7 +185,7 @@ En desarrollo, solo para Windows x64. Lo de la lista de funciones ya está; falt
 **Fallo conocido:** al preparar por partes los cambios de un archivo en Git, el segundo fragmento puede no quedar
 preparado.
 
-El vault, los wikilinks y el grafo **todavía no están**: son la fase 4 de [docs/PLAN.md](docs/PLAN.md). Los riesgos y
+El vault, los wikilinks y el grafo **todavía no están**: están pendientes en [docs/PLAN.md](docs/PLAN.md). Los riesgos y
 su estado, en [docs/LECCIONES.md](docs/LECCIONES.md).
 
 ## Hoja de ruta
@@ -213,7 +213,7 @@ Ventana de Tauri v2 (WebView2)
         ├─ terminal                  portable-pty
         ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
-              │ pipe                 crates/rscode-exthost
+              │ pipe                 crates/exthost
               ▼
         extension host de Visual Studio Code en Bun o Node (también busca, con ripgrep)
 ```
@@ -269,12 +269,12 @@ La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR i
 crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
-  rscode-exthost/    arranque del extension host en Bun o Node y su pipe de Windows
-  vault/             vault, wikilinks, backlinks y grafo (fase 4)
+  exthost/           arranque del extension host en Bun o Node y su pipe de Windows
+  vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador
 port/                parches de Visual Studio Code, product.json y herramientas
                      de build y de paridad
-docs/                PLAN.md, LECCIONES.md y EXTHOST-REAL.md
+docs/                PLAN.md (lo pendiente) y LECCIONES.md (fallos de otros editores)
 out-workbench/       workbench empaquetado (generado, fuera de git)
 out-exthost/         extension host empaquetado (generado, fuera de git)
 ```

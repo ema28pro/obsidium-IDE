@@ -1,15 +1,9 @@
 {
-  "nameShort": "RSCode",
+  "nameShort": "Obsidium",
   "nameLong": "Obsidium",
   "applicationName": "obsidium",
-  "dataFolderName": ".rscode",
-  "darwinBundleIdentifier": "com.rokartur.rscode",
-  "linuxDesktopName": "com.rokartur.rscode",
-  "linuxIconName": "rscode",
-  "urlProtocol": "rscode",
-  "updateUrl": "https://github.com/rokartur/rscode/releases",
-  "downloadUrl": "https://github.com/rokartur/rscode/releases/latest",
-  "releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
+  "dataFolderName": ".obsidium",
+  "urlProtocol": "obsidium",
   "release": 5,
   "extensionEnabledApiProposals": {
     "mrleemurray.theme-2026": [
