@@ -18,6 +18,8 @@ const HIGH_WATERMARK: usize = 100_000;
 const LOW_WATERMARK: usize = 5_000;
 const REPLAY_LIMIT: usize = 512 * 1024;
 const DATA_WINDOW: Duration = Duration::from_millis(5);
+/// Lo que cabe en el pipe de la terminal en Windows.
+const PIPE_SIZE: usize = 4096;
 /// Margen para la salida pendiente al cerrar (`ShutdownConstants.DataFlushTimeout`).
 const FLUSH: Duration = Duration::from_millis(250);
 /// Limite para `taskkill`/`kill`: cerrar una ventana nunca debe bloquearse.
@@ -272,7 +274,11 @@ impl Terminal {
                     carry.extend_from_slice(&buf[..n]);
                     let text = decode_utf8(&mut carry, false);
                     if !text.is_empty() {
-                        thread::sleep(DATA_WINDOW);
+                        // Junta en un mensaje lo que llega a goteo. Con el pipe lleno hay mas esperando: parar
+                        // ahi dejaria la salida en menos de 1 MB por segundo.
+                        if n < PIPE_SIZE {
+                            thread::sleep(DATA_WINDOW);
+                        }
                         self.emit_data(text);
                     }
                 }
