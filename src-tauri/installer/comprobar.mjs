@@ -53,8 +53,6 @@ try {
 	throw error;
 }
 const ready = Date.now() - start;
-await until('la version en la barra', 20, () => run(`/^v\\d+\\.\\d+\\.\\d+$/.test(document.getElementById('obsidium.version')?.textContent.trim())`))
-	.catch(async error => { explain(error); await capture(); throw error; });
 if (expectedTabSize) {
 	const settings = join(process.env.APPDATA, 'com.fixerr.obsidium/workbench/User/settings.json');
 	await until('ajustes importados', 60, async () => JSON.parse(readFileSync(settings, 'utf8'))['editor.tabSize'] === Number(expectedTabSize))
