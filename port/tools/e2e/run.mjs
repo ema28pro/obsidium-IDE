@@ -8,6 +8,8 @@ import {
   killAllTracked,
 } from './harness.mjs';
 import { diffExternalChange, stageTwoHunks } from './scenarios/git.mjs';
+import { gitRepositories, gitSmartCommit } from './scenarios/git-repositories.mjs';
+import { jsDebug } from './scenarios/js-debug.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
 import { encodings, altgrAndSpanish, longLineJson } from './scenarios/editor.mjs';
 import { terminalProfiles, terminalSurvives, terminalReload } from './scenarios/terminal.mjs';
@@ -27,6 +29,9 @@ const TIMEOUT_MS = 60_000;
 const ALL_SCENARIOS = [
   diffExternalChange,
   stageTwoHunks,
+  gitRepositories,
+  gitSmartCommit,
+  jsDebug,
   saveWorkspaceAs,
   externalSaveConflict,
   encodings,
