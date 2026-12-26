@@ -35,7 +35,9 @@ export const providers: Provider[] = [
 	{
 		id: 'antigravity',
 		name: 'Antigravity',
-		find: () => firstFile([process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'agy/bin/agy.exe'), ...inPath('agy.exe')]),
+		// La ultima es la copia que descarga su extension.
+		find: () => firstFile([process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'agy/bin/agy.exe'), ...inPath('agy.exe'),
+			join(homedir(), '.gemini/bin/agy.exe')]),
 		// No se le pueden quitar las herramientas, pero sin nadie que las apruebe rechaza los comandos.
 		ask: async (exe, prompt, token) => {
 			const input = JSON.stringify({ event: 'user', message: { content: `${RULES}\n\n${prompt}` } }) + '\n';
