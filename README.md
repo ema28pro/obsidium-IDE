@@ -96,6 +96,7 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 **Extensiones**
 - **Open VSX como tienda:** se buscan e instalan desde el panel de siempre.
 - **Recomendadas:** según los archivos que abres.
+- **Depurar JavaScript:** al abrir un archivo se ofrece instalar **JavaScript Debugger**. No viene incluido.
 - **Bun o Node:** eliges el motor que las ejecuta al instalar.
 - **Las de fábrica, a la vista:** están en el apartado **Built-in** del panel y se pueden desactivar.
   Los temas van juntos en una sola, que siempre está activa.
@@ -109,7 +110,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 
 **Trabajo diario**
 - **Terminal:** PowerShell, Símbolo del sistema y Git Bash.
-- **Git:** rama, cambios y comparación de archivos.
+- **Git:** cambios y comparación de archivos. Arriba salen tus repositorios y worktrees: pulsa la rama para cambiarla, **+** para
+  abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
+  todos (`git.enableSmartCommit`).
 - **Mensajes de commit con IA:** el botón ✨ los escribe con Claude Code o Antigravity si los tienes instalados, también con
   Copilot apagado. Envía tus cambios con tu propia cuenta y gasta de tu cuota. No envía `.env` ni claves, y si hay
   demasiados cambios pregunta antes.
