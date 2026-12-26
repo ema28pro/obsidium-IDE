@@ -26,6 +26,7 @@ export const userFiles = {
     await seedOld(ctx);
     assert(!fs.existsSync(settings), 'Los ajustes ya estaban en disco');
     await ctx.cdp('Page.reload');
+    await ctx.sleep(600);
     assert(await ctx.until(() => fs.existsSync(path.join(user, 'snippets/go.json')), 20000), 'No se copiaron los fragmentos');
     assert(fs.readFileSync(settings, 'utf8') === hidden && /viejo/.test(fs.readFileSync(path.join(user, 'keybindings.json'), 'utf8')), 'No se copiaron igual los ajustes o los atajos');
     assert(await ctx.until(`!!document.querySelector('.monaco-workbench .part.activitybar') && !(${visible})`, 15000), 'No se aplican los ajustes copiados');
@@ -56,11 +57,13 @@ export const userFilesFailed = {
     await seedOld(ctx);
     fs.mkdirSync(path.join(user, 'snippets/go.json'), { recursive: true }); // Una carpeta donde tiene que ir el archivo.
     await ctx.cdp('Page.reload');
+    await ctx.sleep(600);
     assert(await ctx.until(`!!document.querySelector('.monaco-workbench .part.activitybar') && !(${visible})`, 20000), 'Se perdieron los ajustes');
     await ctx.sleep(500);
     assert(!fs.existsSync(settings), 'Quedo una copia a medias');
     fs.rmdirSync(path.join(user, 'snippets/go.json'));
     await ctx.cdp('Page.reload');
+    await ctx.sleep(600);
     assert(await ctx.until(() => fs.existsSync(path.join(user, 'snippets/go.json')) && fs.existsSync(settings), 20000), 'No lo intento otra vez');
   },
 };
