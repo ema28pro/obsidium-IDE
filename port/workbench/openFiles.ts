@@ -9,8 +9,7 @@ import { ILogService } from 'vs/platform/log/common/log.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from 'vs/workbench/common/contributions.js';
 import { IEditorService } from 'vs/workbench/services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from 'vs/workbench/services/environment/common/environmentService.js';
-
-type Tauri = { invoke(command: string): Promise<string[]> };
+import { type TauriInternals, tauriInternals } from './tauri';
 
 class OpenFiles extends Disposable {
 	constructor(
@@ -19,7 +18,7 @@ class OpenFiles extends Disposable {
 		@ILogService logService: ILogService,
 	) {
 		super();
-		const tauri = (mainWindow as unknown as { __TAURI_INTERNALS__?: Tauri }).__TAURI_INTERNALS__;
+		const tauri = tauriInternals();
 		if (tauri) {
 			const open = () => this.open(tauri).catch(error => logService.error('[obsidium] no se pudo abrir el archivo:', error));
 			this._register(addDisposableListener(mainWindow, 'obsidium-open-files', open));
@@ -27,8 +26,8 @@ class OpenFiles extends Disposable {
 		}
 	}
 
-	private async open(tauri: Tauri): Promise<void> {
-		const paths = await tauri.invoke('plugin:workbench|take_files');
+	private async open(tauri: TauriInternals): Promise<void> {
+		const paths = await tauri.invoke<string[]>('plugin:workbench|take_files');
 		if (paths.length) {
 			const authority = this.environmentService.remoteAuthority;
 			// Un archivo de fuera de la carpeta pregunta si es de fiar, como en el escritorio.
