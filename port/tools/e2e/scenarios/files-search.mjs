@@ -38,7 +38,7 @@ export const fileOps = {
 
     const confirmDeleteIfPrompted = async () => {
       await ctx.sleep(350);
-      await ctx.click(`[...document.querySelectorAll('.monaco-dialog-box .monaco-button, .monaco-dialog-box a.monaco-text-button')].find(b => /Recycle Bin/i.test(b.textContent.trim()))`, 1200);
+      await ctx.click(`[...document.querySelectorAll('.monaco-dialog-box .monaco-button, .monaco-dialog-box a.monaco-text-button')].find(b => /Delete|Recycle Bin|Trash/i.test(b.textContent.trim()))`, 1200);
     };
 
     // Esperar a que seed.txt aparezca en el Explorador

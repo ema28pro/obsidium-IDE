@@ -17,7 +17,6 @@ pub mod protocol;
 pub mod secret_key;
 pub mod server;
 pub mod terminal_channel;
-mod trash;
 pub mod value;
 pub mod ws;
 
