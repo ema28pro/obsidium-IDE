@@ -16,7 +16,8 @@ import { ISCMService, REPOSITORIES_VIEW_PANE_ID } from 'vs/workbench/contrib/scm
 
 const SHOWN_KEY = 'obsidium.git.repositoriesShown';
 
-Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerDefaultConfigurations([{ overrides: { 'git.detectWorktrees': true } }]);
+// Con enableSmartCommit, si no hay nada preparado el commit incluye todos los cambios sin preguntar.
+Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerDefaultConfigurations([{ overrides: { 'git.detectWorktrees': true, 'git.enableSmartCommit': true } }]);
 
 MenuRegistry.appendMenuItem(MenuId.SCMSourceControlTitle, {
 	command: {

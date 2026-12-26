@@ -69,3 +69,24 @@ export const gitRepositories = {
     await ctx.snap('shot.png');
   },
 };
+
+export const gitSmartCommit = {
+  id: 'git-smart-commit',
+  lesson: 'Peticion del usuario: commit directo, como en Antigravity',
+  title: 'Sin nada preparado, el commit incluye todos los cambios sin preguntar',
+  async run(ctx) {
+    ctx.git(['init', '-b', 'main']);
+    ctx.git(['config', 'user.name', 'Test']);
+    ctx.git(['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(ctx.wsDir, 'a.txt'), 'a\n');
+    await ctx.launch();
+    assert(await ctx.click(`document.querySelector('.activitybar a.action-label[aria-label*="Source Control"]')`, 8000), 'No se pudo abrir Source Control');
+    assert(await ctx.until(`[...document.querySelectorAll('.scm-view .monaco-list-row')].some(r => /a\\.txt/.test(r.innerText))`, 12000), 'No sale a.txt');
+    await ctx.click(`document.querySelector('.scm-view .scm-input .view-lines')`, 3000);
+    await ctx.typeText('directo');
+    await ctx.click(`[...document.querySelectorAll('.scm-view .monaco-button')].find(b => /Commit/.test(b.innerText))`, 3000);
+    const done = await ctx.until(() => ctx.git(['log', '--format=%s', '--name-only'], ctx.wsDir, { check: false }).stdout?.replace(/\s+/g, ' ').trim() === 'directo a.txt', 8000);
+    await ctx.snap('shot.png');
+    assert(done, `El commit no se hizo: ${await ctx.ev(`document.querySelector('.monaco-dialog-box')?.innerText ?? 'sin dialogo'`)}`);
+  },
+};

@@ -552,6 +552,11 @@
         { "pathGlob": "{**/pubspec.yaml}", "important": false }
       ]
     },
+    "ms-vscode.js-debug": {
+      "onFileOpen": [
+        { "languages": [ "javascript", "typescript", "javascriptreact", "typescriptreact" ], "important": true }
+      ]
+    },
     "Vue.volar": {
       "onFileOpen": [
         { "pathGlob": "{**/*.vue}", "important": true }
