@@ -1,9 +1,9 @@
 name: Tipos
 
-# Revisa los tipos de la interfaz propia (port/workbench) contra VS Code. Corre al subir cualquier rama: sale en su PR.
+# Revisa los tipos de la interfaz propia (port/workbench) contra VS Code y prueba el que numera sus textos (crates/nls). Corre al subir cualquier rama: sale en su PR.
 on:
   push:
-    paths: ['port/workbench/**', 'port/tools/build/check-types.mjs', '.github/workflows/tipos.yml', '.github/workflows/instalador.yml']
+    paths: ['port/workbench/**', 'crates/nls/**', 'port/tools/build/nls-plugin.mjs', 'port/tools/build/check-types.mjs', '.github/workflows/tipos.yml', '.github/workflows/instalador.yml']
 
 permissions:
   contents: read
@@ -13,6 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  textos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p nls
+
   tipos:
     runs-on: ubuntu-latest
     timeout-minutes: 20

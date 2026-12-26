@@ -1,0 +1,16 @@
+[package]
+name = "nls"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Numera los textos traducibles de la interfaz al empaquetarla"
+
+[dependencies]
+oxc_allocator = "0.164"
+oxc_ast = "0.164"
+oxc_ast_visit = "0.164"
+oxc_parser = "0.164"
+oxc_span = "0.164"
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

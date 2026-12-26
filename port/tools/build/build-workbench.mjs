@@ -528,7 +528,7 @@ if (!injected) {
 }
 
 // Textos traducibles: indices definitivos en todos los JS (workers incluidos) y tablas para el servidor.
-nls.finalize(out, [wbResult, workerResult].filter(Boolean).flatMap(result => Object.keys(result.metafile.outputs)).filter(file => file.endsWith('.js')).map(file => resolve(src, file)));
+await nls.finalize(out, [wbResult, workerResult].filter(Boolean).flatMap(result => Object.keys(result.metafile.outputs)).filter(file => file.endsWith('.js')).map(file => resolve(src, file)));
 
 // --- Tamano de la carga inicial y de los trozos diferidos.
 {

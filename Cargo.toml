@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vault",
     "crates/exthost",
+    "crates/nls",
     "crates/workbench-server",
     "src-tauri",
 ]
@@ -24,6 +25,12 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Lo que solo se usa al empaquetar (crates/nls): optimizado, pero rapido de compilar.
+[profile.herramienta]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [profile.release]
 lto = "thin"
