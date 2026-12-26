@@ -95,6 +95,15 @@ fn be_u32(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
+/// Quita lo ya leido. Un mensaje enorme no debe dejar reservada su memoria toda la sesion.
+fn consume(buffer: &mut Vec<u8>, read: usize) {
+    const KEEP: usize = 64 * 1024;
+    buffer.drain(..read);
+    if buffer.len() < KEEP {
+        buffer.shrink_to(KEEP);
+    }
+}
+
 fn encode_frame(kind: FrameKind, id: u32, ack: u32, data: &[u8]) -> Vec<u8> {
     let len = data.len() as u32;
     let mut out = Vec::with_capacity(HEADER_LEN + data.len());
@@ -141,9 +150,7 @@ impl Protocol {
         let mut pos = 0usize;
         let result = self.drain_frames(&buffer, &mut pos, &mut out, strict_gaps);
 
-        if pos > 0 {
-            buffer.drain(..pos);
-        }
+        consume(&mut buffer, pos);
         self.buffer = buffer;
         result.map(|()| out)
     }
@@ -370,9 +377,7 @@ impl FrameAssembler {
             });
             pos += total;
         }
-        if pos > 0 {
-            self.buffer.drain(..pos);
-        }
+        consume(&mut self.buffer, pos);
         Ok(frames)
     }
 
@@ -384,6 +389,17 @@ impl FrameAssembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_mensaje_enorme_no_deja_reservada_su_memoria() {
+        let big = regular(1, 0, &vec![7; 8 * 1024 * 1024]);
+        let (mut protocol, mut assembler) = (Protocol::new(), FrameAssembler::default());
+        for chunk in big.chunks(256 * 1024) {
+            protocol.push(chunk).unwrap();
+            assembler.push(chunk).unwrap();
+        }
+        assert!(protocol.buffer.capacity() < 1024 * 1024 && assembler.buffer.capacity() < 1024 * 1024);
+    }
 
     fn raw_frame(kind: u8, id: u32, ack: u32, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();

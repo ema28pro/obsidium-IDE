@@ -151,6 +151,8 @@ pub(crate) struct WorkbenchRuntime {
     last_focused: Mutex<String>,
     /// Archivos que cada ventana aun no ha recogido (`openFiles.ts`): puede estar cargando todavia.
     pending_files: Mutex<HashMap<String, Vec<String>>>,
+    /// Libera en el servidor lo de una ventana cerrada.
+    window_closed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl WorkbenchRuntime {
@@ -759,9 +761,9 @@ fn create_workbench_window(app: &AppHandle, url: tauri::Url) -> tauri::Result<We
             }
         }
         WindowEvent::Destroyed => {
-            tracked_app
-                .state::<WorkbenchRuntime>()
-                .forget_window_memory(&tracked_label);
+            let rt = tracked_app.state::<WorkbenchRuntime>();
+            rt.forget_window_memory(&tracked_label);
+            (rt.window_closed)();
         }
         _ => {}
     });
@@ -901,6 +903,7 @@ pub fn run(target: Option<PathBuf>) {
                 .query_pairs()
                 .find_map(|(k, v)| (k == "tkn").then(|| v.into_owned()))
                 .unwrap_or_default();
+            let window_closed = Box::new(server.window_closed());
             std::thread::Builder::new().name("workbench-server".into()).spawn(move || server.run())?;
 
             let memory = Arc::new(MemoryCoordinator::new(initial_perf));
@@ -923,6 +926,7 @@ pub fn run(target: Option<PathBuf>) {
                 normal_bounds: Mutex::new(HashMap::new()),
                 last_focused: Mutex::default(),
                 pending_files: Mutex::default(),
+                window_closed,
             });
 
             let mut window = None;

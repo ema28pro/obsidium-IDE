@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..9c7a277
 --- /dev/null
 +++ b/src/vs/base/node/uncFsGuard.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,109 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -28,6 +28,10 @@ index 0000000..9c7a277
 +
 +/** The `ERR_UNC_HOST_NOT_ALLOWED` error for a path the restrictions refuse. */
 +export function uncAccessError(path: unknown, restrictions: Restrictions): Error | undefined {
++	// Nearly every path: a UNC path starts with a separator.
++	if (typeof path === 'string' && path[0] !== '\\' && path[0] !== '/') {
++		return undefined;
++	}
 +	if (restrictions.restrictUNCAccess === false) {
 +		return undefined;
 +	}
