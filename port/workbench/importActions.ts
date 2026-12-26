@@ -1,6 +1,7 @@
 // Importacion de configuracion y extensiones desde otros editores basados en VS Code.
 
 import { localize, localize2 } from 'vs/nls.js';
+import { Limiter } from 'vs/base/common/async.js';
 import { VSBuffer } from 'vs/base/common/buffer.js';
 import { CancellationTokenSource } from 'vs/base/common/cancellation.js';
 import { isCancellationError } from 'vs/base/common/errors.js';
@@ -14,7 +15,9 @@ import {
 	ExtensionManagementErrorCode,
 	IExtensionGalleryService,
 	IExtensionManagementService,
+	IGalleryExtension,
 	IGlobalExtensionEnablementService,
+	ILocalExtension,
 } from 'vs/platform/extensionManagement/common/extensionManagement.js';
 import { IFileService } from 'vs/platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from 'vs/platform/instantiation/common/instantiation.js';
@@ -57,6 +60,9 @@ type ImportOptions = {
 	readonly extensiones: boolean;
 };
 
+/** Descargas a la vez. El servidor descarga en paralelo y coloca las extensiones de una en una. */
+const PARALLEL_INSTALLS = 4;
+
 let importRunning = false;
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -96,13 +102,13 @@ function formatEditorDescription(editor: DetectedEditor): string {
 	return parts.join(' · ');
 }
 
-async function syncDisabledExtensions(
-	extensionManagementService: IExtensionManagementService,
+async function applyDisabled(
+	extensions: readonly ILocalExtension[],
 	extensionEnablementService: IWorkbenchExtensionEnablementService,
 	disabledSet: ReadonlySet<string>,
 	installedIds: Set<string>,
 ): Promise<void> {
-	for (const ext of await extensionManagementService.getInstalled()) {
+	for (const ext of extensions) {
 		const id = ext.identifier.id.toLowerCase();
 		installedIds.add(id);
 		if (disabledSet.has(id) && extensionEnablementService.isEnabled(ext) && extensionEnablementService.canChangeEnablement(ext)) {
@@ -182,7 +188,7 @@ async function runImport(accessor: ServicesAccessor, editorId: string, editorNom
 					}
 					const disabledSet = new Set(data.deshabilitadas.map(id => id.toLowerCase()));
 					const installedIds = new Set<string>();
-					await syncDisabledExtensions(extensionManagementService, extensionEnablementService, disabledSet, installedIds);
+					await applyDisabled(await extensionManagementService.getInstalled(), extensionEnablementService, disabledSet, installedIds);
 
 					// Deshabilita antes de instalar para que no lleguen a activarse tras instalarse.
 					for (const id of data.deshabilitadas) {
@@ -192,27 +198,49 @@ async function runImport(accessor: ServicesAccessor, editorId: string, editorNom
 					}
 
 					const pendingIds = data.extensiones.filter(id => !installedIds.has(id.toLowerCase()));
-					for (let i = 0; i < pendingIds.length; i++) {
+					if (pendingIds.length === 0) {
+						return;
+					}
+					const found = new Map<string, IGalleryExtension>();
+					try {
+						for (const gallery of await extensionGalleryService.getExtensions(pendingIds.map(id => ({ id })), cts.token)) {
+							found.set(gallery.identifier.id.toLowerCase(), gallery);
+						}
+					} catch (error) {
+						if (isCancellationError(error) || cts.token.isCancellationRequested) {
+							cancelled = true;
+						} else {
+							failed.push(...pendingIds);
+							logService.warn('[obsidium] la galeria no respondio al importar:', error);
+						}
+						return;
+					}
+
+					// Un paquete instala tambien otras: el aviso las trae todas, sin volver a leer las instaladas.
+					const arrived: ILocalExtension[] = [];
+					const listener = extensionManagementService.onDidInstallExtensions(results => {
+						for (const { local } of results) {
+							if (local) {
+								arrived.push(local);
+								installedIds.add(local.identifier.id.toLowerCase());
+							}
+						}
+					});
+					let started = 0;
+					const install = async (id: string, gallery: IGalleryExtension): Promise<void> => {
 						if (cts.token.isCancellationRequested) {
 							cancelled = true;
-							break;
-						}
-						const id = pendingIds[i];
-						if (installedIds.has(id.toLowerCase())) {
-							continue;
+							return;
 						}
 						progress.report({
-							message: localize('import.step.extension', 'Installing {0} ({1}/{2})...', id, i + 1, pendingIds.length),
+							message: localize('import.step.extension', 'Installing {0} ({1}/{2})...', id, ++started, pendingIds.length),
 							increment: 100 / pendingIds.length,
 						});
+						if (installedIds.has(id.toLowerCase())) {
+							return; // Ya llego con un paquete.
+						}
 						try {
-							const matches = await extensionGalleryService.getExtensions([{ id }], cts.token);
-							const gallery = matches.find(ext => ext.identifier.id.toLowerCase() === id.toLowerCase()) ?? matches[0];
-							if (!gallery) {
-								notFound.push(id);
-								continue;
-							}
-							const local = await extensionManagementService.installFromGallery(gallery, {
+							await extensionManagementService.installFromGallery(gallery, {
 								isMachineScoped: false,
 								context: {
 									[EXTENSION_INSTALL_SKIP_PUBLISHER_TRUST_CONTEXT]: true,
@@ -220,20 +248,36 @@ async function runImport(accessor: ServicesAccessor, editorId: string, editorNom
 								},
 							});
 							installedCount++;
-							installedIds.add(local.identifier.id.toLowerCase());
-							await syncDisabledExtensions(extensionManagementService, extensionEnablementService, disabledSet, installedIds);
+							await applyDisabled(arrived.splice(0), extensionEnablementService, disabledSet, installedIds);
 						} catch (error) {
 							if (isCancellationError(error) || cts.token.isCancellationRequested) {
 								cancelled = true;
-								break;
-							}
-							if ((error as { name?: string })?.name === ExtensionManagementErrorCode.NotFound) {
+							} else if ((error as { name?: string })?.name === ExtensionManagementErrorCode.NotFound) {
 								notFound.push(id);
 							} else {
 								failed.push(id);
 								logService.warn(`[obsidium] no se pudo importar la extension ${id}:`, error);
 							}
 						}
+					};
+					const limiter = new Limiter<void>(PARALLEL_INSTALLS);
+					try {
+						const alone: Array<[string, IGalleryExtension]> = [];
+						for (const id of pendingIds) {
+							const gallery = found.get(id.toLowerCase());
+							if (!gallery) {
+								notFound.push(id);
+							} else if (gallery.properties.extensionPack?.length || gallery.properties.dependencies?.length) {
+								// Las que traen otras, antes y de una en una: a la vez podrian instalar dos veces la misma.
+								await install(id, gallery);
+							} else {
+								alone.push([id, gallery]);
+							}
+						}
+						await Promise.all(alone.map(([id, gallery]) => limiter.queue(() => install(id, gallery))));
+					} finally {
+						listener.dispose();
+						limiter.dispose();
 					}
 				}
 			},

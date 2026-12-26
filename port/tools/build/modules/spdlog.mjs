@@ -1,5 +1,5 @@
 // La parte de `@vscode/spdlog` que usa spdlogLog.ts, sin modulo nativo. De aqui salen los paneles de Output.
-import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname, extname } from 'node:path';
 
 const NAMES = ['trace', 'debug', 'info', 'warning', 'error', 'critical'];
@@ -8,7 +8,7 @@ const live = new Set();
 process.on('exit', () => live.forEach(logger => logger.flush()));
 
 class Logger {
-	#file; #maxSize; #maxFiles; #size = 0; #level = 0; #raw = false; #pending = ''; #timer;
+	#file; #fd; #maxSize; #maxFiles; #size = 0; #level = 0; #raw = false; #pending = ''; #timer;
 
 	constructor(file, maxSize, maxFiles) {
 		this.#file = file;
@@ -16,9 +16,21 @@ class Logger {
 		this.#maxFiles = maxFiles;
 		mkdirSync(dirname(file), { recursive: true });
 		// El archivo existe desde el principio: el panel de Output lo abre antes del primer mensaje.
-		appendFileSync(file, '');
-		this.#size = statSync(file).size;
+		this.#open();
 		live.add(this);
+	}
+
+	// Queda abierto: abrirlo en cada volcado costaba mas que escribir.
+	#open() {
+		this.#fd = openSync(this.#file, 'a');
+		this.#size = fstatSync(this.#fd).size;
+	}
+
+	#close() {
+		if (this.#fd !== undefined) {
+			closeSync(this.#fd);
+			this.#fd = undefined;
+		}
 	}
 
 	#write(level, message) {
@@ -48,13 +60,18 @@ class Logger {
 		if (!text) {
 			return;
 		}
-		const bytes = Buffer.byteLength(text);
+		const bytes = Buffer.from(text);
 		try {
-			if (this.#size > 0 && this.#size + bytes > this.#maxSize) {
+			if (this.#fd === undefined) {
+				this.#open(); // Una rotacion fallida lo dejo cerrado.
+			}
+			if (this.#size > 0 && this.#size + bytes.length > this.#maxSize) {
 				this.#rotate();
 			}
-			appendFileSync(this.#file, text);
-			this.#size += bytes;
+			for (let written = 0; written < bytes.length;) {
+				written += writeSync(this.#fd, bytes, written);
+			}
+			this.#size += bytes.length;
 		} catch {
 			// Un registro que no se puede escribir no debe tumbar el extension host.
 		}
@@ -64,6 +81,7 @@ class Logger {
 	#rotate() {
 		const extension = extname(this.#file);
 		const name = index => index ? `${this.#file.slice(0, this.#file.length - extension.length)}.${index}${extension}` : this.#file;
+		this.#close();
 		rmSync(name(this.#maxFiles - 1), { force: true });
 		for (let index = this.#maxFiles - 1; index > 0; index--) {
 			try {
@@ -74,11 +92,12 @@ class Logger {
 				}
 			}
 		}
-		this.#size = 0;
+		this.#open();
 	}
 
 	drop() {
 		this.flush();
+		this.#close();
 		live.delete(this);
 	}
 }
