@@ -1,0 +1,6 @@
+{
+  "displayName": "Mensajes de commit con IA",
+  "description": "Escribe el mensaje de commit con Claude Code o con Antigravity CLI, si los tienes instalados.",
+  "claude": "Generar mensaje de commit con Claude Code",
+  "antigravity": "Generar mensaje de commit con Antigravity"
+}

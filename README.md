@@ -110,6 +110,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 **Trabajo diario**
 - **Terminal:** PowerShell, Símbolo del sistema y Git Bash.
 - **Git:** rama, cambios y comparación de archivos.
+- **Mensajes de commit con IA:** el botón ✨ los escribe con Claude Code o Antigravity CLI si los tienes instalados, también con
+  Copilot apagado. Envía tus cambios con tu propia cuenta y gasta de tu cuota. No envía `.env` ni claves, y si hay
+  demasiados cambios pregunta antes.
 - **Importar:** trae ajustes, atajos, fragmentos y extensiones de VS Code, VSCodium, Cursor, Windsurf, Antigravity,
   Trae, Kiro o Positron. No copia cuentas ni contraseñas.
 - **Avisos de inicio:** la barra de estado dice qué falta por cargar: la cuenta, Git o las extensiones.
