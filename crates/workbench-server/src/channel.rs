@@ -37,6 +37,11 @@ pub trait Channel: Send + Sync + 'static {
     fn lane(&self, _command: &str, _arg: &Value) -> Option<i64> {
         None
     }
+
+    /// Lo que la llamada deja abierto. Se suelta cuando la ventana se va, por si no llego a cerrarlo.
+    fn held(&self, _command: &str, _reply: &Value) -> Option<Subscription> {
+        None
+    }
 }
 
 /// Trabajos largos que el cliente puede cancelar con el identificador que les puso.

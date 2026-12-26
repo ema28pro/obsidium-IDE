@@ -12,8 +12,10 @@ const platform = `${process.platform}-${process.arch}`;
 
 const roots = [
 	// Los que importa `bootstrap-exthost.js`.
-	'@vscode/proxy-agent', '@vscode/ripgrep-universal', '@vscode/windows-process-tree', '@vscode/iconv-lite-umd', 'jschardet',
-	'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'minimist', 'undici', 'vscode-regexpp',
+	'@vscode/proxy-agent', '@vscode/windows-process-tree', '@vscode/iconv-lite-umd', 'jschardet',
+	'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'minimist', 'undici',
+	// El que lanza el servidor para buscar (search.rs).
+	'@vscode/ripgrep-universal',
 	// Los que las extensiones buscan en `vscode.env.appRoot`.
 	'node-pty', 'vscode-textmate', 'vscode-oniguruma',
 ];
