@@ -17,7 +17,7 @@ const src = resolve(repo, process.env.VSCODE_SRC
 // Valor por defecto de OBSIDIUM_DEFER (chat = chat + sessions + agenthost en su propio chunk).
 const DEFER_DEFAULT = 'chat';
 const deferGroups = parseDeferGroups(process.env.OBSIDIUM_DEFER ?? DEFER_DEFAULT);
-const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts', 'openFiles.ts', 'commitMessage.ts'];
+const ownWebMainModules = ['zoomActions.ts', 'importActions.ts', 'startupProgress.ts', 'performanceSettings.ts', 'chatAvailability.ts', 'disableAllExtensions.ts', 'copilotMode.ts', 'gitRepositories.ts', 'openFiles.ts', 'commitMessage.ts', 'version.ts'];
 
 const findEsbuildBinary = () => {
 	if (process.env.ESBUILD_BINARY_PATH && existsSync(process.env.ESBUILD_BINARY_PATH)) {
@@ -396,6 +396,14 @@ import { ExtensionType } from '../../extensions/common/extensions.js';
 				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n',
 				'\t\t\tkind: undefined,\n\t\t\tcontent: this.entryAnchor,\n\t\t\ttooltip: this.dashboardTooltip,\n',
 			]], 'chatStatusEntry.ts'),
+			loader: 'ts',
+		}));
+		// VS Code no usa la papelera con servidores remotos; el nuestro esta en este equipo. Sin esto solo ofrece borrar del todo.
+		build.onLoad({ filter: /[\\/]remote[\\/]common[\\/]remoteFileSystemProviderClient\.ts$/ }, args => ({
+			contents: rewrite(args.path, [[
+				'{ pathCaseSensitive: remoteAgentEnvironment.os === OperatingSystem.Linux }',
+				'{ pathCaseSensitive: remoteAgentEnvironment.os === OperatingSystem.Linux, trash: remoteAgentEnvironment.os === OperatingSystem.Windows }',
+			]], 'remoteFileSystemProviderClient.ts'),
 			loader: 'ts',
 		}));
 		// "Chat Debug" no pinta nada en la barra lateral si el chat no se cargo.
