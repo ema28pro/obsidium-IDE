@@ -277,6 +277,7 @@ crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
   exthost/           arranque del extension host en Bun o Node y su pipe de Windows
+  nls/               herramienta de compilación: numera los textos traducibles de la interfaz
   vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador
 port/                parches de Visual Studio Code, product.json y herramientas

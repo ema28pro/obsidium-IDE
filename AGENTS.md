@@ -7,7 +7,8 @@ encuentres en el historial: hubo antes otro editor (CodeMirror, `exthost_real.rs
 
 - `port/workbench/`: lo que Obsidium añade a la interfaz. `port/tools/build/build-workbench.mjs` lo mezcla con VS Code.
 - `port/patches/src-*.patch`: cambios al extension host de VS Code.
-- `crates/workbench-server/`: servidor. `crates/exthost/`: arranque de Bun o Node. `src-tauri/`: ventana e instalador.
+- `crates/workbench-server/`: servidor. `crates/exthost/`: arranque de Bun o Node. `crates/nls/`: numera los
+  textos traducibles al empaquetar. `src-tauri/`: ventana e instalador.
 - `port/tools/e2e/scenarios/`: pruebas de la interfaz, una por fallo que ya ocurrió.
 - El código de VS Code no está en el repositorio y no se edita: se cambia al empaquetar, con `rewrite(...)`.
 
