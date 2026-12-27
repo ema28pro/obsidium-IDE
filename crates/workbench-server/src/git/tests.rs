@@ -285,10 +285,13 @@ fn los_cambios_salen_como_en_git_status() {
 fn convertir_los_cambios_de_linea_no_cuenta_como_cambio() {
     let (_dir, root) = repository();
     git(&root, &["config", "core.autocrlf", "true"]);
-    fs::write(root.join("ñandú.txt"), "acentos\r\n").unwrap();
-    assert_eq!(call(&root, "status", json!({})).unwrap()["status"], json!([]));
-    fs::write(root.join("ñandú.txt"), "acentos\r\ny mas\r\n").unwrap();
-    assert_eq!(call(&root, "status", json!({})).unwrap()["status"], json!([{ "x": " ", "y": "M", "path": "ñandú.txt" }]));
+    fs::remove_file(root.join("ñandú.txt")).unwrap();
+    git(&root, &["checkout", "--", "ñandú.txt"]);
+    for (content, changes) in [("acentos\r\n", 0), ("ACENTOS\r\n", 1), ("acentos\r\ny mas\r\n", 1)] {
+        fs::write(root.join("ñandú.txt"), content).unwrap();
+        assert_same_status(&root, json!({}), &["-uall"]);
+        assert_eq!(call(&root, "status", json!({})).unwrap()["statusLength"], json!(changes), "{content}");
+    }
 }
 
 #[test]
@@ -331,11 +334,8 @@ fn se_sabe_que_archivos_se_ignoran() {
     let paths = ["a.log", "importante.log", "seguido.log", "salida", "salida/dentro/x.txt", "src", "src/a.txt", "src/nuevo.txt", "ñandú.txt", "no-existe/b.log"];
     let ours = call(&root, "ignored", json!({ "paths": paths })).unwrap();
     let ours: Vec<&str> = ours.as_array().unwrap().iter().map(|position| paths[position.as_u64().unwrap() as usize]).collect();
-    // Cuatro campos por ruta; el tercero es la regla.
-    let theirs = entries(&root, &[&["check-ignore", "-v", "-z", "--"][..], &paths[..]].concat());
-    assert_eq!(theirs.len() % 4, 0);
-    let theirs: Vec<&str> = theirs.chunks(4).filter(|entry| !entry[2].starts_with('!')).map(|entry| entry[3].as_str()).collect();
-    assert_eq!(ours, theirs);
+    let theirs = git(&root, &[&["-c", "core.quotePath=false", "check-ignore", "--"][..], &paths[..]].concat());
+    assert_eq!(ours, theirs.lines().collect::<Vec<_>>());
 }
 
 /// Con fusiones, renombrados, binarios y nombres corregidos con `.mailmap`.

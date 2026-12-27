@@ -43,7 +43,7 @@ impl Channel for Git {
     fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
         let arg = arg.into_json();
         let request = &arg[0];
-        let repo = open(Path::new(text(request, "root")?))?;
+        let mut repo = open(Path::new(text(request, "root")?))?;
         let answer = match command {
             "branch" => branch(&repo, text(request, "name")?)?,
             "refs" => refs(&repo, request)?,
@@ -51,8 +51,8 @@ impl Channel for Git {
             "mergeBase" => merge_base(&repo, text(request, "one")?, text(request, "two")?)?,
             "status" => status::status(&repo, request)?,
             "ignored" => status::ignored(&repo, request)?,
-            "log" => history::log(&repo, request)?,
-            "blame" => history::blame(&repo, request)?,
+            "log" => history::log(&mut repo, request)?,
+            "blame" => history::blame(&mut repo, request)?,
             "upToDate" => json!(remote::up_to_date(&repo, request, &self.needs_login)?),
             "commitTemplate" => json!(repo.config_snapshot().string("commit.template").map(|path| path.to_string())),
             "details" => {

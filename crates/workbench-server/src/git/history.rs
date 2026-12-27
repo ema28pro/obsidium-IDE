@@ -10,8 +10,13 @@ use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
+/// Cada commit repite casi todo lo del anterior: sin esto se descomprime una y otra vez.
+const OBJECT_CACHE: usize = 32 * 1024 * 1024;
+
 /// Como `git log --topo-order --decorate=full --stdin`, con `refs` en la entrada. Las fechas van en segundos.
-pub fn log(repo: &Repository, request: &Json) -> Result<Json, IpcError> {
+pub fn log(repo: &mut Repository, request: &Json) -> Result<Json, IpcError> {
+    repo.object_cache_size_if_unset(OBJECT_CACHE);
+    let repo = &*repo;
     let config = repo.config_snapshot();
     if config.string("log.excludeDecoration").is_some() || config.string("log.initialDecorationSet").is_some() {
         return Err(failed("log.*Decoration*"));
@@ -112,7 +117,9 @@ fn changed(repo: &Repository, parent: Option<ObjectId>, commit: &Commit, cache: 
 }
 
 /// Como `git blame`, agrupado por commit. Las lineas empiezan en 1 y la fecha va en milisegundos.
-pub fn blame(repo: &Repository, request: &Json) -> Result<Json, IpcError> {
+pub fn blame(repo: &mut Repository, request: &Json) -> Result<Json, IpcError> {
+    repo.object_cache_size_if_unset(OBJECT_CACHE);
+    let repo = &*repo;
     if repo.config_snapshot().string("blame.ignoreRevsFile").is_some() {
         return Err(failed("blame.ignoreRevsFile"));
     }

@@ -38,7 +38,11 @@ fn main() {
         case("ignorados, 100 rutas", &files, "ignored", json!({ "paths": (0..100).map(|i| format!("src/nuevo{i}.js")).collect::<Vec<_>>() }), "check-ignore -v -z --stdin", &(0..100).map(|i| format!("src/nuevo{i}.js\0")).collect::<String>()),
         case("buscar novedades", &history, "upToDate", json!({}), "fetch", ""),
     ];
-    for path in ["Cargo.toml", "src/cargo/lib.rs", "src/cargo/core/compiler/mod.rs", "CHANGELOG.md"] {
+    let code = String::from_utf8(git(&history, &words("ls-files *.rs"), "").1).unwrap();
+    let mut code: Vec<&str> = code.lines().collect();
+    code.sort_by_key(|path| std::cmp::Reverse(std::fs::metadata(format!("{history}/{path}")).map_or(0, |file| file.len())));
+    let (large, medium) = (code[0], code[code.len() / 8]);
+    for path in ["Cargo.toml", "CHANGELOG.md", large, medium] {
         cases.push(case(&format!("autor, {path}"), &history, "blame", json!({ "ref": head, "path": path }), &format!("blame --root --incremental {head} -- {path}"), ""));
     }
     let branch = String::from_utf8(git(&history, &words("branch --show-current"), "").1).unwrap().trim().to_owned();
