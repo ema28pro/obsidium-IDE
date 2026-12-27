@@ -6,7 +6,7 @@ import { assert } from '../harness.mjs';
 export const gitReadsInRust = {
   id: 'git-rust',
   lesson: 'Peticion del usuario: pasar la extension de Git a Rust',
-  title: 'Ramas y archivos de Git se leen sin arrancar git.exe',
+  title: 'Cambios, ramas y archivos de Git se leen sin arrancar git.exe',
   async run(ctx) {
     ctx.git(['init', '-b', 'main']);
     ctx.git(['config', 'user.name', 'Test']);
@@ -30,8 +30,8 @@ export const gitReadsInRust = {
 
     const log = fs.readFileSync(path.join(ctx.dataDir, 'logs/exthost/vscode.git/Git.log'), 'utf8');
     const run = [...log.matchAll(/> git (.*?) \[\d+ms\]/g)].map(match => match[1]);
-    assert(run.some(command => command.startsWith('status')), 'El registro de Git no dice que comandos se ejecutaron');
-    const spare = run.filter(command => /^(for-each-ref|show --textconv|ls-files --stage|ls-tree|cat-file|merge-base|config --get commit\.template)/.test(command));
+    assert(run.some(command => command.startsWith('rev-parse')), 'El registro de Git no dice que comandos se ejecutaron');
+    const spare = run.filter(command => /^(status|check-ignore|for-each-ref|show --textconv|ls-files --stage|ls-tree|cat-file|merge-base|config --get commit\.template|.*log .*--stdin)/.test(command));
     assert(!spare.length, `Se siguio arrancando git.exe para leer: ${JSON.stringify(spare)}`);
     ctx.note(`git.exe: ${run.length} veces`);
   },

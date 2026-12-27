@@ -38,56 +38,94 @@ const PARALLEL = 4;
 const REWRITES = {
 	npm: {
 		entries: ['npmMain'],
-		file: 'tasks.ts',
-		replace: [['const document: TextDocument = await workspace.openTextDocument(packageJsonUri);', 'const document = await readScriptSource(packageJsonUri) as TextDocument;']],
+		files: {
+			'tasks.ts': [['const document: TextDocument = await workspace.openTextDocument(packageJsonUri);', 'const document = await readScriptSource(packageJsonUri) as TextDocument;']],
+		},
 		imports: { readScriptSource: 'port/extensions/npm/scriptSource.ts' },
 	},
 	// Las lecturas las responde el servidor. Lo que no sabe sigue el camino original.
 	git: {
 		entries: ['main', 'askpass-main', 'git-editor-main'],
 		external: ['vscode', '@vscode/fs-copyfile', 'supports-color'],
-		file: 'git.ts',
-		replace: [
-			["\t\tconst args = ['for-each-ref'];\n\n\t\tlet supportsAheadBehind = true;", `
+		files: {
+			'git.ts': [
+				["\t\tconst args = ['for-each-ref'];\n\n\t\tlet supportsAheadBehind = true;", `
 		const known = await readGit<Branch>(this.repositoryRoot, 'branch', { name });
 		if (known) {
 			return known;
 		}
 $&`],
-			["\t\tconst args = ['for-each-ref'];\n\n\t\tif (query.count) {", `
+				["\t\tconst args = ['for-each-ref'];\n\n\t\tif (query.count) {", `
 		const known = await readRefs<Ref | Branch>(this.repositoryRoot, query);
 		if (known) {
 			return known;
 		}
 $&`],
-			["\t\t\tconst result = await this.exec(['rev-parse', ref]);", `
+				["\t\t\tconst result = await this.exec(['rev-parse', ref]);", `
 			const known = await readGit<string>(this.repositoryRoot, 'resolve', { ref });
 			if (known) {
 				return known;
 			}
 $&`],
-			["\t\t\tconst args = ['merge-base'];", `
+				["\t\t\tconst args = ['merge-base'];", `
 			const known = refs.length ? undefined : await readGit<string | null>(this.repositoryRoot, 'mergeBase', { one: ref1, two: ref2 });
 			if (known !== undefined) {
 				return known ?? undefined;
 			}
 $&`],
-			["\t\tconst child = this.stream(['show', '--textconv', `${ref}:${relativePath}`]);", `
+				["\t\tconst child = this.stream(['show', '--textconv', `${ref}:${relativePath}`]);", `
 		const known = await readContent(this.repositoryRoot, ref, relativePath);
 		if (known) {
 			return known;
 		}
 $&`],
-			["\t\tif (!treeish || treeish === ':1' || treeish === ':2' || treeish === ':3') { // index", `
+				["\t\tif (!treeish || treeish === ':1' || treeish === ':2' || treeish === ':3') { // index", `
 		const known = await readGit<{ mode: string; object: string; size: number }>(this.repositoryRoot, 'details', { ref: treeish, path: this.sanitizeRelativePath(path) });
 		if (known) {
 			return known;
 		}
 $&`],
-			["const result = await this.exec(['config', '--get', 'commit.template']);", `const known = await readGit<string | null>(this.repositoryRoot, 'commitTemplate');
+				["const result = await this.exec(['config', '--get', 'commit.template']);", `const known = await readGit<string | null>(this.repositoryRoot, 'commitTemplate');
 			const result = known === undefined ? await this.exec(['config', '--get', 'commit.template']) : { stdout: known };`],
-		],
-		imports: { 'readGit, readRefs, readContent': 'port/extensions/git/readGit.ts' },
+				["\t\tconst env = { GIT_OPTIONAL_LOCKS: '0' };", `
+		const known = await readGit<{ status: IFileStatus[]; statusLength: number; didHitLimit: boolean }>(this.repositoryRoot, 'status', {
+			limit: opts?.limit ?? 10000, similarity: opts?.similarityThreshold, untracked: opts?.untrackedChanges
+		});
+		if (opts?.cancellationToken?.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		if (known) {
+			return known;
+		}
+$&`],
+				["\t\tconst result = await this.exec(args, spawnOptions);\n\t\tif (result.exitCode) {\n\t\t\t// An empty repo", `
+		const known = await readLog(this.repositoryRoot, options);
+		if (known) {
+			return known.map(commit => ({ ...commit, coAuthors: parseCoAuthors(commit.message) }));
+		}
+$&`],
+				["\t\t\tconst args = ['-c', 'i18n.logOutputEncoding=UTF-8', 'blame', '--root', '--incremental'];", `
+			const known = ref && !ignoreWhitespace ? await readGit<BlameInformation[]>(this.repositoryRoot, 'blame', { ref, path: this.sanitizeRelativePath(path) }) : undefined;
+			if (known) {
+				return known;
+			}
+$&`],
+				["\t\ttry {\n\t\t\tawait this.exec(args, spawnOptions);\n\t\t} catch (err) {\n\t\t\tif (/No remote repository specified", `
+		if (!options.ref && !options.all && options.depth === undefined && await readGit<boolean>(this.repositoryRoot, 'upToDate', { remote: options.remote, prune: options.prune })) {
+			return;
+		}
+$&`],
+				],
+			'repository.ts': [
+				["return this.run(Operation.CheckIgnore, () => {\n", `return this.run(Operation.CheckIgnore, async () => {
+			const known = await readIgnored(this.root, filePaths.filter(filePath => isDescendant(this.root, filePath)));
+			if (known) {
+				return known;
+			}
+`],
+			],
+		},
+		imports: { 'readGit, readRefs, readContent, readLog, readIgnored': 'port/extensions/git/readGit.ts' },
 	},
 };
 
@@ -128,26 +166,27 @@ function* walk(dir, prefix = '') {
 
 // Lo mismo que el `esbuild.mts` de la extension, con los cambios de REWRITES.
 async function buildRewritten(name) {
-	const { entries, external, file, replace, imports } = REWRITES[name];
+	const { entries, external, files, imports } = REWRITES[name];
 	const srcDir = join(source, name, 'src');
 	const outdir = join(source, name, 'dist');
-	const target = join(srcDir, file);
-	let applied = false;
+	const pending = new Map(Object.entries(files).map(([file, replace]) => [join(srcDir, file), replace]));
 	const plugin = {
 		name: 'obsidium-rewrite',
 		setup(build) {
 			build.onLoad({ filter: /\.ts$/ }, args => {
-				if (resolve(args.path) !== target) {
+				const file = resolve(args.path);
+				const replace = pending.get(file);
+				if (!replace) {
 					return;
 				}
-				let text = readFileSync(target, 'utf8').replaceAll('\r\n', '\n');
+				let text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 				for (const [from, to] of replace) {
 					if (text.split(from).length !== 2) {
-						throw new Error(`${name}/${file}: no se encuentra ${from}`);
+						throw new Error(`${file}: no se encuentra ${from}`);
 					}
 					text = text.replace(from, () => to.replace('$&', () => from));
 				}
-				applied = true;
+				pending.delete(file);
 				const own = Object.entries(imports).map(([id, path]) => `import { ${id} } from ${JSON.stringify(join(root, path))};\n`);
 				return { contents: own.join('') + text, loader: 'ts' };
 			});
@@ -161,8 +200,8 @@ async function buildRewritten(name) {
 			cpSync(join(srcDir, path), join(outdir, path));
 		}
 	}
-	if (!applied) {
-		throw new Error(`${name}: no se ha empaquetado ${file}`);
+	if (pending.size) {
+		throw new Error(`${name}: no se ha empaquetado ${[...pending.keys()]}`);
 	}
 }
 

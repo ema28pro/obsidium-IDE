@@ -65,14 +65,27 @@ fn repository() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
+/// La salida de Git, por entradas acabadas en NUL.
+fn entries(root: &Path, args: &[&str]) -> Vec<String> {
+    let output = String::from_utf8(git_at(root, 0, args)).unwrap();
+    output.split_terminator('\0').map(str::to_owned).collect()
+}
+
+/// Con los cambios de linea como estan: en Windows, Git trae activado convertirlos.
+fn plain_repository() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = repository();
+    git(&root, &["config", "core.autocrlf", "false"]);
+    (dir, root)
+}
+
 fn call(root: &Path, command: &str, mut request: Json) -> Result<Json, IpcError> {
     request["root"] = json!(root);
-    Git.call(command, Value::Array(vec![Value::Json(request)])).map(Value::into_json)
+    Git::default().call(command, Value::Array(vec![Value::Json(request)])).map(Value::into_json)
 }
 
 fn read(root: &Path, reference: &str, path: &str) -> Result<Vec<u8>, IpcError> {
     let request = json!({ "root": root, "ref": reference, "path": path });
-    match Git.call("content", Value::Array(vec![Value::Json(request)]))? {
+    match Git::default().call("content", Value::Array(vec![Value::Json(request)]))? {
         Value::VsBuffer(content) => Ok(content),
         other => panic!("{other:?}"),
     }
@@ -214,4 +227,213 @@ fn funciona_desde_un_worktree_y_ve_los_cambios_al_momento() {
     assert_eq!(call(&root, "resolve", json!({ "ref": "arreglo" })).unwrap(), json!(head));
     assert_eq!(read(&tree, "", "nuevo.txt").unwrap(), b"nuevo");
     assert!(read(&root, "", "nuevo.txt").is_err());
+}
+
+/// Lo que dice `git status`, escrito como `status -z`.
+fn assert_same_status(root: &Path, request: Json, args: &[&str]) {
+    let ours = call(root, "status", request).unwrap();
+    let mut written = Vec::new();
+    for entry in ours["status"].as_array().unwrap() {
+        let field = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
+        written.push(format!("{}{} {}", field("x"), field("y"), entry["rename"].as_str().unwrap_or(&field("path"))));
+        if entry["rename"].is_string() {
+            written.push(field("path"));
+        }
+    }
+    // Lo que acaba en `/` es otro repositorio: la extension lo salta.
+    let theirs: Vec<String> = entries(root, &[&["status", "-z"][..], args].concat()).into_iter().filter(|line| !line.ends_with('/')).collect();
+    assert_eq!(written, theirs);
+}
+
+#[test]
+fn los_cambios_salen_como_en_git_status() {
+    let (_dir, root) = plain_repository();
+    let all = &["-uall"][..];
+    assert_same_status(&root, json!({}), all);
+
+    for name in ["borrado-preparado", "borrado", "movido", "tocado", "dos-veces"] {
+        fs::write(root.join(name), format!("{name}\n").repeat(30)).unwrap();
+    }
+    fs::write(root.join(".gitignore"), "*.log\nsalida/\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "base"]);
+    git(&root, &["rm", "-q", "borrado-preparado"]);
+    git(&root, &["mv", "movido", "movido a otro.txt"]);
+    fs::write(root.join("dos-veces"), "uno\n").unwrap();
+    fs::write(root.join("agregado.txt"), "nuevo y preparado\n").unwrap();
+    git(&root, &["add", "dos-veces", "agregado.txt"]);
+    fs::write(root.join("dos-veces"), "dos\n").unwrap();
+    fs::write(root.join("tocado"), "cambiado\n").unwrap();
+    fs::remove_file(root.join("borrado")).unwrap();
+    fs::create_dir_all(root.join("carpeta/honda")).unwrap();
+    fs::create_dir_all(root.join("salida")).unwrap();
+    for name in ["carpeta/honda/ñu.txt", "carpeta/suelto.txt", "error.log", "salida/x.txt", "prometido.txt"] {
+        fs::write(root.join(name), "sin seguir\n").unwrap();
+    }
+    git(&root, &["add", "-N", "prometido.txt"]);
+    git(&root, &["init", "-q", "otro-repo"]);
+    fs::write(root.join("otro-repo/dentro.txt"), "de otro\n").unwrap();
+    assert_same_status(&root, json!({}), all);
+    assert_same_status(&root, json!({ "untracked": "hidden" }), &["-uno"]);
+    assert_same_status(&root, json!({ "similarity": 90 }), &["-uall", "--find-renames=90%"]);
+
+    let cut = call(&root, "status", json!({ "limit": 2 })).unwrap();
+    assert_eq!((cut["status"].as_array().unwrap().len(), &cut["didHitLimit"]), (2, &json!(true)));
+}
+
+#[test]
+fn convertir_los_cambios_de_linea_no_cuenta_como_cambio() {
+    let (_dir, root) = repository();
+    git(&root, &["config", "core.autocrlf", "true"]);
+    fs::write(root.join("ñandú.txt"), "acentos\r\n").unwrap();
+    assert_eq!(call(&root, "status", json!({})).unwrap()["status"], json!([]));
+    fs::write(root.join("ñandú.txt"), "acentos\r\ny mas\r\n").unwrap();
+    assert_eq!(call(&root, "status", json!({})).unwrap()["status"], json!([{ "x": " ", "y": "M", "path": "ñandú.txt" }]));
+}
+
+#[test]
+fn los_conflictos_salen_como_en_git_status() {
+    let (_dir, root) = plain_repository();
+    commit(&root, 40, "c.txt", "base\n", "base");
+    git(&root, &["switch", "-c", "suya"]);
+    commit(&root, 41, "src/a.txt", "suya\n", "suya");
+    commit(&root, 42, "d.txt", "suyo\n", "tambien");
+    git(&root, &["rm", "-q", "c.txt"]);
+    git(&root, &["commit", "-m", "sin c"]);
+    git(&root, &["switch", "main"]);
+    commit(&root, 43, "src/a.txt", "nuestra\n", "nuestra");
+    commit(&root, 44, "d.txt", "nuestro\n", "tambien");
+    commit(&root, 45, "c.txt", "cambiada\n", "con c");
+    assert!(!run(&root, 46, &["merge", "suya"]).status.success());
+    assert_same_status(&root, json!({}), &["-uall"]);
+}
+
+#[test]
+fn lo_que_git_hace_mejor_se_le_deja() {
+    let (_dir, root) = plain_repository();
+    for key in ["core.fsmonitor", "core.untrackedCache"] {
+        git(&root, &["config", key, "true"]);
+        assert!(call(&root, "status", json!({})).is_err(), "{key}");
+        git(&root, &["config", "--unset", key]);
+    }
+    git(&root, &["-c", "protocol.file.allow=always", "submodule", "add", "../remoto", "modulo"]);
+    assert!(call(&root, "status", json!({})).is_err());
+    assert!(call(&root, "ignored", json!({ "paths": ["modulo/a.log"] })).is_err());
+}
+
+#[test]
+fn se_sabe_que_archivos_se_ignoran() {
+    let (_dir, root) = plain_repository();
+    commit(&root, 50, "seguido.log", "", "antes de ignorarlos");
+    fs::write(root.join(".gitignore"), "*.log\n!importante.log\nsalida/\nsrc/\n").unwrap();
+    fs::create_dir_all(root.join("salida/dentro")).unwrap();
+    fs::write(root.join("salida/dentro/x.txt"), "").unwrap();
+    let paths = ["a.log", "importante.log", "seguido.log", "salida", "salida/dentro/x.txt", "src", "src/a.txt", "src/nuevo.txt", "ñandú.txt", "no-existe/b.log"];
+    let ours = call(&root, "ignored", json!({ "paths": paths })).unwrap();
+    let ours: Vec<&str> = ours.as_array().unwrap().iter().map(|position| paths[position.as_u64().unwrap() as usize]).collect();
+    // Cuatro campos por ruta; el tercero es la regla.
+    let theirs = entries(&root, &[&["check-ignore", "-v", "-z", "--"][..], &paths[..]].concat());
+    assert_eq!(theirs.len() % 4, 0);
+    let theirs: Vec<&str> = theirs.chunks(4).filter(|entry| !entry[2].starts_with('!')).map(|entry| entry[3].as_str()).collect();
+    assert_eq!(ours, theirs);
+}
+
+/// Con fusiones, renombrados, binarios y nombres corregidos con `.mailmap`.
+fn repository_with_history() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = plain_repository();
+    commit(&root, 100, "codigo.rs", &(0..40).map(|i| format!("linea {i}\n")).collect::<String>(), "codigo");
+    git(&root, &["switch", "-c", "rama"]);
+    commit(&root, 101, "rama.txt", "a\n", "en la rama");
+    git(&root, &["mv", "codigo.rs", "src/codigo.rs"]);
+    git_at(&root, 103, &["commit", "-m", "movido"]);
+    git(&root, &["switch", "main"]);
+    commit(&root, 102, "principal.txt", "b\n", "en main");
+    git_at(&root, 104, &["merge", "--no-ff", "-m", "fusion", "rama"]);
+    fs::write(root.join("imagen.bin"), [0, 1, 2, 0]).unwrap();
+    let edited: String = (0..40).map(|i| if i % 9 == 4 { format!("cambiada {i}\n") } else { format!("linea {i}\n") }).collect();
+    commit(&root, 105, "src/codigo.rs", &edited, "cambios\n\nCo-authored-by: Ana <ana@example.com>");
+    commit(&root, 106, ".mailmap", "Pepe Pérez <pepe@example.com> <test@example.com>\n", "nombres");
+    (dir, root)
+}
+
+#[test]
+fn el_historial_sale_como_en_git_log() {
+    let (_dir, root) = repository_with_history();
+    let refs = ["refs/heads/main", "refs/remotes/origin/main", "v1"];
+    for (skip, count) in [(0, 50), (2, 3)] {
+        let ours = call(&root, "log", json!({ "refs": refs, "count": count, "skip": skip, "stats": true })).unwrap();
+        let (skip, count) = (format!("--skip={skip}"), format!("-n{count}"));
+        let theirs = entries(&root, &[&["log", "-z", "--format=%H%n%aN%n%aE%n%at%n%ct%n%P%n%s", "--topo-order", &skip, &count][..], &refs[..]].concat());
+        let written: Vec<String> = ours.as_array().unwrap().iter().map(|commit| {
+            let field = |key: &str| commit[key].as_str().unwrap().to_owned();
+            let parents: Vec<&str> = commit["parents"].as_array().unwrap().iter().filter_map(Json::as_str).collect();
+            let subject = field("message").split("\n\n").next().unwrap().replace('\n', " ");
+            [field("hash"), field("authorName"), field("authorEmail"), commit["authorDate"].to_string(), commit["commitDate"].to_string(), parents.join(" "), subject].join("\n")
+        }).collect();
+        assert_eq!(written, theirs);
+    }
+
+    let ours = call(&root, "log", json!({ "refs": ["main"], "stats": true })).unwrap();
+    for commit in ours.as_array().unwrap() {
+        let hash = commit["hash"].as_str().unwrap();
+        let shown = git(&root, &["show", "--format=", "--shortstat", "--diff-merges=first-parent", hash]);
+        let number = |word: &str| shown.split(", ").find(|part| part.contains(word)).map_or(0, |part| part.trim().split(' ').next().unwrap().parse::<u64>().unwrap());
+        assert_eq!(commit["shortStat"], json!({ "files": number("file"), "insertions": number("insertion"), "deletions": number("deletion") }), "{}: {shown}", commit["message"]);
+        let mut names: Vec<&str> = commit["refNames"].as_array().unwrap().iter().filter_map(Json::as_str).collect();
+        let decorated = git(&root, &["log", "-1", "--decorate=full", "--format=%D", hash]);
+        let mut theirs: Vec<&str> = decorated.split(", ").filter(|name| !name.is_empty()).collect();
+        names.sort_unstable();
+        theirs.sort_unstable();
+        assert_eq!(names, theirs, "{}", commit["message"]);
+    }
+}
+
+#[test]
+fn cada_linea_se_atribuye_como_en_git_blame() {
+    let (_dir, root) = repository_with_history();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let ours = call(&root, "blame", json!({ "ref": head, "path": "src/codigo.rs" })).unwrap();
+    let mut lines = vec![String::new(); 40];
+    for entry in ours.as_array().unwrap() {
+        for range in entry["ranges"].as_array().unwrap() {
+            for line in range["startLineNumber"].as_u64().unwrap()..=range["endLineNumber"].as_u64().unwrap() {
+                lines[line as usize - 1] = entry["hash"].as_str().unwrap().to_owned();
+            }
+        }
+        assert_eq!((&entry["authorName"], &entry["authorEmail"]), (&json!("Pepe Pérez"), &json!("pepe@example.com")));
+        let subject = git(&root, &["log", "-1", "--format=%s", entry["hash"].as_str().unwrap()]);
+        assert_eq!(entry["subject"], json!(subject));
+    }
+    let shown = git(&root, &["blame", "--root", "--line-porcelain", &head, "--", "src/codigo.rs"]);
+    let is_id = |word: &str| word.len() == 40 && word.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let theirs: Vec<String> = shown.lines().filter_map(|line| line.split(' ').next()).filter(|word| is_id(word)).map(str::to_owned).collect();
+    assert_eq!(lines, theirs);
+    assert!(call(&root, "blame", json!({ "ref": head, "path": "no-esta" })).is_err());
+}
+
+#[test]
+fn la_respuesta_del_remoto_se_lee_o_se_descarta() {
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let packet = |line: String| format!("{:04x}{line}", line.len() + 4);
+    let good = format!("{}{}0000", packet(format!("{id} refs/heads/main\n")), packet(format!("{id} refs/tags/v1\n")));
+    let refs = remote::parse_refs(good.as_bytes()).unwrap();
+    assert_eq!((refs.len(), refs["refs/heads/main"].as_str()), (2, id));
+    let bad = [good[..good.len() - 4].to_owned(), good[..60].to_owned(), "0000".into(), "<html>".into(), String::new(), packet("ERR no\n".into()), "0003".into()];
+    for answer in bad {
+        assert!(remote::parse_refs(answer.as_bytes()).is_err(), "{answer}");
+    }
+}
+
+#[test]
+fn solo_se_pregunta_a_remotos_por_https_sin_ajustes() {
+    let (_dir, root) = repository();
+    let ask = || call(&root, "upToDate", json!({})).unwrap_err().message;
+    assert!(ask().contains("remoto con ajustes propios"), "{}", ask());
+    git(&root, &["remote", "set-url", "origin", "https://localhost:1/x.git"]);
+    assert!(!ask().contains("ajustes"), "{}", ask());
+    git(&root, &["config", "http.proxy", "http://localhost:1"]);
+    assert!(ask().contains("conexion configurada"));
+    git(&root, &["config", "--unset", "http.proxy"]);
+    git(&root, &["config", "url.git@example.com:.insteadOf", "https://localhost"]);
+    assert!(ask().contains("insteadOf"));
 }

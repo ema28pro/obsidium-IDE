@@ -1,6 +1,10 @@
-//! Lo que la extension de Git consulta a cada momento (ramas, commits y contenido de archivos), leido aqui en vez de con
-//! `git.exe`: en Windows solo arrancarlo cuesta mas que la consulta. Escribir, `status` y la red siguen siendo de `git.exe`.
+//! Lo que la extension de Git consulta a cada momento (cambios, ramas, historial y contenido de archivos), leido aqui en vez
+//! de con `git.exe`: en Windows solo arrancarlo cuesta mas que la consulta. Escribir y descargar siguen siendo de `git.exe`.
 //! Un error significa "preguntaselo a Git": la extension repite la consulta con el programa (port/extensions/git/readGit.ts).
+
+mod history;
+mod remote;
+mod status;
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
 use crate::value::Value;
@@ -11,8 +15,10 @@ use gix::remote::{Direction, Name};
 use gix::{ObjectId, Reference, Repository};
 use serde_json::{Value as Json, json};
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::path::Path;
+use std::sync::Mutex;
 
 /// `RefType` de la extension.
 const HEAD: u8 = 0;
@@ -27,7 +33,11 @@ fn failed(error: impl Debug) -> IpcError {
 }
 
 /// Canal `obsidiumGit`.
-pub struct Git;
+#[derive(Default)]
+pub struct Git {
+    /// Direcciones de remotos que no responden sin contrasena.
+    needs_login: Mutex<HashSet<String>>,
+}
 
 impl Channel for Git {
     fn call(&self, command: &str, arg: Value) -> Result<Value, IpcError> {
@@ -39,6 +49,11 @@ impl Channel for Git {
             "refs" => refs(&repo, request)?,
             "resolve" => json!(resolve(&repo, text(request, "ref")?)?.to_string()),
             "mergeBase" => merge_base(&repo, text(request, "one")?, text(request, "two")?)?,
+            "status" => status::status(&repo, request)?,
+            "ignored" => status::ignored(&repo, request)?,
+            "log" => history::log(&repo, request)?,
+            "blame" => history::blame(&repo, request)?,
+            "upToDate" => json!(remote::up_to_date(&repo, request, &self.needs_login)?),
             "commitTemplate" => json!(repo.config_snapshot().string("commit.template").map(|path| path.to_string())),
             "details" => {
                 let (mode, id) = find_file(&repo, text(request, "ref")?, text(request, "path")?)?;
@@ -51,7 +66,10 @@ impl Channel for Git {
     }
 
     /// Al abrir los cambios de un commit grande llegan cientos de archivos a la vez: se leen en cuatro colas.
-    fn lane(&self, _command: &str, arg: &Value) -> Option<i64> {
+    fn lane(&self, command: &str, arg: &Value) -> Option<i64> {
+        if command == "blame" {
+            return None;
+        }
         let path = arg.as_array()?.first()?.as_json()?["path"].as_str()?;
         Some(path.bytes().fold(0, |sum, byte| sum + i64::from(byte)) % 4)
     }
