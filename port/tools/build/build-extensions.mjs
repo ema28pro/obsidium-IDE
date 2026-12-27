@@ -37,10 +37,57 @@ const PARALLEL = 4;
 // Cambios al empaquetar, sin tocar las fuentes: fallan si el texto original ya no esta.
 const REWRITES = {
 	npm: {
-		entry: 'npmMain',
+		entries: ['npmMain'],
 		file: 'tasks.ts',
 		replace: [['const document: TextDocument = await workspace.openTextDocument(packageJsonUri);', 'const document = await readScriptSource(packageJsonUri) as TextDocument;']],
 		imports: { readScriptSource: 'port/extensions/npm/scriptSource.ts' },
+	},
+	// Las lecturas las responde el servidor. Lo que no sabe sigue el camino original.
+	git: {
+		entries: ['main', 'askpass-main', 'git-editor-main'],
+		external: ['vscode', '@vscode/fs-copyfile', 'supports-color'],
+		file: 'git.ts',
+		replace: [
+			["\t\tconst args = ['for-each-ref'];\n\n\t\tlet supportsAheadBehind = true;", `
+		const known = await readGit<Branch>(this.repositoryRoot, 'branch', { name });
+		if (known) {
+			return known;
+		}
+$&`],
+			["\t\tconst args = ['for-each-ref'];\n\n\t\tif (query.count) {", `
+		const known = await readRefs<Ref | Branch>(this.repositoryRoot, query);
+		if (known) {
+			return known;
+		}
+$&`],
+			["\t\t\tconst result = await this.exec(['rev-parse', ref]);", `
+			const known = await readGit<string>(this.repositoryRoot, 'resolve', { ref });
+			if (known) {
+				return known;
+			}
+$&`],
+			["\t\t\tconst args = ['merge-base'];", `
+			const known = refs.length ? undefined : await readGit<string | null>(this.repositoryRoot, 'mergeBase', { one: ref1, two: ref2 });
+			if (known !== undefined) {
+				return known ?? undefined;
+			}
+$&`],
+			["\t\tconst child = this.stream(['show', '--textconv', `${ref}:${relativePath}`]);", `
+		const known = await readContent(this.repositoryRoot, ref, relativePath);
+		if (known) {
+			return known;
+		}
+$&`],
+			["\t\tif (!treeish || treeish === ':1' || treeish === ':2' || treeish === ':3') { // index", `
+		const known = await readGit<{ mode: string; object: string; size: number }>(this.repositoryRoot, 'details', { ref: treeish, path: this.sanitizeRelativePath(path) });
+		if (known) {
+			return known;
+		}
+$&`],
+			["const result = await this.exec(['config', '--get', 'commit.template']);", `const known = await readGit<string | null>(this.repositoryRoot, 'commitTemplate');
+			const result = known === undefined ? await this.exec(['config', '--get', 'commit.template']) : { stdout: known };`],
+		],
+		imports: { 'readGit, readRefs, readContent': 'port/extensions/git/readGit.ts' },
 	},
 };
 
@@ -81,8 +128,9 @@ function* walk(dir, prefix = '') {
 
 // Lo mismo que el `esbuild.mts` de la extension, con los cambios de REWRITES.
 async function buildRewritten(name) {
-	const { entry, file, replace, imports } = REWRITES[name];
+	const { entries, external, file, replace, imports } = REWRITES[name];
 	const srcDir = join(source, name, 'src');
+	const outdir = join(source, name, 'dist');
 	const target = join(srcDir, file);
 	let applied = false;
 	const plugin = {
@@ -92,12 +140,12 @@ async function buildRewritten(name) {
 				if (resolve(args.path) !== target) {
 					return;
 				}
-				let text = readFileSync(target, 'utf8');
+				let text = readFileSync(target, 'utf8').replaceAll('\r\n', '\n');
 				for (const [from, to] of replace) {
 					if (text.split(from).length !== 2) {
 						throw new Error(`${name}/${file}: no se encuentra ${from}`);
 					}
-					text = text.replace(from, () => to);
+					text = text.replace(from, () => to.replace('$&', () => from));
 				}
 				applied = true;
 				const own = Object.entries(imports).map(([id, path]) => `import { ${id} } from ${JSON.stringify(join(root, path))};\n`);
@@ -106,7 +154,13 @@ async function buildRewritten(name) {
 		},
 	};
 	const { run: bundle } = await import(pathToFileURL(join(source, 'esbuild-extension-common.mts')).href);
-	await bundle({ platform: 'node', entryPoints: { [entry]: join(srcDir, `${entry}.ts`) }, srcDir, outdir: join(source, name, 'dist'), additionalOptions: { plugins: [plugin] } }, []);
+	await bundle({ platform: 'node', entryPoints: Object.fromEntries(entries.map(entry => [entry, join(srcDir, `${entry}.ts`)])), srcDir, outdir, additionalOptions: { plugins: [plugin], ...external && { external } } }, []);
+	for (const path of walk(srcDir)) {
+		if (!path.endsWith('.ts')) {
+			mkdirSync(dirname(join(outdir, path)), { recursive: true });
+			cpSync(join(srcDir, path), join(outdir, path));
+		}
+	}
 	if (!applied) {
 		throw new Error(`${name}: no se ha empaquetado ${file}`);
 	}

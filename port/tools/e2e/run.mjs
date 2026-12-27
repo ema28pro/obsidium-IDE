@@ -9,6 +9,7 @@ import {
 } from './harness.mjs';
 import { diffExternalChange, stageTwoHunks } from './scenarios/git.mjs';
 import { commitMessage, commitMessageExtension, commitMessageLarge } from './scenarios/commit-message.mjs';
+import { gitReadsInRust } from './scenarios/git-rust.mjs';
 import { gitRepositories, gitSmartCommit } from './scenarios/git-repositories.mjs';
 import { jsDebug } from './scenarios/js-debug.mjs';
 import { saveWorkspaceAs, externalSaveConflict } from './scenarios/workspace-save.mjs';
@@ -38,6 +39,7 @@ const ALL_SCENARIOS = [
   commitMessageLarge,
   gitRepositories,
   gitSmartCommit,
+  gitReadsInRust,
   jsDebug,
   saveWorkspaceAs,
   externalSaveConflict,

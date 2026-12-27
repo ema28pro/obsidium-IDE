@@ -112,7 +112,8 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Terminal:** PowerShell, Símbolo del sistema y Git Bash.
 - **Git:** cambios y comparación de archivos. Arriba salen tus repositorios y worktrees: pulsa la rama para cambiarla, **+** para
   abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
-  todos (`git.enableSmartCommit`).
+  todos (`git.enableSmartCommit`). Las ramas y el contenido de los commits los lee el servidor en Rust; para guardar,
+  subir y bajar se usa tu Git.
 - **Ajustes en archivos:** `settings.json`, atajos y fragmentos están en `%APPDATA%\com.fixerr.obsidium\workbench\User`, como en
   VS Code. Puedes copiarlos a otro equipo o editarlos con otro programa.
 - **Abrir con Obsidium:** clic derecho en una carpeta o un archivo; en Windows 11, dentro de *Mostrar más opciones*. Si
