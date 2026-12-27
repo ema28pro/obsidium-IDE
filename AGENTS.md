@@ -16,8 +16,8 @@ encuentres en el historial: hubo antes otro editor (CodeMirror, `exthost_real.rs
 ## Reglas
 
 - **No compiles en el equipo del usuario**, ni Rust ni la interfaz: lo hace GitHub Actions en cada PR.
-- Un cambio en la interfaz son dos pasos: subirlo a una rama de obsidium-vscode, donde se revisan los tipos (esbuild no
-  los mira), y aquí un PR que ponga ese commit en `port/vscode-commit`.
+- Un cambio en la interfaz son dos pasos: subirlo directo a `main` de obsidium-vscode, sin PR, donde se revisan los
+  tipos (esbuild no los mira), y aquí un PR que ponga ese commit en `port/vscode-commit`.
 - Cada cambio va en una rama con su PR a `main`. Sin líneas de coautoría en los commits.
 - Trabaja en la carpeta en la que te abrieron. Si Git dice que una rama está en uso en otro worktree, crea otra desde
   `origin/main` en vez de irte a esa carpeta.
