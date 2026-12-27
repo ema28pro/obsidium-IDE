@@ -52,7 +52,6 @@ impl Channel for Git {
             "status" => status::status(&repo, request)?,
             "ignored" => status::ignored(&repo, request)?,
             "log" => history::log(&mut repo, request)?,
-            "blame" => history::blame(&mut repo, request)?,
             "upToDate" => json!(remote::up_to_date(&repo, request, &self.needs_login)?),
             "commitTemplate" => json!(repo.config_snapshot().string("commit.template").map(|path| path.to_string())),
             "details" => {
@@ -66,10 +65,7 @@ impl Channel for Git {
     }
 
     /// Al abrir los cambios de un commit grande llegan cientos de archivos a la vez: se leen en cuatro colas.
-    fn lane(&self, command: &str, arg: &Value) -> Option<i64> {
-        if command == "blame" {
-            return None;
-        }
+    fn lane(&self, _command: &str, arg: &Value) -> Option<i64> {
         let path = arg.as_array()?.first()?.as_json()?["path"].as_str()?;
         Some(path.bytes().fold(0, |sum, byte| sum + i64::from(byte)) % 4)
     }

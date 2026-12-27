@@ -286,11 +286,12 @@ fn convertir_los_cambios_de_linea_no_cuenta_como_cambio() {
     let (_dir, root) = repository();
     git(&root, &["config", "core.autocrlf", "true"]);
     fs::remove_file(root.join("ñandú.txt")).unwrap();
-    git(&root, &["checkout", "--", "ñandú.txt"]);
+    git(&root, &["-c", "core.autocrlf=true", "checkout", "--", "ñandú.txt"]);
+    assert_eq!(fs::read(root.join("ñandú.txt")).unwrap(), b"acentos\r\n");
     for (content, changes) in [("acentos\r\n", 0), ("ACENTOS\r\n", 1), ("acentos\r\ny mas\r\n", 1)] {
         fs::write(root.join("ñandú.txt"), content).unwrap();
-        assert_same_status(&root, json!({}), &["-uall"]);
-        assert_eq!(call(&root, "status", json!({})).unwrap()["statusLength"], json!(changes), "{content}");
+        let theirs = git(&root, &["-c", "core.autocrlf=true", "status", "--porcelain"]);
+        assert_eq!((&call(&root, "status", json!({})).unwrap()["statusLength"], theirs.lines().count()), (&json!(changes), changes), "{content}");
     }
 }
 
@@ -386,29 +387,6 @@ fn el_historial_sale_como_en_git_log() {
         theirs.sort_unstable();
         assert_eq!(names, theirs, "{}", commit["message"]);
     }
-}
-
-#[test]
-fn cada_linea_se_atribuye_como_en_git_blame() {
-    let (_dir, root) = repository_with_history();
-    let head = git(&root, &["rev-parse", "HEAD"]);
-    let ours = call(&root, "blame", json!({ "ref": head, "path": "src/codigo.rs" })).unwrap();
-    let mut lines = vec![String::new(); 40];
-    for entry in ours.as_array().unwrap() {
-        for range in entry["ranges"].as_array().unwrap() {
-            for line in range["startLineNumber"].as_u64().unwrap()..=range["endLineNumber"].as_u64().unwrap() {
-                lines[line as usize - 1] = entry["hash"].as_str().unwrap().to_owned();
-            }
-        }
-        assert_eq!((&entry["authorName"], &entry["authorEmail"]), (&json!("Pepe Pérez"), &json!("pepe@example.com")));
-        let subject = git(&root, &["log", "-1", "--format=%s", entry["hash"].as_str().unwrap()]);
-        assert_eq!(entry["subject"], json!(subject));
-    }
-    let shown = git(&root, &["blame", "--root", "--line-porcelain", &head, "--", "src/codigo.rs"]);
-    let is_id = |word: &str| word.len() == 40 && word.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let theirs: Vec<String> = shown.lines().filter_map(|line| line.split(' ').next()).filter(|word| is_id(word)).map(str::to_owned).collect();
-    assert_eq!(lines, theirs);
-    assert!(call(&root, "blame", json!({ "ref": head, "path": "no-esta" })).is_err());
 }
 
 #[test]

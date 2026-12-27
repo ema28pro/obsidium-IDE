@@ -1,9 +1,8 @@
-//! El historial del panel de Git y quien escribio cada linea.
+//! El historial del panel de Git. El autor de cada linea sigue en `git blame`: leido aqui tardaba mas.
 
-use super::{each_ref, failed, find_file, resolve, text};
+use super::{each_ref, failed, resolve};
 use crate::channel::IpcError;
 use gix::bstr::ByteSlice;
-use gix::diff::Rewrites;
 use gix::revision::walk::Sorting;
 use gix::{Commit, ObjectId, Repository};
 use serde_json::{Value as Json, json};
@@ -114,51 +113,4 @@ fn changed(repo: &Repository, parent: Option<ObjectId>, commit: &Commit, cache: 
         })
         .map_err(failed)?;
     Ok((files, insertions, deletions))
-}
-
-/// Como `git blame`, agrupado por commit. Las lineas empiezan en 1 y la fecha va en milisegundos.
-pub fn blame(repo: &mut Repository, request: &Json) -> Result<Json, IpcError> {
-    repo.object_cache_size_if_unset(OBJECT_CACHE);
-    let repo = &*repo;
-    if repo.config_snapshot().string("blame.ignoreRevsFile").is_some() {
-        return Err(failed("blame.ignoreRevsFile"));
-    }
-    let (reference, path) = (text(request, "ref")?, text(request, "path")?);
-    find_file(repo, reference, path)?;
-    let commit = resolve(repo, &format!("{reference}^{{commit}}"))?;
-    let options = gix::repository::blame_file::Options { rewrites: Some(Rewrites::default()), ..Default::default() };
-    let outcome = repo.blame_file(path.as_bytes().as_bstr(), commit, options).map_err(failed)?;
-
-    let mut order = Vec::new();
-    let mut ranges: HashMap<ObjectId, Vec<Json>> = HashMap::new();
-    for entry in outcome.entries {
-        let start = entry.start_in_blamed_file + 1;
-        let ranges = ranges.entry(entry.commit_id).or_insert_with(|| {
-            order.push(entry.commit_id);
-            Vec::new()
-        });
-        ranges.push(json!({ "startLineNumber": start, "endLineNumber": start + entry.len.get() - 1 }));
-    }
-    let mailmap = repo.open_mailmap();
-    let mut answer = Vec::with_capacity(order.len());
-    for id in order {
-        let commit = repo.find_object(id).map_err(failed)?.try_into_commit().map_err(failed)?;
-        let data = commit.decode().map_err(failed)?;
-        if let Some(encoding) = data.encoding.filter(|encoding| !encoding.eq_ignore_ascii_case(b"utf-8")) {
-            return Err(failed(encoding));
-        }
-        let author = data.author().map_err(failed)?;
-        let date = author.seconds() * 1000;
-        let author = mailmap.resolve(author);
-        let subject = data.message.lines().find(|line| !line.trim_ascii().is_empty()).unwrap_or_default();
-        answer.push(json!({
-            "hash": id.to_string(),
-            "subject": subject.to_str_lossy(),
-            "authorName": author.name.to_string(),
-            "authorEmail": author.email.to_string(),
-            "authorDate": date,
-            "ranges": ranges.remove(&id),
-        }));
-    }
-    Ok(Json::Array(answer))
 }

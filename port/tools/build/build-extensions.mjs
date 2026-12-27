@@ -104,12 +104,6 @@ $&`],
 			return known.map(commit => ({ ...commit, coAuthors: parseCoAuthors(commit.message) }));
 		}
 $&`],
-				["\t\t\tconst args = ['-c', 'i18n.logOutputEncoding=UTF-8', 'blame', '--root', '--incremental'];", `
-			const known = ref && !ignoreWhitespace ? await readGit<BlameInformation[]>(this.repositoryRoot, 'blame', { ref, path: this.sanitizeRelativePath(path) }) : undefined;
-			if (known) {
-				return known;
-			}
-$&`],
 				["\t\ttry {\n\t\t\tawait this.exec(args, spawnOptions);\n\t\t} catch (err) {\n\t\t\tif (/No remote repository specified", `
 		if (!options.ref && !options.all && options.depth === undefined && await readGit<boolean>(this.repositoryRoot, 'upToDate', { remote: options.remote, prune: options.prune })) {
 			return;
