@@ -1,4 +1,4 @@
 
 [env]
 # Junto a este repositorio. La variable de entorno VSCODE_SRC, si existe, tiene prioridad.
-VSCODE_SRC = { value = "../vscode", relative = true }
+VSCODE_SRC = { value = "../obsidium-vscode", relative = true }

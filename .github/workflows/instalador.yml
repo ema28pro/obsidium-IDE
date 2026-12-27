@@ -25,8 +25,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # El commit de VS Code 1.151.0 sobre el que se aplican los parches.
-  VSCODE_COMMIT: b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97
   VSCODE_SRC: ${{ github.workspace }}/vscode
   BUN_VERSION: '1.5.0'
   CARGO_TERM_COLOR: always
@@ -108,6 +106,16 @@ jobs:
     steps:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v5
+      - id: vscode
+        shell: bash
+        run: echo "commit=$(cat port/vscode-commit)" >> "$GITHUB_OUTPUT"
+      # Una prueba compara los nombres de los ajustes con los de la interfaz.
+      - uses: actions/checkout@v5
+        with:
+          repository: ema28pro/obsidium-vscode
+          ref: ${{ steps.vscode.outputs.commit }}
+          path: vscode
+          sparse-checkout: src/vs/obsidium
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -131,10 +139,13 @@ jobs:
       - run: git config --global core.longpaths true
       - uses: actions/checkout@v5
 
+      # VS Code con los cambios de Obsidium, en el commit que dice port/vscode-commit.
+      - id: vscode
+        run: echo "commit=$(cat port/vscode-commit)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
-          repository: microsoft/vscode
-          ref: ${{ env.VSCODE_COMMIT }}
+          repository: ema28pro/obsidium-vscode
+          ref: ${{ steps.vscode.outputs.commit }}
           path: vscode
       - uses: actions/setup-node@v5
         with:
@@ -149,7 +160,7 @@ jobs:
         with:
           cache-on-failure: true
 
-      # Solo cambia con los parches y los scripts: se guarda ya hecha.
+      # Solo cambia con el commit de obsidium-vscode y los scripts: se guarda ya hecha.
       - name: Recuperar la interfaz ya empaquetada
         id: interfaz
         uses: actions/cache/restore@v5
@@ -157,8 +168,7 @@ jobs:
           path: |
             out-workbench
             out-exthost
-            !out-exthost/build
-          key: interfaz-${{ env.VSCODE_COMMIT }}-${{ hashFiles('port/**', 'crates/nls/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**', '!port/tools/readme/**', '!port/tools/bench/**') }}
+          key: interfaz-${{ hashFiles('port/**', 'crates/nls/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**', '!port/tools/readme/**', '!port/tools/bench/**') }}
 
       - name: Instalar las dependencias de VS Code
         if: steps.interfaz.outputs.cache-hit != 'true'
@@ -172,7 +182,6 @@ jobs:
           bun port/tools/build/build-exthost
           bun port/tools/build/build-workbench.mjs
           bun port/tools/build/build-extensions.mjs
-          rm -rf out-exthost/build
       - name: Guardar la interfaz
         if: steps.interfaz.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
@@ -180,7 +189,6 @@ jobs:
           path: |
             out-workbench
             out-exthost
-            !out-exthost/build
           key: ${{ steps.interfaz.outputs.cache-primary-key }}
 
       - name: Reunir Bun y las licencias
