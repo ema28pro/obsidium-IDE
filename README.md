@@ -230,8 +230,8 @@ Ventana de Tauri v2 (WebView2)
 - El workbench se empaqueta con esbuild en `out-workbench/`
   (`port/tools/build/build-workbench.mjs`), con el producto renombrado y Open VSX
   como tienda de extensiones.
-- El extension host se empaqueta en `out-exthost/` desde el mismo árbol, con los
-  parches de `port/patches/` (`port/tools/build/build-exthost`).
+- El extension host se empaqueta en `out-exthost/` desde el mismo código
+  (`port/tools/build/build-exthost`).
 - La ventana la crea `src-tauri/src/workbench/window.rs`: abre el workbench, sirve la
   carpeta desde el servidor y manda los enlaces externos al navegador.
 - El servidor solo escucha en `127.0.0.1`, exige el token y valida el origen. El
@@ -241,12 +241,14 @@ Ventana de Tauri v2 (WebView2)
 
 Necesitas Rust, Node.js, Bun, pnpm y WebView2 (viene con Windows).
 
-El código de Visual Studio Code no está en este repositorio: son unos 380 MB. Descarga la versión 1.151.0 en una
-carpeta `vscode` al lado de esta. Si la tienes en otro sitio, pon su ruta en la variable de entorno `VSCODE_SRC`.
+La interfaz sale de [obsidium-vscode](https://github.com/ema28pro/obsidium-vscode): Visual Studio Code 1.151.0, reducido y
+con los cambios de Obsidium. Descárgalo al lado de esta carpeta. Si lo tienes en otro sitio, pon su ruta en la variable
+de entorno `VSCODE_SRC`.
 
 ```bash
-git clone --depth 1 --branch 1.151.0 https://github.com/microsoft/vscode ../vscode
-(cd ../vscode && pnpm install --frozen-lockfile --ignore-scripts)
+git clone https://github.com/ema28pro/obsidium-vscode ../obsidium-vscode
+git -C ../obsidium-vscode checkout "$(cat port/vscode-commit)"
+(cd ../obsidium-vscode && pnpm install --frozen-lockfile --ignore-scripts)
 
 npm install
 bun port/tools/build/build-workbench.mjs
@@ -282,8 +284,8 @@ crates/
   nls/               herramienta de compilación: numera los textos traducibles de la interfaz
   vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador
-port/                parches de Visual Studio Code, product.json y herramientas
-                     de build y de paridad
+port/                commit de obsidium-vscode que se usa, product.json y
+                     herramientas de build y de prueba
 docs/                PLAN.md (lo pendiente) y LECCIONES.md (fallos de otros editores)
 out-workbench/       workbench empaquetado (generado, fuera de git)
 out-exthost/         extension host empaquetado (generado, fuera de git)
@@ -322,16 +324,13 @@ defecto, la ruta fijada en `run.mjs`).
 </details>
 
 <details>
-<summary><b>Imágenes del README y archivos de VS Code</b></summary>
+<summary><b>Imágenes del README</b></summary>
 
 Las capturas se generan con un perfil vacío, al doble de resolución:
 
 ```bash
 OBSIDIUM_ROOT=C:/ruta/con/los/builds bun port/tools/readme/capturas.mjs
 ```
-
-`bun port/tools/build/extract-vendor.mjs [--check]` copia a `vendor/vscode/` solo los archivos que necesitan los
-builds; requiere `build-workbench` y `build-extensions` hechos.
 
 </details>
 

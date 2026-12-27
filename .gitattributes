@@ -1,0 +1,2 @@
+# Lo lee GitHub Actions en Windows: sin retorno de carro.
+port/vscode-commit text eol=lf

@@ -40,5 +40,5 @@ Antes de migrar una:
   y extensiones propietarias como Pylance no estarán disponibles.
 - **Seguridad:** el servidor local da acceso a archivos y terminal. Solo escucha
   en `127.0.0.1`, exige token y valida el origen desde la fase 1.
-- **Actualizaciones:** cada parche sobre VS Code complica la siguiente versión.
-  Pocos, pequeños y en `port/patches/`.
+- **Actualizaciones:** cada cambio sobre VS Code complica la siguiente versión.
+  Pocos y pequeños; los propios, en `src/vs/obsidium/` de obsidium-vscode.

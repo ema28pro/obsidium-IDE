@@ -4,9 +4,9 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { vscodeSrc as src } from '../lib/vscode-src.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const src = resolve(repo, process.env.VSCODE_SRC ?? 'vendor/vscode');
 const target = join(resolve(repo, process.argv[2] ?? 'out-exthost'), 'node_modules');
 const platform = `${process.platform}-${process.arch}`;
 

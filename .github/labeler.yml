@@ -1,7 +1,7 @@
 # Etiquetas que recibe un PR segun los archivos que toca (workflow etiquetas.yml).
 "area: interfaz":
   - changed-files:
-      - any-glob-to-any-file: ['port/workbench/**', 'port/product.json', 'port/tools/build/**', 'port/tools/lib/**']
+      - any-glob-to-any-file: ['port/vscode-commit', 'port/product.json', 'port/tools/build/**', 'port/tools/lib/**']
 "area: motor":
   - changed-files:
       - any-glob-to-any-file: ['crates/**']

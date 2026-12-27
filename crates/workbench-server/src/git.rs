@@ -1,6 +1,6 @@
 //! Lo que la extension de Git consulta a cada momento (cambios, ramas, historial y contenido de archivos), leido aqui en vez
 //! de con `git.exe`: en Windows solo arrancarlo cuesta mas que la consulta. Escribir y descargar siguen siendo de `git.exe`.
-//! Un error significa "preguntaselo a Git": la extension repite la consulta con el programa (port/extensions/git/readGit.ts).
+//! Un error significa "preguntaselo a Git": la extension repite la consulta con el programa (`extensions/git/src/readGit.ts` en obsidium-vscode).
 
 mod history;
 mod remote;

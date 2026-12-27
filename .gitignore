@@ -12,7 +12,6 @@ out-exthost/
 
 out-workbench/
 
-vendor/
 .parity/
 .e2e/
 

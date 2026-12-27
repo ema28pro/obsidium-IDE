@@ -80,7 +80,7 @@ fn ajustes_de_rendimiento_usan_los_nombres_de_la_pagina() {
             && input.software_rasterization
             && input.compact_js_memory
     );
-    let ts = include_str!("../../../port/workbench/performanceSettings.ts");
+    let ts = std::fs::read_to_string(Path::new(env!("VSCODE_SRC")).join("src/vs/obsidium/performanceSettings.ts")).expect("falta obsidium-vscode en VSCODE_SRC");
     let obj: serde_json::Value = serde_json::from_str(raw).unwrap();
     for key in obj.as_object().unwrap().keys() {
         assert!(ts.contains(&format!("{key}:")), "falta {key} en performanceSettings.ts");

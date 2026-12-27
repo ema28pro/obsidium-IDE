@@ -41,22 +41,6 @@ export function createNls({ repo, src }) {
 		}
 	};
 
-	// Un `onLoad` que ya devuelve codigo propio (parches) tambien pasa por aqui.
-	const patched = async (path, result) => {
-		if (!result || typeof result.contents !== 'string' || (result.loader ?? 'ts') !== 'ts') {
-			return result;
-		}
-		const contents = await transform(path, result.contents);
-		return contents === undefined ? result : { ...result, contents };
-	};
-	const wrap = plugin => ({
-		...plugin,
-		setup: build => plugin.setup({
-			...build,
-			onLoad: (options, callback) => build.onLoad(options, async args => patched(args.path, await callback(args))),
-		}),
-	});
-	// Va el ultimo: solo los archivos que ningun parche ha cargado.
 	const plugin = {
 		name: 'obsidium-nls',
 		setup(build) {
@@ -73,5 +57,5 @@ export function createNls({ repo, src }) {
 		tool.stdin.end();
 	};
 
-	return { wrap, plugin, finalize };
+	return { plugin, finalize };
 }
