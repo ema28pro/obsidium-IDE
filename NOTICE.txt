@@ -42,9 +42,9 @@ sus licencias:
 7. **xterm.js, portable-pty, notify, ripgrep (grep-*)**, y demás dependencias
    Rust/npm según sus licencias (MIT/Apache-2.0), listadas en
    Cargo.lock y package-lock.json.
-8. **Bun** (https://github.com/oven-sh/bun) — MIT, con JavaScriptCore/WebKit bajo LGPL-2
-   - El instalador incluye `bun.exe` sin modificar, para ejecutar las extensiones.
-     Su licencia completa va en `licencias/bun-LICENSE.md`.
+8. **Node.js** (https://github.com/nodejs/node) — MIT, con los componentes que detalla su licencia
+   - El instalador sin internet y la versión sin instalar incluyen `node.exe` sin modificar, para ejecutar las
+     extensiones. Su licencia completa va en `licencias/node-LICENSE.txt`.
 9. **Tauri** (https://github.com/tauri-apps/tauri) — MIT o Apache 2.0
    - `src-tauri/installer/installer.nsi` es su plantilla de NSIS con tres ganchos añadidos.
 

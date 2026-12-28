@@ -15,6 +15,7 @@ out-workbench/
 .parity/
 .e2e/
 
-out-bun/
+out-node/
+out-fondos/
 out-licencias/
 entrega/

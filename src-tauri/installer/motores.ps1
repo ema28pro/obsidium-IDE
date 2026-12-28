@@ -1,0 +1,90 @@
+# Lo usa el instalador, y GitHub Actions para reunir los fondos. Solo ASCII: Windows PowerShell 5.1 lo lee sin BOM.
+#   buscar <ini>             apunta en <ini> el Node y el Bun del equipo que sirven, o la version del que se quedo viejo
+#   instalar <ini> node|bun  instala el oficial, fuera de Obsidium, y vuelve a buscar
+#   fondos <carpeta>         descarga los fondos animados del chat
+param([string]$Accion, [string]$Destino, [string]$Motor)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Las versiones minimas son las mismas que en crates/exthost.
+$motores = [ordered]@{
+    node = @{ Minima = [version]'22.12.0'; Carpetas = @("$env:ProgramFiles\nodejs") }
+    bun  = @{ Minima = [version]'1.5.0'; Carpetas = @("$env:BUN_INSTALL\bin", "$env:USERPROFILE\.bun\bin") }
+}
+
+function Get-Verificado([string]$Url, [string]$Archivo, [string]$Sha256) {
+    (New-Object Net.WebClient).DownloadFile($Url, $Archivo)
+    # Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
+    $flujo = [IO.File]::OpenRead($Archivo)
+    try { $huella = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($flujo)) -replace '-' } finally { $flujo.Close() }
+    if ($huella -ne $Sha256) { Remove-Item $Archivo; throw "$Url no es el archivo esperado (SHA-256 $huella)" }
+}
+
+function Write-Motores {
+    # Tambien el PATH del registro: el de este proceso es de antes de instalar nada.
+    $path = @($env:PATH) + ('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) })
+    $ini = foreach ($nombre in $motores.Keys) {
+        $datos = $motores[$nombre]
+        $ruta = $version = $vieja = ''
+        foreach ($carpeta in (($path -join ';') -split ';') + $datos.Carpetas | Select-Object -Unique) {
+            try {
+                $exe = [IO.Path]::Combine($carpeta.Trim('"'), "$nombre.exe")
+                if (-not [IO.Path]::IsPathRooted($exe) -or -not [IO.File]::Exists($exe)) { continue }
+                $arquitectura, $numero = "$(& $exe -p "process.arch+' '+process.versions.$nombre")".Trim() -split ' '
+                if ($arquitectura -ne 'x64') { continue }
+                if ([version]($numero -replace '-.*') -ge $datos.Minima) { $ruta = $exe; $version = $numero; break }
+                if (-not $vieja) { $vieja = $numero }
+            } catch { continue }
+        }
+        "[$nombre]", "ruta=$ruta", "version=$version", "vieja=$vieja"
+    }
+    [IO.File]::WriteAllLines($Destino, [string[]]$ini, [Text.Encoding]::Unicode)
+}
+
+function Install-Motor {
+    $temporal = Join-Path ([IO.Path]::GetTempPath()) "obsidium-$Motor-$PID"
+    New-Item -ItemType Directory -Force $temporal | Out-Null
+    try {
+        if ($Motor -eq 'node') {
+            $msi = "$temporal\node.msi"
+            Get-Verificado 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-x64.msi' $msi '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545'
+            # Con /passive es Windows quien pide el permiso de administrador y ensena el avance.
+            $codigo = (Start-Process "$env:SystemRoot\System32\msiexec.exe" "/i `"$msi`" /passive /norestart" -Wait -PassThru).ExitCode
+            if ($codigo -notin 0, 3010) { throw "El instalador de Node.js termino con codigo $codigo" }
+        } else {
+            $script = "$temporal\install.ps1"
+            Get-Verificado 'https://raw.githubusercontent.com/oven-sh/bun/bun-v1.5.0/src/runtime/cli/install.ps1' $script '11195a540a5e7ce6c6992e044b8c0dde17dbb254448098a24d21dd878c796daa'
+            $salida = & $script -Version '1.5.0' 2>&1 | Out-String
+        }
+        Write-Motores
+        if (-not (Select-String -LiteralPath $Destino -Pattern "^ruta=.+\\$Motor\.exe$" -Quiet)) { throw "$Motor no quedo instalado. $salida" }
+    } finally {
+        Remove-Item $temporal -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-Fondos {
+    New-Item -ItemType Directory -Force $Destino | Out-Null
+    $origen = 'https://raw.githubusercontent.com/microsoft/vscode/b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97/src/vs/sessions/services/chatBackground/browser/media'
+    $huellas = @{
+        'koi-dark.webp'         = '7b167d92678b3f523c8da815e1c8cef228e3ef53e0261aad899fd9593e959af8'
+        'koi-dark-static.webp'  = 'f32768b33afc395762eeaa71da17465f92f841d653772e9846178c1cd8d8255b'
+        'koi-light.webp'        = 'd28e6d2281283c26d59bd90c5b144b43bef4cdb171d659fe36d1d89f45071d95'
+        'koi-light-static.webp' = '0a1072bd6cdea724d99b6864105bca4237d3ca3b2659ea5a1ec45647713467ce'
+    }
+    foreach ($nombre in $huellas.Keys) { Get-Verificado "$origen/$nombre" (Join-Path $Destino $nombre) $huellas[$nombre] }
+}
+
+try {
+    switch ($Accion) {
+        'buscar' { Write-Motores }
+        'instalar' { Install-Motor }
+        'fondos' { Get-Fondos }
+        default { throw "Accion desconocida: $Accion" }
+    }
+} catch {
+    [IO.File]::WriteAllText("$env:TEMP\obsidium-instalador.log", "$_")
+    Write-Host $_
+    exit 2
+}

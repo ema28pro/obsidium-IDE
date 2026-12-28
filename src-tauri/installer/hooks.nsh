@@ -2,8 +2,9 @@
 ; El comando va en WindowsApps, que ya esta en el PATH de cada usuario: asi no hay que modificar el PATH.
 !define OBSIDIUM_CMD "$LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd"
 !define OBSIDIUM_INST_KEY "Software\Obsidium\Instalador"
-!define NODE_URL "https://nodejs.org/dist/v24.22.3/win-x64/node.exe"
-!define NODE_SHA256 "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"
+; Aqui, y no dentro de las macros, vale la carpeta de este archivo.
+!define OBSIDIUM_MOTORES "${__FILEDIR__}\motores.ps1"
+!define OBSIDIUM_FONDOS "$INSTDIR\out-workbench\out\vs\sessions\services\chatBackground"
 
 !ifndef WS_GROUP
   !define WS_GROUP 0x00020000
@@ -12,25 +13,24 @@
 Var OptMotor
 Var OptCopilot
 Var OptMermaid
+Var OptFondos
 Var OptImportar
 Var OptImpAjustes
 Var OptImpExtensiones
-Var CtlBun
+Var CtlIncluido
 Var CtlNode
+Var CtlBun
 Var CtlCopilot
 Var CtlMermaid
+Var CtlFondos
 Var CtlImportar
 Var CtlImpAjustes
 Var CtlImpExtensiones
 Var ImpCount
-Var NodeEquipo
-Var NodeEquipoVer
-Var NodeCand
-Var NodeOk
-Var NodeVer
-Var NodeOut
-Var NodeLine
-Var NodeIdx
+Var NodeRuta
+Var NodeTexto
+Var BunRuta
+Var BunTexto
 
 ; Tabla unica de editores (id, nombre, carpeta en %APPDATA%, carpeta en %USERPROFILE%).
 !macro OBS_EDITOR_TABLE OP
@@ -75,6 +75,42 @@ Var NodeIdx
   ${EndIf}
 !macroend
 
+; `motores.ps1` con el PowerShell de 64 bits: el instalador es de 32. Deja el codigo de salida en $0.
+!macro OBSIDIUM_PS ARGS
+  nsExec::Exec '"$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\motores.ps1" ${ARGS}'
+  Pop $0
+!macroend
+
+; Lee lo que se encontro de un motor y prepara su texto: el que ya hay, el viejo que se actualiza o el que se instala.
+!macro OBSIDIUM_LEER_MOTOR ID RUTA TEXTO
+  ReadINIStr ${RUTA} "$PLUGINSDIR\motores.ini" "${ID}" "ruta"
+  ReadINIStr $0 "$PLUGINSDIR\motores.ini" "${ID}" "version"
+  ReadINIStr $1 "$PLUGINSDIR\motores.ini" "${ID}" "vieja"
+  ${If} ${RUTA} != ""
+    StrCpy ${TEXTO} "$(OBS_USAR_${ID}) ($0)"
+  ${ElseIf} $1 != ""
+    StrCpy ${TEXTO} "$(OBS_INSTALAR_${ID}). $(OBS_SUSTITUYE) $1"
+  ${Else}
+    StrCpy ${TEXTO} "$(OBS_INSTALAR_${ID})"
+  ${EndIf}
+!macroend
+
+; Una opcion de si o no: lo elegido la ultima vez y, por encima, el argumento.
+!macro OBSIDIUM_OPCION NOMBRE ARG VAR
+  ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "${NOMBRE}"
+  ${If} $0 == "0"
+  ${OrIf} $0 == "1"
+    StrCpy ${VAR} $0
+  ${EndIf}
+  ${GetOptions} $InstallerArgs "/${ARG}=" $0
+  ${IfNot} ${Errors}
+    ${If} $0 == "0"
+    ${OrIf} $0 == "1"
+      StrCpy ${VAR} $0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro OBSIDIUM_MENU KEY ARG
   WriteRegStr HKCU "Software\Classes\${KEY}\shell\Obsidium" "" "Abrir con Obsidium"
   WriteRegStr HKCU "Software\Classes\${KEY}\shell\Obsidium" "Icon" "$INSTDIR\obsidium.exe"
@@ -100,22 +136,39 @@ Var NodeIdx
   LangString OBS_OPT_SUBTITLE ${LANG_ENGLISH} "Choose the extension runtime and optional components."
   LangString OBS_MOTOR_LABEL ${LANG_SPANISH} "Motor de extensiones:"
   LangString OBS_MOTOR_LABEL ${LANG_ENGLISH} "Extension runtime:"
-  LangString OBS_MOTOR_BUN ${LANG_SPANISH} "Bun, incluido y recomendado"
-  LangString OBS_MOTOR_BUN ${LANG_ENGLISH} "Bun, included and recommended"
-  LangString OBS_MOTOR_NODE ${LANG_SPANISH} "Node.js, se descarga al instalar (90 MB)"
-  LangString OBS_MOTOR_NODE ${LANG_ENGLISH} "Node.js, downloaded during install (90 MB)"
-  LangString OBS_MOTOR_NODE_USE ${LANG_SPANISH} "Node.js, usar el que ya tienes"
-  LangString OBS_MOTOR_NODE_USE ${LANG_ENGLISH} "Node.js, use the one you already have"
+  LangString OBS_INCLUIDO ${LANG_SPANISH} "Node.js, incluido en este instalador"
+  LangString OBS_INCLUIDO ${LANG_ENGLISH} "Node.js, included in this installer"
+  LangString OBS_USAR_node ${LANG_SPANISH} "Node.js, el que ya tienes"
+  LangString OBS_USAR_node ${LANG_ENGLISH} "Node.js, the one you already have"
+  LangString OBS_USAR_bun ${LANG_SPANISH} "Bun, el que ya tienes"
+  LangString OBS_USAR_bun ${LANG_ENGLISH} "Bun, the one you already have"
+  LangString OBS_INSTALAR_node ${LANG_SPANISH} "Node.js, se instala en Windows (32 MB, pide permiso)"
+  LangString OBS_INSTALAR_node ${LANG_ENGLISH} "Node.js, installed on Windows (32 MB, asks for permission)"
+  LangString OBS_INSTALAR_bun ${LANG_SPANISH} "Bun, se instala para tu usuario (78 MB)"
+  LangString OBS_INSTALAR_bun ${LANG_ENGLISH} "Bun, installed for your user (78 MB)"
+  LangString OBS_SUSTITUYE ${LANG_SPANISH} "Sustituye a tu"
+  LangString OBS_SUSTITUYE ${LANG_ENGLISH} "Replaces your"
   LangString OBS_EXTRA_LABEL ${LANG_SPANISH} "Componentes opcionales:"
   LangString OBS_EXTRA_LABEL ${LANG_ENGLISH} "Optional components:"
   LangString OBS_COPILOT ${LANG_SPANISH} "Chat de Copilot (40 MB)"
   LangString OBS_COPILOT ${LANG_ENGLISH} "Copilot Chat (40 MB)"
   LangString OBS_MERMAID ${LANG_SPANISH} "Diagramas Mermaid (19 MB)"
   LangString OBS_MERMAID ${LANG_ENGLISH} "Mermaid Diagrams (19 MB)"
-  LangString OBS_NODE_DL ${LANG_SPANISH} "Descargando Node.js v24.22.3..."
-  LangString OBS_NODE_DL ${LANG_ENGLISH} "Downloading Node.js v24.22.3..."
-  LangString OBS_NODE_FAIL ${LANG_SPANISH} "No se pudo descargar o comprobar Node.js (SHA-256). Se dejara Bun y la instalacion seguira."
-  LangString OBS_NODE_FAIL ${LANG_ENGLISH} "Could not download or verify Node.js (SHA-256). Bun will be kept and installation will continue."
+  !ifdef OBSIDIUM_SIN_INTERNET
+    LangString OBS_FONDOS ${LANG_SPANISH} "Fondos animados del chat (19 MB)"
+    LangString OBS_FONDOS ${LANG_ENGLISH} "Animated chat backgrounds (19 MB)"
+  !else
+    LangString OBS_FONDOS ${LANG_SPANISH} "Fondos animados del chat (se descargan, 19 MB)"
+    LangString OBS_FONDOS ${LANG_ENGLISH} "Animated chat backgrounds (downloaded, 19 MB)"
+  !endif
+  LangString OBS_INSTALANDO ${LANG_SPANISH} "Instalando el motor de extensiones:"
+  LangString OBS_INSTALANDO ${LANG_ENGLISH} "Installing the extension runtime:"
+  LangString OBS_MOTOR_FALLO ${LANG_SPANISH} "Obsidium ya esta instalado, pero no se pudo instalar el motor de extensiones. Las extensiones funcionaran cuando tengas Node.js (nodejs.org) o Bun (bun.sh)."
+  LangString OBS_MOTOR_FALLO ${LANG_ENGLISH} "Obsidium is installed, but the extension runtime could not be installed. Extensions will work once you have Node.js (nodejs.org) or Bun (bun.sh)."
+  LangString OBS_FONDOS_BAJAR ${LANG_SPANISH} "Descargando los fondos del chat..."
+  LangString OBS_FONDOS_BAJAR ${LANG_ENGLISH} "Downloading the chat backgrounds..."
+  LangString OBS_FONDOS_FALLO ${LANG_SPANISH} "No se pudieron descargar los fondos animados del chat. Lo demas esta instalado."
+  LangString OBS_FONDOS_FALLO ${LANG_ENGLISH} "The animated chat backgrounds could not be downloaded. Everything else is installed."
   LangString OBS_IMP_TITLE ${LANG_SPANISH} "Importar configuracion"
   LangString OBS_IMP_TITLE ${LANG_ENGLISH} "Import settings"
   LangString OBS_IMP_SUBTITLE ${LANG_SPANISH} "Trae tus ajustes y extensiones desde otro editor compatible."
@@ -132,54 +185,46 @@ Var NodeIdx
   LangString OBS_IMP_NOTE ${LANG_ENGLISH} "Accounts and passwords are not copied."
 
   Function InitOpciones
-    StrCpy $OptMotor "bun"
     StrCpy $OptCopilot "1"
     StrCpy $OptMermaid "1"
+    StrCpy $OptFondos "0"
     StrCpy $OptImportar ""
     StrCpy $OptImpAjustes "1"
     StrCpy $OptImpExtensiones "1"
     StrCpy $ImpCount 0
     !insertmacro OBS_EDITOR_TABLE OBS_DETECT_EDITOR
-    Call BuscarNodeEquipo
 
-    ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "Motor"
-    ${If} $0 == "node"
-    ${OrIf} $0 == "bun"
-      StrCpy $OptMotor $0
-    ${EndIf}
-    ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "Copilot"
-    ${If} $0 == "0"
-    ${OrIf} $0 == "1"
-      StrCpy $OptCopilot $0
-    ${EndIf}
-    ReadRegStr $0 HKCU "${OBSIDIUM_INST_KEY}" "Mermaid"
-    ${If} $0 == "0"
-    ${OrIf} $0 == "1"
-      StrCpy $OptMermaid $0
-    ${EndIf}
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\motores.ps1" "${OBSIDIUM_MOTORES}"
+    !insertmacro OBSIDIUM_PS 'buscar "$PLUGINSDIR\motores.ini"'
+    Call LeerMotores
 
+    ReadRegStr $OptMotor HKCU "${OBSIDIUM_INST_KEY}" "Motor"
     ${GetOptions} $InstallerArgs "/MOTOR=" $0
     ${IfNot} ${Errors}
-      ${If} $0 == "node"
+      StrCpy $OptMotor $0
+    ${EndIf}
+    !ifdef OBSIDIUM_SIN_INTERNET
+      ; Aqui no se descarga nada: uno del equipo solo vale si ya esta.
+      Call RutaElegida
+      ${If} $1 == ""
+        StrCpy $OptMotor "incluido"
+      ${EndIf}
+    !else
+      ${If} $OptMotor != "node"
+      ${AndIf} $OptMotor != "bun"
         StrCpy $OptMotor "node"
-      ${ElseIf} $0 == "bun"
-        StrCpy $OptMotor "bun"
+        ${If} $NodeRuta == ""
+        ${AndIf} $BunRuta != ""
+          StrCpy $OptMotor "bun"
+        ${EndIf}
       ${EndIf}
-    ${EndIf}
-    ${GetOptions} $InstallerArgs "/COPILOT=" $0
-    ${IfNot} ${Errors}
-      ${If} $0 == "0"
-      ${OrIf} $0 == "1"
-        StrCpy $OptCopilot $0
-      ${EndIf}
-    ${EndIf}
-    ${GetOptions} $InstallerArgs "/MERMAID=" $0
-    ${IfNot} ${Errors}
-      ${If} $0 == "0"
-      ${OrIf} $0 == "1"
-        StrCpy $OptMermaid $0
-      ${EndIf}
-    ${EndIf}
+    !endif
+
+    !insertmacro OBSIDIUM_OPCION "Copilot" "COPILOT" $OptCopilot
+    !insertmacro OBSIDIUM_OPCION "Mermaid" "MERMAID" $OptMermaid
+    !insertmacro OBSIDIUM_OPCION "Fondos" "FONDOS" $OptFondos
+
     ${GetOptions} $InstallerArgs "/IMPORTAR=" $0
     ${IfNot} ${Errors}
       ${If} $0 != ""
@@ -192,71 +237,34 @@ Var NodeIdx
     ${EndIf}
   FunctionEnd
 
-  ; Prueba en $NodeCand un Node que sea x64 y >= 22.12.0; deja $NodeOk y $NodeVer.
-  Function ProbarNode
-    Push $0
-    Push $1
-    StrCpy $NodeOk "0"
-    StrCpy $NodeVer ""
-    nsExec::ExecToStack /TIMEOUT=10000 '"$NodeCand" -e "const v=process.versions.node.match(/\d+/g);process.stdout.write(process.versions.node);process.exit(/x64/.test(process.arch)&&(v[0]>22||(v[0]==22&&v[1]>=12))?0:1)"'
-    Pop $0
-    Pop $1
-    ${If} $0 == "0"
-    ${AndIf} $1 != ""
-      StrCpy $NodeOk "1"
-      StrCpy $NodeVer $1
-    ${EndIf}
-    Pop $1
-    Pop $0
+  Function LeerMotores
+    !insertmacro OBSIDIUM_LEER_MOTOR node $NodeRuta $NodeTexto
+    !insertmacro OBSIDIUM_LEER_MOTOR bun $BunRuta $BunTexto
   FunctionEnd
 
-  ; Busca un Node compatible en el PATH (where.exe) y, si no, en el registro de Node.js.
-  Function BuscarNodeEquipo
-    StrCpy $NodeEquipo ""
-    StrCpy $NodeEquipoVer ""
-    nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\where.exe" $$PATH:node.exe'
+  ; Deja en $1 la ruta del motor elegido; vacia si hay que instalarlo o es el incluido.
+  Function RutaElegida
+    StrCpy $1 ""
+    ${If} $OptMotor == "node"
+      StrCpy $1 $NodeRuta
+    ${ElseIf} $OptMotor == "bun"
+      StrCpy $1 $BunRuta
+    ${EndIf}
+  FunctionEnd
+
+  ; Los fondos son del chat: sin el no tienen donde verse.
+  Function SyncFondos
+    ${NSD_GetState} $CtlCopilot $0
+    ${If} $0 == ${BST_CHECKED}
+      EnableWindow $CtlFondos 1
+    ${Else}
+      EnableWindow $CtlFondos 0
+    ${EndIf}
+  FunctionEnd
+
+  Function OnCopilotClick
     Pop $0
-    Pop $1
-    ${If} $0 == "0"
-      StrCpy $NodeOut "$1$\r$\n"
-      StrCpy $NodeLine ""
-      StrCpy $NodeIdx 0
-      ${Do}
-        StrCpy $2 $NodeOut 1 $NodeIdx
-        ${If} $2 == ""
-          ${ExitDo}
-        ${EndIf}
-        ${If} $2 == "$\r"
-        ${OrIf} $2 == "$\n"
-          ${If} $NodeLine != ""
-            StrCpy $NodeCand $NodeLine
-            Call ProbarNode
-            ${If} $NodeOk == "1"
-              StrCpy $NodeEquipo $NodeCand
-              StrCpy $NodeEquipoVer $NodeVer
-              ${ExitDo}
-            ${EndIf}
-          ${EndIf}
-          StrCpy $NodeLine ""
-        ${Else}
-          StrCpy $NodeLine "$NodeLine$2"
-        ${EndIf}
-        IntOp $NodeIdx $NodeIdx + 1
-      ${Loop}
-    ${EndIf}
-    ${If} $NodeEquipo == ""
-      ClearErrors
-      ReadRegStr $0 HKLM "SOFTWARE\Node.js" "InstallPath"
-      ${IfNot} ${Errors}
-      ${AndIf} $0 != ""
-        StrCpy $NodeCand "$0\node.exe"
-        Call ProbarNode
-        ${If} $NodeOk == "1"
-          StrCpy $NodeEquipo $NodeCand
-          StrCpy $NodeEquipoVer $NodeVer
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
+    Call SyncFondos
   FunctionEnd
 
   Function PageOpciones
@@ -275,35 +283,59 @@ Var NodeIdx
     ${NSD_CreateLabel} 0u 0u 100% 12u "$(OBS_MOTOR_LABEL)"
     Pop $0
 
-    ${NSD_CreateRadioButton} 10u 16u 280u 12u "$(OBS_MOTOR_BUN)"
-    Pop $CtlBun
-    ${NSD_AddStyle} $CtlBun ${WS_GROUP}
-
-    ${If} $NodeEquipo != ""
-      StrCpy $0 "$(OBS_MOTOR_NODE_USE) (v$NodeEquipoVer)"
-    ${Else}
-      StrCpy $0 "$(OBS_MOTOR_NODE)"
-    ${EndIf}
-    ${NSD_CreateRadioButton} 10u 32u 280u 12u "$0"
-    Pop $CtlNode
+    !ifdef OBSIDIUM_SIN_INTERNET
+      ${NSD_CreateRadioButton} 10u 14u 280u 12u "$(OBS_INCLUIDO)"
+      Pop $CtlIncluido
+      ${NSD_AddStyle} $CtlIncluido ${WS_GROUP}
+      ${NSD_CreateRadioButton} 10u 28u 280u 12u "$(OBS_USAR_node)"
+      Pop $CtlNode
+      ${NSD_CreateRadioButton} 10u 42u 280u 12u "$(OBS_USAR_bun)"
+      Pop $CtlBun
+      ${If} $NodeRuta == ""
+        EnableWindow $CtlNode 0
+      ${Else}
+        ${NSD_SetText} $CtlNode "$NodeTexto"
+      ${EndIf}
+      ${If} $BunRuta == ""
+        EnableWindow $CtlBun 0
+      ${Else}
+        ${NSD_SetText} $CtlBun "$BunTexto"
+      ${EndIf}
+    !else
+      ${NSD_CreateRadioButton} 10u 14u 280u 12u "$NodeTexto"
+      Pop $CtlNode
+      ${NSD_AddStyle} $CtlNode ${WS_GROUP}
+      ${NSD_CreateRadioButton} 10u 28u 280u 12u "$BunTexto"
+      Pop $CtlBun
+    !endif
 
     ${If} $OptMotor == "node"
       ${NSD_Check} $CtlNode
-    ${Else}
+    ${ElseIf} $OptMotor == "bun"
       ${NSD_Check} $CtlBun
+    ${Else}
+      ${NSD_Check} $CtlIncluido
     ${EndIf}
 
-    ${NSD_CreateLabel} 0u 54u 100% 12u "$(OBS_EXTRA_LABEL)"
+    ${NSD_CreateLabel} 0u 60u 100% 12u "$(OBS_EXTRA_LABEL)"
     Pop $0
 
-    ${NSD_CreateCheckbox} 10u 70u 280u 12u "$(OBS_COPILOT)"
+    ${NSD_CreateCheckbox} 10u 74u 280u 12u "$(OBS_COPILOT)"
     Pop $CtlCopilot
     ${NSD_AddStyle} $CtlCopilot ${WS_GROUP}
     ${If} $OptCopilot == "1"
       ${NSD_Check} $CtlCopilot
     ${EndIf}
+    ${NSD_OnClick} $CtlCopilot OnCopilotClick
 
-    ${NSD_CreateCheckbox} 10u 86u 280u 12u "$(OBS_MERMAID)"
+    ${NSD_CreateCheckbox} 20u 88u 270u 12u "$(OBS_FONDOS)"
+    Pop $CtlFondos
+    ${If} $OptFondos == "1"
+      ${NSD_Check} $CtlFondos
+    ${EndIf}
+    Call SyncFondos
+
+    ${NSD_CreateCheckbox} 10u 102u 280u 12u "$(OBS_MERMAID)"
     Pop $CtlMermaid
     ${If} $OptMermaid == "1"
       ${NSD_Check} $CtlMermaid
@@ -313,10 +345,13 @@ Var NodeIdx
   FunctionEnd
 
   Function PageLeaveOpciones
+    StrCpy $OptMotor "incluido"
     ${NSD_GetState} $CtlNode $0
     ${If} $0 == ${BST_CHECKED}
       StrCpy $OptMotor "node"
-    ${Else}
+    ${EndIf}
+    ${NSD_GetState} $CtlBun $0
+    ${If} $0 == ${BST_CHECKED}
       StrCpy $OptMotor "bun"
     ${EndIf}
 
@@ -332,6 +367,13 @@ Var NodeIdx
       StrCpy $OptMermaid "1"
     ${Else}
       StrCpy $OptMermaid "0"
+    ${EndIf}
+
+    ${NSD_GetState} $CtlFondos $0
+    ${If} $0 == ${BST_CHECKED}
+      StrCpy $OptFondos "1"
+    ${Else}
+      StrCpy $OptFondos "0"
     ${EndIf}
   FunctionEnd
 
@@ -434,70 +476,52 @@ Var NodeIdx
     RMDir /r "$INSTDIR\out-workbench\extensions\mermaid-markdown-features"
   ${EndIf}
 
-  ${If} $OptMotor == "node"
-    ${If} $NodeEquipo != ""
-      ClearErrors
-      FileOpen $0 "$INSTDIR\node-del-equipo.txt" w
-      ${IfNot} ${Errors}
-        FileWriteUTF16LE /BOM $0 "$NodeEquipo"
-        FileClose $0
-      ${EndIf}
-      Delete "$INSTDIR\node.exe"
-    ${Else}
-      Delete "$INSTDIR\node-del-equipo.txt"
-      DetailPrint "$(OBS_NODE_DL)"
-      InitPluginsDir
-      StrCpy $1 "0"
-      ClearErrors
-      FileOpen $2 "$PLUGINSDIR\get-node.ps1" w
-      ${IfNot} ${Errors}
-        FileWrite $2 'param([string]$$dst)$\r$\n'
-        FileWrite $2 '$$ErrorActionPreference = "Stop"$\r$\n'
-        FileWrite $2 '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12$\r$\n'
-        FileWrite $2 'try {$\r$\n'
-        FileWrite $2 '(New-Object Net.WebClient).DownloadFile("${NODE_URL}", $$dst)$\r$\n'
-        ; Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
-        FileWrite $2 '$$file = [IO.File]::OpenRead($$dst)$\r$\n'
-        FileWrite $2 '$$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($$file)) -replace "-"$\r$\n'
-        FileWrite $2 '$$file.Close()$\r$\n'
-        FileWrite $2 'if ($$hash -ne "${NODE_SHA256}") { throw "SHA-256 $$hash" }$\r$\n'
-        FileWrite $2 '} catch { [IO.File]::WriteAllText("$$env:TEMP\obsidium-node.log", "$$_"); exit 2 }$\r$\n'
-        FileClose $2
-        nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\get-node.ps1" "$PLUGINSDIR\node.exe"'
-        Pop $0
-        ${If} $0 == "0"
-        ${AndIf} ${FileExists} "$PLUGINSDIR\node.exe"
-          Delete "$INSTDIR\node.exe"
-          ClearErrors
-          Rename "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
-          ${If} ${Errors}
-            CopyFiles /SILENT "$PLUGINSDIR\node.exe" "$INSTDIR\node.exe"
-            Delete "$PLUGINSDIR\node.exe"
-          ${EndIf}
-          ${If} ${FileExists} "$INSTDIR\node.exe"
-            Delete "$INSTDIR\bun.exe"
-            StrCpy $1 "1"
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-      ${If} $1 != "1"
-        Delete "$PLUGINSDIR\node.exe"
-        StrCpy $OptMotor "bun"
-        ${If} ${Silent}
-          DetailPrint "$(OBS_NODE_FAIL)"
-        ${Else}
-          MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_NODE_FAIL)" /SD IDOK
-        ${EndIf}
+  !ifdef OBSIDIUM_SIN_INTERNET
+    ${If} $OptFondos != "1"
+    ${OrIf} $OptCopilot != "1"
+      RMDir /r "${OBSIDIUM_FONDOS}"
+    ${EndIf}
+  !else
+    ${If} $OptFondos == "1"
+    ${AndIf} $OptCopilot == "1"
+      DetailPrint "$(OBS_FONDOS_BAJAR)"
+      !insertmacro OBSIDIUM_PS 'fondos "${OBSIDIUM_FONDOS}\browser\media"'
+      ${If} $0 != "0"
+        RMDir /r "${OBSIDIUM_FONDOS}"
+        MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_FONDOS_FALLO)" /SD IDOK
       ${EndIf}
     ${EndIf}
-  ${Else}
+    ; Versiones anteriores traian el motor aqui.
     Delete "$INSTDIR\node.exe"
-    Delete "$INSTDIR\node-del-equipo.txt"
+    Call RutaElegida
+    ${If} $1 == ""
+      DetailPrint "$(OBS_INSTALANDO) $OptMotor"
+      !insertmacro OBSIDIUM_PS 'instalar "$PLUGINSDIR\motores.ini" $OptMotor'
+      Call LeerMotores
+    ${EndIf}
+  !endif
+  Delete "$INSTDIR\bun.exe"
+  Delete "$INSTDIR\node-del-equipo.txt"
+
+  ; `motor.txt` dice a Obsidium cual usar. Sin el, el que haya al lado o el que encuentre en el equipo.
+  Delete "$INSTDIR\motor.txt"
+  Call RutaElegida
+  ${If} $1 != ""
+    ClearErrors
+    FileOpen $0 "$INSTDIR\motor.txt" w
+    ${IfNot} ${Errors}
+      FileWriteUTF16LE /BOM $0 "$1"
+      FileClose $0
+      Delete "$INSTDIR\node.exe"
+    ${EndIf}
+  ${ElseIf} $OptMotor != "incluido"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_MOTOR_FALLO)" /SD IDOK
   ${EndIf}
 
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Motor" "$OptMotor"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Copilot" "$OptCopilot"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Mermaid" "$OptMermaid"
+  WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Fondos" "$OptFondos"
   ${If} $OptImportar != ""
     WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Importar" "$OptImportar|$OptImpAjustes|$OptImpExtensiones"
   ${EndIf}
@@ -510,8 +534,7 @@ Var NodeIdx
   RMDir /r "$INSTDIR\licencias"
   ; Al actualizar se desinstala la version anterior: el menu, el comando y las opciones se quedan.
   ${If} $UpdateMode <> 1
-    Delete "$INSTDIR\node.exe"
-    Delete "$INSTDIR\node-del-equipo.txt"
+    Delete "$INSTDIR\motor.txt"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\Obsidium"
     DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Obsidium"

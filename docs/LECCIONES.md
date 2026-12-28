@@ -7,7 +7,7 @@ los que podían afectarnos y se leyeron a fondo los más graves. De RSCode son l
 
 ✅ comprobado · 🟡 a medias · ⬜ falta probar · ➖ no nos afecta por diseño
 
-**64 riesgos, 152 casos:** ✅ 13 · 🟡 12 · ⬜ 36 · ➖ 3
+**64 riesgos, 152 casos:** ✅ 13 · 🟡 13 · ⬜ 35 · ➖ 3
 
 ## Extensiones
 
@@ -21,7 +21,7 @@ los que podían afectarnos y se leyeron a fondo los más graves. De RSCode son l
 | 🟡 | El panel de Antigravity o Codex queda en blanco | RSCode [#1432](https://github.com/rokartur/rscode/issues/1432), RSCode [#626](https://github.com/rokartur/rscode/issues/626), RSCode [#572](https://github.com/rokartur/rscode/issues/572) | El de Claude Code se dibuja, comprobado a mano; faltan Antigravity y Codex |
 | ⬜ | Chats que cargan código por partes se quedan esperando por CORS | RSCode [#1468](https://github.com/rokartur/rscode/issues/1468) | Probar una extensión con módulos cargados en diferido |
 | ⬜ | Con unas 60 extensiones, el proceso Bun usa 1 GB y todo se congela | RSCode [#971](https://github.com/rokartur/rscode/issues/971) | Prueba de carga con muchas extensiones |
-| ⬜ | Bun no arranca en procesadores antiguos | RSCode [#1086](https://github.com/rokartur/rscode/issues/1086) | Hay código para pasar a Node, pero nuestro servidor todavía no lo usa |
+| 🟡 | Bun no arranca en procesadores antiguos | RSCode [#1086](https://github.com/rokartur/rscode/issues/1086) | Se prueba antes de usarlo: si no arranca, se pasa a Node |
 | 🟡 | Iconos de extensiones y temas de iconos vacíos | SideX [#119](https://github.com/Sidenai/sidex/issues/119), RSCode [#859](https://github.com/rokartur/rscode/issues/859), RSCode [#620](https://github.com/rokartur/rscode/issues/620), RSCode [#1237](https://github.com/rokartur/rscode/issues/1237), RSCode [#1503](https://github.com/rokartur/rscode/issues/1503) | Tema de iconos correcto a mano; faltan los iconos de extensiones (probar Material Icon Theme) |
 | ⬜ | Botones de extensiones que no se ven o cuyo comando no existe | SideX [#95](https://github.com/Sidenai/sidex/issues/95), SideX [#96](https://github.com/Sidenai/sidex/issues/96), SideX [#83](https://github.com/Sidenai/sidex/issues/83) | El extension host es el original; probar GitLens |
 | ⬜ | Python: Pylance no arranca o el intérprete no cambia | RSCode [#1178](https://github.com/rokartur/rscode/issues/1178), RSCode [#1198](https://github.com/rokartur/rscode/issues/1198) | Pylance no está en Open VSX; probar Python con otra opción |

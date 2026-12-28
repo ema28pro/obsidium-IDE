@@ -1,4 +1,4 @@
-//! Lo que queda de RSCode para el extension host: arrancarlo en Bun o Node, que se cierre con la app y el pipe con el
+//! Lo que queda de RSCode para el extension host: elegir Node o Bun y arrancarlo, que se cierre con la app y el pipe con el
 //! que habla. El protocolo y los servicios los pone el workbench de VS Code.
 
 #[cfg(windows)]
@@ -49,141 +49,28 @@ impl BackgroundJob {
     }
 }
 
-/// The JavaScript runtime the extension host runs on. Node is the control for Bun.
+/// El programa de JavaScript que ejecuta las extensiones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runtime {
     Bun,
     Node,
 }
 
-struct Selected {
-    runtime: Runtime,
-    node: Option<PathBuf>,
-    warning: Option<String>,
-}
-
-/// El motor que trae el instalador, al lado del ejecutable.
-fn bundled_for(exe: &Path) -> Runtime {
-    let has = |name: &str| exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)).is_file();
-    if has("node") && !has("bun") { Runtime::Node } else { Runtime::Bun }
-}
-
-fn read_team_node(exe: &Path) -> Result<Option<PathBuf>, String> {
-    let file = exe.parent().unwrap_or(Path::new("")).join("node-del-equipo.txt");
-    if !file.is_file() {
-        return Ok(None);
-    }
-    let bytes = std::fs::read(&file).map_err(|error| format!("no se pudo leer {}: {error}", file.display()))?;
-    let decode_utf16 = |bytes: &[u8]| {
-        if bytes.len() % 2 != 0 {
-            return None;
-        }
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-        String::from_utf16(&units).ok()
-    };
-    let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        decode_utf16(rest)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        String::from_utf8(rest.to_vec()).ok()
-    } else if bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes.chunks_exact(2).any(|c| c[1] == 0) {
-        decode_utf16(&bytes)
-    } else {
-        String::from_utf8(bytes.to_vec()).ok()
-    };
-    let text = text.ok_or_else(|| format!("codificacion no valida en {}", file.display()))?;
-    let text = text.trim_start_matches('\u{feff}').trim();
-    let path = PathBuf::from(text);
-    if !path.is_absolute() {
-        return Err(format!("ruta no absoluta: {text}"));
-    }
-    if !path.is_file() {
-        return Err(format!("no existe: {}", path.display()));
-    }
-    Ok(Some(path))
-}
-
-/// Ejecuta el Node una vez con `-e`: x64 y version >= MIN_NODE_VERSION, sin ventana de consola.
-fn node_supported(exe: &Path) -> bool {
-    let mut command = Command::new(exe);
-    command.args(["-e", "process.stdout.write(process.arch+' '+process.versions.node)"]);
-    hide_console(&mut command);
-    command.output().is_ok_and(|output| {
-        if !output.status.success() {
-            return false;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut parts = text.split_whitespace();
-        parts.next() == Some("x64") && parts.next().and_then(parse_version).is_some_and(|version| version >= MIN_NODE_VERSION)
-    })
-}
-
-fn find_node_in_path(node_ok: &dyn Fn(&Path) -> bool, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let file = format!("node{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(path_env?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(&file))
-        .find(|candidate| candidate.is_file() && node_ok(candidate))
-}
-
-fn resolve_selection(exe: &Path, node_ok: &dyn Fn(&Path) -> bool, path_env: Option<&std::ffi::OsStr>) -> Selected {
-    let reason = match read_team_node(exe) {
-        Ok(None) => return Selected { runtime: bundled_for(exe), node: None, warning: None },
-        Ok(Some(path)) if node_ok(&path) => return Selected { runtime: Runtime::Node, node: Some(path), warning: None },
-        Ok(Some(path)) => format!("no es compatible (x64, Node 22.12+): {}", path.display()),
-        Err(reason) => reason,
-    };
-    if let Some(path) = find_node_in_path(node_ok, path_env) {
-        return Selected { runtime: Runtime::Node, node: Some(path), warning: None };
-    }
-    Selected {
-        runtime: Runtime::Bun,
-        node: None,
-        warning: Some(format!("node-del-equipo.txt no sirve ({reason}); no hay Node compatible en PATH; se usara Bun")),
-    }
-}
-
-fn current_selection() -> Option<&'static Selected> {
-    static SELECTED: OnceLock<Option<Selected>> = OnceLock::new();
-    SELECTED
-        .get_or_init(|| {
-            let exe = std::env::current_exe().ok()?;
-            let selected = resolve_selection(&exe, &node_supported, std::env::var_os("PATH").as_deref());
-            if let Some(warning) = &selected.warning {
-                eprintln!("[Extension Host] {warning}");
-            }
-            Some(selected)
-        })
-        .as_ref()
+#[derive(Debug, PartialEq, Eq)]
+pub struct Engine {
+    pub runtime: Runtime,
+    pub path: PathBuf,
 }
 
 impl Runtime {
-    /// Node si junto al ejecutable hay `node.exe` y no `bun.exe`; si no, Bun.
-    pub fn bundled() -> Self {
-        current_selection().map_or(Runtime::Bun, |selected| selected.runtime)
+    fn of(path: &Path) -> Self {
+        let bun = path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("bun"));
+        if bun { Runtime::Bun } else { Runtime::Node }
     }
 
-    pub fn bundled_for(exe: &Path) -> Self {
-        let selected = resolve_selection(exe, &node_supported, std::env::var_os("PATH").as_deref());
-        if let Some(warning) = &selected.warning {
-            eprintln!("[Extension Host] {warning}");
-        }
-        selected.runtime
-    }
-
-    /// El runtime elegido, o el del PATH si no hay uno incluido.
-    pub fn executable(self) -> PathBuf {
-        if self == Runtime::Node
-            && let Some(node) = current_selection().and_then(|selected| selected.node.as_ref())
-        {
-            return node.clone();
-        }
-        let name = match self {
-            Runtime::Bun => "bun",
-            Runtime::Node => "node",
-        };
-        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let bundled = std::env::current_exe().ok().map(|exe| exe.with_file_name(&file)).filter(|path| path.is_file());
-        bundled.unwrap_or_else(|| PathBuf::from(name))
+    fn file(self) -> String {
+        let name = if self == Runtime::Bun { "bun" } else { "node" };
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
     }
 
     pub fn runtime_args(self) -> &'static [&'static str] {
@@ -195,6 +82,57 @@ impl Runtime {
             Runtime::Node => &[],
         }
     }
+
+    /// Lo ejecuta una vez, sin ventana de consola: x64 y con la version minima. Las mismas que en `motores.ps1`.
+    /// Node 22.12 enables `require(esm)` by default, which Git needs for `file-type` (see `runtime_args`).
+    fn supported(self, exe: &Path) -> bool {
+        let (name, min) = if self == Runtime::Bun { ("bun", (1, 5, 0)) } else { ("node", (22, 12, 0)) };
+        let mut command = Command::new(exe);
+        command.args(["-p", &format!("process.arch+' '+process.versions.{name}")]);
+        hide_console(&mut command);
+        command.output().is_ok_and(|output| {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let version = text.trim().strip_prefix("x64 ").and_then(parse_version);
+            output.status.success() && version.is_some_and(|version| version >= min)
+        })
+    }
+}
+
+/// La ruta que dejo el instalador en `motor.txt`, en UTF-16 con BOM.
+fn chosen(exe: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(exe.with_file_name("motor.txt")).ok()?;
+    let units: Vec<u16> = bytes.strip_prefix(&[0xFF, 0xFE])?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    Some(PathBuf::from(String::from_utf16(&units).ok()?.trim())).filter(|path| path.is_absolute())
+}
+
+/// El elegido al instalar; si ya no esta, el que venga al lado del ejecutable y luego cualquiera del equipo, antes los
+/// del mismo tipo.
+fn choose(exe: &Path, dirs: &[PathBuf], supported: &dyn Fn(Runtime, &Path) -> bool) -> Option<Engine> {
+    let own = chosen(exe);
+    let order = match own.as_deref().map(Runtime::of) {
+        Some(Runtime::Bun) => [Runtime::Bun, Runtime::Node],
+        _ => [Runtime::Node, Runtime::Bun],
+    };
+    let installed = order.iter().flat_map(|runtime| dirs.iter().filter(|dir| dir.is_absolute()).map(move |dir| dir.join(runtime.file())));
+    own.into_iter()
+        .chain([exe.with_file_name(Runtime::Node.file())])
+        .chain(installed)
+        .map(|path| Engine { runtime: Runtime::of(&path), path })
+        .find(|engine| engine.path.is_file() && supported(engine.runtime, &engine.path))
+}
+
+/// Se busca una vez por ejecucion. `None`: no hay ni Node ni Bun que sirvan.
+pub fn engine() -> Option<&'static Engine> {
+    static ENGINE: OnceLock<Option<Engine>> = OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            // Recien instalados no estan en el PATH de lo que ya estaba abierto: tambien se mira donde se instalan.
+            let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+            dirs.extend(std::env::var_os("ProgramFiles").map(|dir| Path::new(&dir).join("nodejs")));
+            dirs.extend(std::env::var_os("USERPROFILE").map(|dir| Path::new(&dir).join(".bun").join("bin")));
+            choose(&std::env::current_exe().ok()?, &dirs, &Runtime::supported)
+        })
+        .as_ref()
 }
 
 /// The number at the start of a version ("22.12.0", with any suffix ignored).
@@ -205,86 +143,58 @@ fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
     Some((numbers.next()?, numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)))
 }
 
-/// Node 22.12 enables `require(esm)` by default, which Git needs for `file-type` (see `runtime_args`).
-const MIN_NODE_VERSION: (u32, u32, u32) = (22, 12, 0);
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn unique() -> u64 {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        NEXT.fetch_add(1, Ordering::Relaxed)
+    #[test]
+    fn elige_el_del_instalador_y_si_falta_otro() {
+        let root = std::env::temp_dir().join(format!("obsidium-motor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let create = |dir: &str, file: String| {
+            let path = root.join(dir).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let exe = create("app", "obsidium.exe".into());
+        let choose_path = {
+            let dirs = [PathBuf::from("relativa"), root.join("sistema")];
+            move |exe: &Path, old: &Path| choose(exe, &dirs, &|_, path| path != old).map(|engine| (engine.runtime, engine.path))
+        };
+        let none = Path::new("");
+        let write_choice = |path: &Path| {
+            let text = format!("\u{feff}{}\r\n", path.display());
+            std::fs::write(root.join("app").join("motor.txt"), text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+        };
+        assert_eq!(choose_path(&exe, none), None);
+
+        let bun = create("sistema", Runtime::Bun.file());
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Bun, bun.clone())));
+        let node = create("sistema", Runtime::Node.file());
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Node, node.clone())));
+        // Uno demasiado viejo no cuenta.
+        assert_eq!(choose_path(&exe, &node), Some((Runtime::Bun, bun.clone())));
+
+        let own = create("José", Runtime::Bun.file());
+        write_choice(&own);
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Bun, own.clone())));
+        // Si desaparece, antes otro del mismo tipo.
+        std::fs::remove_file(&own).unwrap();
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Bun, bun)));
+        write_choice(Path::new("node.exe"));
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Node, node)));
+
+        let beside = create("app", Runtime::Node.file());
+        assert_eq!(choose_path(&exe, none), Some((Runtime::Node, beside)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn lee_node_del_equipo_con_bom_y_tildes_y_ausente() {
-        let dir = std::env::temp_dir().join(format!("obsidium-equipo-{}-{}", std::process::id(), unique()));
-        std::fs::create_dir_all(dir.join("José")).unwrap();
-        let exe = dir.join(format!("obsidium{}", std::env::consts::EXE_SUFFIX));
-        assert_eq!(read_team_node(&exe).unwrap(), None);
-        let node = dir.join("José").join(format!("node{}", std::env::consts::EXE_SUFFIX));
-        std::fs::write(&node, b"").unwrap();
-        let mut bytes = vec![0xFF, 0xFE];
-        bytes.extend(node.to_string_lossy().encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(dir.join("node-del-equipo.txt"), &bytes).unwrap();
-        assert_eq!(read_team_node(&exe).unwrap(), Some(node.clone()));
-        std::fs::write(dir.join("node-del-equipo.txt"), format!("\u{feff}{}\r\n", node.display())).unwrap();
-        assert_eq!(read_team_node(&exe).unwrap(), Some(node));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn rechaza_ruta_relativa_y_elige_entre_equipo_path_y_bun() {
-        let dir = std::env::temp_dir().join(format!("obsidium-eleccion-{}-{}", std::process::id(), unique()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("obsidium.exe");
-        std::fs::write(dir.join("node-del-equipo.txt"), "node.exe").unwrap();
-        assert!(read_team_node(&exe).unwrap_err().contains("no absoluta"));
-
-        let team = dir.join("team-node.exe");
-        std::fs::write(&team, b"").unwrap();
-        std::fs::write(dir.join("node-del-equipo.txt"), team.to_string_lossy().as_bytes()).unwrap();
-        let by_team = resolve_selection(&exe, &|p| p == team.as_path(), None);
-        assert_eq!(by_team.runtime, Runtime::Node);
-        assert_eq!(by_team.node.as_deref(), Some(team.as_path()));
-        assert!(by_team.warning.is_none());
-
-        let pathdir = dir.join("path");
-        std::fs::create_dir_all(&pathdir).unwrap();
-        let pathnode = pathdir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
-        std::fs::write(&pathnode, b"").unwrap();
-        let path_env = std::env::join_paths([&pathdir]).unwrap();
-        let by_path = resolve_selection(&exe, &|p| p == pathnode.as_path(), Some(path_env.as_os_str()));
-        assert_eq!(by_path.runtime, Runtime::Node);
-        assert_eq!(by_path.node.as_deref(), Some(pathnode.as_path()));
-
-        let bun = resolve_selection(&exe, &|_| false, Some(path_env.as_os_str()));
-        assert_eq!(bun.runtime, Runtime::Bun);
-        assert!(bun.node.is_none());
-        assert!(bun.warning.unwrap().contains("no es compatible"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn bundled_selects_node_only_when_node_exists_without_bun() {
-        let dir = std::env::temp_dir().join(format!("obsidium-bundled-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join(format!("obsidium{}", std::env::consts::EXE_SUFFIX));
-        let bun = dir.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
-        let node = dir.join(format!("node{}", std::env::consts::EXE_SUFFIX));
-
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
-        std::fs::write(&node, b"").unwrap();
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Node);
-        std::fs::write(&bun, b"").unwrap();
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
-        std::fs::remove_file(&node).unwrap();
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
-        assert_eq!(Runtime::Node.runtime_args(), &[] as &[&str]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn compara_versiones() {
+        assert_eq!(parse_version("22.12.0"), Some((22, 12, 0)));
+        assert_eq!(parse_version("1.5.1-canary.3"), Some((1, 5, 1)));
+        assert!(parse_version("1.10.0") > parse_version("1.5.0"));
+        assert_eq!(parse_version(""), None);
     }
 }

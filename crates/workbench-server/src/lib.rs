@@ -23,6 +23,9 @@ mod trash;
 pub mod value;
 pub mod ws;
 
+/// El Node o el Bun que ejecuta las extensiones, si hay alguno.
+pub use exthost::engine;
+
 use channel::Channel;
 use environment::{Environment, Fixed};
 use serde_json::{Value as Json, json};

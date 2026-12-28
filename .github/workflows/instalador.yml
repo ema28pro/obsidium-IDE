@@ -191,31 +191,39 @@ jobs:
             out-exthost
           key: ${{ steps.interfaz.outputs.cache-primary-key }}
 
-      - name: Reunir Bun y las licencias
+      # Node y los fondos del chat solo van en el instalador sin internet y en la version sin instalar.
+      - name: Reunir Node, los fondos del chat y las licencias
         run: |
-          mkdir -p out-bun out-licencias
-          cp "$(cygpath -u "$(bun -p process.execPath)")" out-bun/bun.exe
+          mkdir -p out-node out-licencias
+          node="$(dirname "$(cygpath -u "$(node -p process.execPath)")")"
+          cp "$node/node.exe" "$node/LICENSE" out-node/
+          powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/motores.ps1 fondos out-fondos
           cp LICENSE NOTICE.txt out-licencias/
           cp vscode/LICENSE.txt out-licencias/vscode-LICENSE.txt
           cp vscode/ThirdPartyNotices.txt out-licencias/vscode-ThirdPartyNotices.txt
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/oven-sh/bun/bun-v$BUN_VERSION/LICENSE.md" -o out-licencias/bun-LICENSE.md
-          du -sm out-workbench out-exthost out-bun
+          du -sm out-*
 
       # "Fat LTO" solo aqui: en una PC normal alarga mucho cada compilacion.
-      - name: Compilar y crear el instalador
+      - name: Compilar y crear los instaladores
         env:
           CARGO_PROFILE_RELEASE_LTO: fat
         run: |
           npm version "$VERSION" --no-git-tag-version --allow-same-version
-          npx tauri build --bundles nsis --config src-tauri/tauri.instalador.conf.json -- --locked
+          mkdir -p entrega
+          normal=src-tauri/tauri.instalador.conf.json
+          npx tauri build --bundles nsis --config $normal -- --locked
+          mv target/release/bundle/nsis/*-setup.exe "entrega/Obsidium-$VERSION-instalador.exe"
+          npx tauri bundle --bundles nsis --config $normal --config src-tauri/tauri.sin-internet.conf.json
+          mv target/release/bundle/nsis/*-setup.exe "entrega/Obsidium-$VERSION-instalador-sin-internet.exe"
 
       - name: Preparar las descargas
         run: |
           mkdir -p entrega/Obsidium
-          cp target/release/bundle/nsis/*-setup.exe "entrega/Obsidium-$VERSION-instalador.exe"
-          cp -r target/release/obsidium.exe out-bun/bun.exe out-workbench entrega/Obsidium/
-          cp -r out-exthost out-licencias entrega/Obsidium/
-          mv entrega/Obsidium/out-licencias entrega/Obsidium/licencias
+          cp -r target/release/obsidium.exe out-node/node.exe out-workbench out-exthost entrega/Obsidium/
+          cp -r out-licencias entrega/Obsidium/licencias
+          cp out-node/LICENSE entrega/Obsidium/licencias/node-LICENSE.txt
+          fondos=entrega/Obsidium/out-workbench/out/vs/sessions/services/chatBackground/browser
+          mkdir -p $fondos && cp -r out-fondos $fondos/media
           (cd entrega && 7z a -mx=9 -bso0 "Obsidium-$VERSION-sin-instalar.7z" Obsidium && rm -rf Obsidium)
           (cd entrega && sha256sum * > SHA256SUMS.txt)
           ls -la entrega | tee -a "$GITHUB_STEP_SUMMARY"

@@ -51,9 +51,7 @@ New-Item -ItemType Directory -Force $SalidaDir | Out-Null
 $SalidaDir = (Resolve-Path $SalidaDir).Path
 
 if (-not $JsExe) {
-    $bunJunto = Join-Path (Split-Path $ObsidiumExe -Parent) 'bun.exe'
-    if (Test-Path $bunJunto) { $JsExe = $bunJunto }
-    elseif (Get-Command node -ErrorAction SilentlyContinue) { $JsExe = 'node' }
+    if (Get-Command node -ErrorAction SilentlyContinue) { $JsExe = 'node' }
     elseif (Get-Command bun -ErrorAction SilentlyContinue) { $JsExe = 'bun' }
     else { throw 'No se encontro bun ni node para ejecutar confiar.mjs' }
 }
