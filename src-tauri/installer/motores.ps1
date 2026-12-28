@@ -17,7 +17,13 @@ $motores = [ordered]@{
 }
 
 function Get-Verificado([string]$Url, [string]$Archivo, [string]$Sha256) {
-    (New-Object Net.WebClient).DownloadFile($Url, $Archivo)
+    # Un corte de la red o del servidor suele durar segundos.
+    foreach ($espera in 2, 5, 15, 0) {
+        try { (New-Object Net.WebClient).DownloadFile($Url, $Archivo); break } catch {
+            if (-not $espera) { throw "No se pudo descargar ${Url}: $($_.Exception.GetBaseException().Message)" }
+            Start-Sleep $espera
+        }
+    }
     $huella = (Get-FileHash $Archivo -Algorithm SHA256).Hash
     if ($huella -ne $Sha256) { Remove-Item $Archivo; throw "$Url no es el archivo esperado (SHA-256 $huella)" }
 }
