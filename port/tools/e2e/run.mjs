@@ -29,6 +29,7 @@ import { builtinPanel, copilotPanel, disableAll, themePack } from './scenarios/b
 import { copilotCompletionsOnly, copilotModeEntries, copilotSuggestion } from './scenarios/copilot-mode.mjs';
 import { webHostIdle, webHostNeeded } from './scenarios/web-extension-host.mjs';
 import { jsonLanguage } from './scenarios/json.mjs';
+import { frameworks, typescript7 } from './scenarios/typescript.mjs';
 import { realExtensionScenarios } from './scenarios/real-extensions.mjs';
 
 const TIMEOUT_MS = 60_000;
@@ -66,6 +67,7 @@ const ALL_SCENARIOS = [
   longLineJson,
   settingsAndKeybindings,
   builtinActivation, jsonLanguage,
+  typescript7, ...frameworks,
   webHostIdle,
   webHostNeeded,
   builtinPanel,

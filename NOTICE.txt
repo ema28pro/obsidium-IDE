@@ -20,6 +20,8 @@ sus licencias:
    - Copyright (c) Microsoft Corporation. Véase ThirdPartyNotices del upstream.
    - `out-workbench/` contiene el workbench web y las extensiones integradas del
      mismo árbol, con el servidor de TypeScript (Apache-2.0).
+   - La extensión de TypeScript incluye TypeScript 7 sin modificar (Apache-2.0), con
+     su licencia y su NOTICE al lado.
    - `crates/json-language` es el servidor de JSON de VS Code pasado a Rust: extensión `json-language-features`,
      `vscode-json-languageservice` y `jsonc-parser`.
    - Los guiones de `crates/workbench-server/src/terminal_channel/scripts` son los de VS Code sin modificar. Incluyen

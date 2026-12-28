@@ -114,6 +114,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
   abrir otro repositorio y clic derecho para quitarlo de la lista. Si no preparas archivos, el commit los incluye
   todos (`git.enableSmartCommit`). Los cambios, las ramas y el historial los lee el servidor en Rust; para guardar,
   subir y bajar se usa tu Git.
+- **TypeScript 7:** viene activado y usa mucha menos memoria. Con extensiones como Vue o Svelte se usa TypeScript 6 sin tocar
+  nada. TypeScript 7 aún no tiene refactorizaciones, como extraer una función: si las necesitas, `Ctrl+Shift+P` y **TypeScript:
+  Stop Using TypeScript 7**.
 - **Ajustes en archivos:** `settings.json`, atajos y fragmentos están en `%APPDATA%\com.fixerr.obsidium\workbench\User`, como en
   VS Code. Puedes copiarlos a otro equipo o editarlos con otro programa.
 - **Abrir con Obsidium:** clic derecho en una carpeta o un archivo; en Windows 11, dentro de *Mostrar más opciones*. Si
