@@ -167,15 +167,19 @@ await nls.finalize(out, [workbench, workers].flatMap(result => Object.keys(resul
 // --- Recursos que se cargan por URL
 const copy = (from, to) => { mkdirSync(dirname(to), { recursive: true }); cpSync(realpathSync(from), to, { recursive: true, dereference: true }); };
 for (const pattern of [
-	'vs/editor/common/languages/{highlights,injections}/*.scm',
+	'vs/editor/common/languages/highlights/*.scm',
+	'vs/editor/common/languages/injections/*.scm',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.{html,js}',
 	'vs/platform/accessibilitySignal/browser/media/*.mp3',
 	'vs/workbench/contrib/extensions/browser/media/*.{svg,png}',
-	'vs/workbench/services/extensionManagement/common/media/*.{svg,png}',
 	'vs/workbench/contrib/welcomeGettingStarted/common/media/**/*.{svg,png}',
 ]) {
-	for (const file of globSync(pattern, { cwd: join(src, 'src') })) {
+	const files = globSync(pattern, { cwd: join(src, 'src') });
+	if (!files.length) {
+		throw new Error(`Falta en obsidium-vscode: src/${pattern}`);
+	}
+	for (const file of files) {
 		copy(join(src, 'src', file), join(out, file));
 	}
 }
