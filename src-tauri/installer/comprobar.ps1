@@ -1,34 +1,61 @@
-# Instala en silencio, abre Obsidium como lo haria el acceso directo y comprueba que sirve la interfaz
-# y arranca el motor de extensiones con los archivos instalados. Lo hace dos veces: por defecto (Bun) y con Node
-# sin Copilot ni Mermaid, desinstalando en silencio entre medias para comprobar que no queda nada.
+# Instala en silencio, abre Obsidium como lo haria el acceso directo y comprueba que sirve la interfaz y arranca el motor
+# de extensiones con los archivos instalados. Lo repite con cada instalador y cada motor: el que ya hay en el equipo, el
+# que se instala y el incluido. Entre medias desinstala y comprueba que no queda nada de Obsidium y que el motor sigue.
+# Solo para GitHub Actions: quita el Node de la maquina.
+# -Solo limita las pruebas a las que lleven ese texto en el nombre.
+param([string]$Solo)
 $ErrorActionPreference = 'Stop'
-$setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-if (-not $setup) { throw 'No se encontro el instalador en target/release/bundle/nsis' }
+if (-not $env:GITHUB_ACTIONS) { throw 'Solo para GitHub Actions: instala y desinstala Node, Bun y Obsidium' }
+$normal = (Get-Item entrega/*-instalador.exe).FullName
+$sinInternet = (Get-Item entrega/*-instalador-sin-internet.exe).FullName
 $dir = "$env:LOCALAPPDATA\Obsidium"
-$hidden = 'out-workbench', 'out-exthost', 'vscode'
-New-Item -ItemType Directory -Force entrega | Out-Null
+$fondos = 'out-workbench\out\vs\sessions\services\chatBackground\browser\media\koi-dark.webp'
+$hidden = 'out-workbench', 'out-exthost', 'out-node', 'out-fondos', 'vscode'
+
+# Ejecuta un programa con un tiempo limite; si se agota, dice que quedo abierto y lo cierra. No espera, como haria
+# `Start-Process -Wait`, a lo que ese programa deje en marcha.
+function Invoke-Programa([string]$Exe, [string[]]$Argumentos, [int]$Segundos = 240) {
+    $opciones = if ($Argumentos) { @{ ArgumentList = $Argumentos } } else { @{} }
+    $run = Start-Process $Exe -PassThru -NoNewWindow @opciones
+    $null = $run.Handle
+    if ($run.WaitForExit($Segundos * 1000)) { return $run.ExitCode }
+    $todos = Get-CimInstance Win32_Process
+    $hijos = @($todos | Where-Object ProcessId -eq $run.Id)
+    for ($i = 0; $i -lt $hijos.Count; $i++) { $hijos += @($todos | Where-Object ParentProcessId -eq $hijos[$i].ProcessId) }
+    Save-Pantalla
+    $hijos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    throw "$(Split-Path $Exe -Leaf) no termino en $Segundos s. Abiertos: $(($hijos | ForEach-Object { "$($_.Name) $($_.CommandLine)" }) -join ' || ')"
+}
+
+function Save-Pantalla {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $area = [Windows.Forms.SystemInformation]::VirtualScreen
+        $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
+        [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        $image.Save("$PWD\entrega\pantalla.png")
+    } catch { Write-Host "Sin captura de pantalla: $_" }
+}
 
 function Test-Instalacion {
     param(
+        [string]$Instalador = $normal,
         [string[]]$InstallerArgs,
-        [string]$Motor,
-        [string]$MotorRuta = '',
-        [string]$NodeEquipo = '',
+        [string]$MotorRuta,
         [string[]]$Presentes,
         [string[]]$Ausentes,
         [hashtable]$Registro,
         [string]$Captura,
         [switch]$VerificarImportar
     )
-    if (-not $MotorRuta) { $MotorRuta = "$dir\$Motor" }
-    $run = Start-Process $setup.FullName -ArgumentList $InstallerArgs -Wait -PassThru
-    if ($run.ExitCode) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $($run.ExitCode)" }
+    Remove-Item "$env:TEMP\obsidium-instalador.log" -ErrorAction SilentlyContinue
+    $codigo = Invoke-Programa $Instalador $InstallerArgs
+    if ($codigo) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $codigo" }
 
     foreach ($file in $Presentes) {
         if (-not (Test-Path "$dir\$file")) {
-            $motivo = Get-Content "$env:TEMP\obsidium-node.log" -Raw -ErrorAction SilentlyContinue
-            $opciones = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue | Select-Object Motor, Copilot, Mermaid
-            throw "Falta $file en $dir. Opciones: $opciones. Descarga de Node: $motivo"
+            $opciones = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue | Select-Object Motor, Copilot, Mermaid, Fondos
+            throw "Falta $file en $dir. Opciones: $opciones"
         }
     }
     foreach ($file in $Ausentes) {
@@ -38,9 +65,11 @@ function Test-Instalacion {
         if (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\$clase\shell\Obsidium\command")) { throw "Falta `"Abrir con Obsidium`" en $clase" }
     }
     if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\obsidium.cmd")) { throw 'Falta el comando obsidium' }
-    if ($NodeEquipo) {
-        $ruta = ([IO.File]::ReadAllText("$dir\node-del-equipo.txt") -replace '^\uFEFF', '').Trim()
-        if ($ruta -ne $NodeEquipo) { throw "node-del-equipo.txt = '$ruta', esperado '$NodeEquipo'" }
+    $incluido = $MotorRuta -eq "$dir\node.exe"
+    if ($incluido -eq (Test-Path "$dir\motor.txt")) { throw "motor.txt solo debe estar si el motor no es el incluido ($MotorRuta)" }
+    if (-not $incluido) {
+        $ruta = [IO.File]::ReadAllText("$dir\motor.txt").Trim()
+        if ($ruta -ne $MotorRuta) { throw "motor.txt = '$ruta', esperado '$MotorRuta'" }
     }
 
     $reg = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador'
@@ -61,14 +90,13 @@ function Test-Instalacion {
         for ($i = 0; $i -lt 90 -and -not $proc; $i++) {
             Start-Sleep 1
             if ($app.HasExited) { throw "Obsidium se cerro con codigo $($app.ExitCode)" }
-            # Obsidium lanza antes ese mismo Node un instante para mirar su version: ese proceso no es el motor.
-            $proc = Get-CimInstance Win32_Process -Filter "Name='$Motor'" | Where-Object { $_.ExecutablePath -eq $MotorRuta -and $_.CommandLine -like '*--type=extensionHost*' }
+            # Obsidium lanza antes ese mismo motor un instante para mirar su version: ese proceso no es el motor.
+            $proc = Get-CimInstance Win32_Process -Filter "Name='$(Split-Path $MotorRuta -Leaf)'" | Where-Object { $_.ExecutablePath -eq $MotorRuta -and $_.CommandLine -like '*--type=extensionHost*' }
         }
         if (-not $proc) { throw "El motor de extensiones ($MotorRuta) no arranco en 90 s" }
         $mjsArgs = @('src-tauri/installer/comprobar.mjs', '9333', $Captura)
         if ($VerificarImportar) { $mjsArgs += '3' }
-        & $MotorRuta @mjsArgs
-        if ($LASTEXITCODE) { throw 'La interfaz no termino de cargar' }
+        if (Invoke-Programa $MotorRuta $mjsArgs) { throw 'La interfaz no termino de cargar' }
         if (-not (Get-Process -Id $proc[0].ProcessId -ErrorAction SilentlyContinue)) { throw "El motor de extensiones ($MotorRuta) se cerro solo" }
         if ($VerificarImportar) {
             $extRoot = "$env:APPDATA\com.fixerr.obsidium\workbench\extensions"
@@ -93,13 +121,7 @@ function Test-Instalacion {
         $lines | Set-Content entrega/diagnostico.txt
         $browser = $lines | Where-Object { $_ -like 'msedgewebview2*' -and $_ -notlike '*--type=*' } | Select-Object -First 1
         "::error title=Diagnostico::procesos=$(@($lines).Count) puerto=$($browser -like '*remote-debugging-port*') ventana='$((Get-Process -Id $app.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
-        try {
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $area = [Windows.Forms.SystemInformation]::VirtualScreen
-            $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
-            [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
-            $image.Save("$PWD\entrega\pantalla.png")
-        } catch { "Sin captura de pantalla: $_" }
+        Save-Pantalla
         throw
     } finally {
         Remove-Item $policy -Recurse -ErrorAction SilentlyContinue
@@ -113,8 +135,8 @@ function Test-Instalacion {
 }
 
 function Desinstalar-Y-Comprobar {
-    $un = Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
-    if ($un.ExitCode) { throw "El desinstalador termino con codigo $($un.ExitCode)" }
+    $codigo = Invoke-Programa "$dir\uninstall.exe" '/S'
+    if ($codigo) { throw "El desinstalador termino con codigo $codigo" }
     # NSIS copia uninstall.exe a TEMP para poder borrarse y terminar la limpieza despues de salir el primer proceso.
     $restos = @(
         $dir,
@@ -172,70 +194,110 @@ function Con-Importacion {
 
 # Cada paso se prueba aunque falle el anterior; los fallos salen como avisos de GitHub.
 $script:fallos = 0
-function Probar([string]$Nombre, [scriptblock]$Paso) {
+function Probar([string]$Nombre, [scriptblock]$Paso, [switch]$Siempre) {
+    if (-not $Siempre -and $Nombre -notlike "*$Solo*") { return }
+    "$(Get-Date -Format HH:mm:ss) $Nombre"
     try { & $Paso } catch {
         $script:fallos++
-        "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
+        $motivo = Get-Content "$env:TEMP\obsidium-instalador.log" -Raw -ErrorAction SilentlyContinue
+        "::error title=$Nombre::$("$_. $motivo" -replace '\s+', ' ')"
     }
 }
 
-Probar 'Instalacion normal' { Test-Instalacion `
-    -InstallerArgs @('/S') `
-    -Motor 'bun.exe' `
-    -Presentes @('obsidium.exe', 'bun.exe', 'out-workbench\product.json', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-    -Ausentes @('node.exe', 'node-del-equipo.txt') `
-    -Registro @{ Motor = 'bun'; Copilot = '1'; Mermaid = '1' } `
-    -Captura 'entrega/captura.png' }
+$base = 'obsidium.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias'
+$opcionales = 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features'
 
-Probar 'Desinstalacion' { Desinstalar-Y-Comprobar }
-
-Probar 'Instalacion con Node del equipo' {
-    $teamNode = (& where.exe '$PATH:node.exe' 2>$null) | Where-Object { $_ } | Select-Object -First 1
-    if (-not $teamNode) { throw 'No hay Node en PATH para probar el Node del equipo' }
-    $teamNode = (Get-Item $teamNode).FullName
-    Con-Importacion -Argumentos @($teamNode) -Paso {
-        param($teamNode)
+Probar 'Con el Node del equipo' {
+    $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    Con-Importacion -Argumentos @($node) -Paso {
+        param($node)
         Test-Instalacion `
-            -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
-            -Motor 'node.exe' `
-            -MotorRuta $teamNode `
-            -NodeEquipo $teamNode `
-            -Presentes @('obsidium.exe', 'node-del-equipo.txt', 'bun.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-            -Ausentes @('node.exe', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
+            -InstallerArgs @('/S', '/COPILOT=0', '/MERMAID=0', '/FONDOS=1', '/IMPORTAR=VSCodium') `
+            -MotorRuta $node `
+            -Presentes $base `
+            -Ausentes (@('node.exe', 'bun.exe', $fondos) + $opcionales) `
             -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
             -Captura 'entrega/captura-node-equipo.png' `
             -VerificarImportar
     }
+    if (-not (Test-Path $node)) { throw 'El Node del equipo ha desaparecido' }
+}
+Probar 'Desinstalar tras el Node del equipo' { Desinstalar-Y-Comprobar }
+
+# Desde aqui la maquina no tiene ni Node ni Bun donde se buscan.
+$aparte = "$env:SystemDrive\Mi Node"
+Probar 'Quitar los motores' -Siempre {
+    # Queda una copia fuera del PATH, para la prueba en la que se indica la ruta.
+    New-Item -ItemType Directory -Force $aparte | Out-Null
+    Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source $aparte
+    $claves = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    Get-ItemProperty $claves | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Node.js' } | ForEach-Object {
+        $null = Invoke-Programa msiexec.exe '/x', $_.PSChildName, '/qn', '/norestart'
+    }
+    $env:PATH = (@($env:PATH -split ';') | Where-Object { $_ -and -not (Test-Path "$_\node.exe") -and -not (Test-Path "$_\bun.exe") }) -join ';'
+    Remove-Item "$env:USERPROFILE\.bun" -Recurse -Force -ErrorAction SilentlyContinue
+    $null = Invoke-Programa powershell.exe '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'src-tauri/installer/motores.ps1', 'buscar', "`"$env:TEMP\motores.ini`""
+    $quedan = Get-Content "$env:TEMP\motores.ini" | Where-Object { $_ -match '^ruta=.' }
+    if ($quedan) { throw "Todavia queda un motor: $quedan" }
 }
 
-Probar 'Desinstalacion tras Node del equipo' { Desinstalar-Y-Comprobar }
+Probar 'Sin internet' { Test-Instalacion `
+    -Instalador $sinInternet `
+    -InstallerArgs @('/S', '/FONDOS=1') `
+    -MotorRuta "$dir\node.exe" `
+    -Presentes ($base + $opcionales + $fondos + 'node.exe' + 'licencias\node-LICENSE.txt') `
+    -Ausentes @('bun.exe') `
+    -Registro @{ Motor = 'incluido'; Copilot = '1'; Mermaid = '1'; Fondos = '1' } `
+    -Captura 'entrega/captura-sin-internet.png' }
+Probar 'Desinstalar tras el de sin internet' { Desinstalar-Y-Comprobar }
 
-Probar 'Instalacion con Node descargado' {
-    $pathOriginal = $env:PATH
-    $registro = @{}
-    foreach ($clave in 'HKLM:\SOFTWARE\Node.js', 'HKLM:\SOFTWARE\WOW6432Node\Node.js') {
-        if (Test-Path $clave) {
-            $valor = (Get-ItemProperty $clave -ErrorAction SilentlyContinue).InstallPath
-            if ($null -ne $valor) { $registro[$clave] = $valor }
-        }
+Probar 'Con la ruta indicada' {
+    $prueba = @{
+        MotorRuta = "$aparte\node.exe"
+        Presentes = $base + $opcionales
+        Ausentes = 'node.exe', 'bun.exe', $fondos
+        Registro = @{ Motor = 'node'; Ruta = "$aparte\node.exe" }
+        Captura = 'entrega/captura-ruta.png'
     }
+    Test-Instalacion @prueba -InstallerArgs @('/S', "/MOTOR_RUTA=`"$aparte\node.exe`"")
+    # Al instalar encima sin decir nada, la recuerda.
+    Test-Instalacion @prueba -InstallerArgs @('/S')
+    Desinstalar-Y-Comprobar
+}
+
+Probar 'Instalando Bun' {
+    $bun = "$env:USERPROFILE\.bun\bin\bun.exe"
+    Test-Instalacion `
+        -InstallerArgs @('/S', '/MOTOR=bun', '/FONDOS=1') `
+        -MotorRuta $bun `
+        -Presentes ($base + $opcionales + $fondos) `
+        -Ausentes @('node.exe', 'bun.exe') `
+        -Registro @{ Motor = 'bun'; Copilot = '1'; Mermaid = '1'; Fondos = '1' } `
+        -Captura 'entrega/captura-bun.png'
+    Desinstalar-Y-Comprobar
+    if (-not (Test-Path $bun)) { throw 'Desinstalar Obsidium ha quitado Bun' }
+}
+
+Probar 'Instalando Node' {
+    $node = "$env:ProgramFiles\nodejs\node.exe"
+    Test-Instalacion `
+        -InstallerArgs @('/S', '/MOTOR=node') `
+        -MotorRuta $node `
+        -Presentes ($base + $opcionales) `
+        -Ausentes @('node.exe', 'bun.exe', $fondos) `
+        -Registro @{ Motor = 'node'; Fondos = '0' } `
+        -Captura 'entrega/captura-node.png'
+    # El motor elegido desaparece: Obsidium debe seguir con el otro.
+    Remove-Item $node
+    $app = Start-Process "$dir\obsidium.exe" -PassThru
     try {
-        foreach ($clave in $registro.Keys) { Remove-ItemProperty $clave -Name InstallPath -ErrorAction SilentlyContinue }
-        $env:PATH = (@($pathOriginal -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'node.exe')) }) -join ';'
-        Con-Importacion -Paso {
-            Test-Instalacion `
-                -InstallerArgs @('/S', '/MOTOR=node', '/COPILOT=0', '/MERMAID=0', '/IMPORTAR=VSCodium') `
-                -Motor 'node.exe' `
-                -Presentes @('obsidium.exe', 'node.exe', 'out-workbench\product.json', 'out-exthost\bootstrap-exthost.js', 'out-exthost\node_modules', 'licencias') `
-                -Ausentes @('bun.exe', 'node-del-equipo.txt', 'out-workbench\extensions\copilot', 'out-workbench\extensions\mermaid-markdown-features') `
-                -Registro @{ Motor = 'node'; Copilot = '0'; Mermaid = '0'; Importar = 'VSCodium|1|1' } `
-                -Captura 'entrega/captura-node.png' `
-                -VerificarImportar
+        for ($i = 0; $i -lt 60 -and -not $otro; $i++) {
+            Start-Sleep 1
+            $otro = Get-CimInstance Win32_Process -Filter "Name='bun.exe'" | Where-Object { $_.CommandLine -like '*--type=extensionHost*' }
         }
-    } finally {
-        $env:PATH = $pathOriginal
-        foreach ($clave in $registro.Keys) { Set-ItemProperty $clave -Name InstallPath -Value $registro[$clave] }
-    }
+        if (-not $otro) { throw 'Sin el Node elegido no uso Bun' }
+    } finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
+    Desinstalar-Y-Comprobar
 }
 
 if ($script:fallos) { exit 1 }

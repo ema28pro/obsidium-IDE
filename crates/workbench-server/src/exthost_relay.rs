@@ -387,15 +387,15 @@ fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, Backgr
     let cwd = host_cwd(data_dir)?;
     // Con otra carpeta de trabajo, las rutas relativas dejarian de apuntar al mismo sitio.
     let entry = std::path::absolute(entry)?;
-    let runtime = Runtime::bundled();
+    let engine = exthost::engine().ok_or_else(|| io::Error::new(ErrorKind::NotFound, "no hay Node.js ni Bun que sirvan"))?;
     let preload = if needs_file_root_preload(&entry) {
         Some(write_preload(&cwd)?)
     } else {
         None
     };
-    let mut command = Command::new(runtime.executable());
+    let mut command = Command::new(&engine.path);
     command.current_dir(&cwd);
-    command.args(spawn_args(runtime, &entry, preload.as_deref()));
+    command.args(spawn_args(engine.runtime, &entry, preload.as_deref()));
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -411,6 +411,10 @@ fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, Backgr
         .env("VSCODE_EXTHOST_IPC_HOOK", pipe)
         .env("VSCODE_HANDLES_UNCAUGHT_ERRORS", "true")
         .env("DO_NOT_TRACK", "1");
+    // La extension de JSON arranca este programa como servidor.
+    if let Ok(program) = std::env::current_exe() {
+        command.env("OBSIDIUM_JSON_SERVER", program);
+    }
     BackgroundJob::spawn_host(&mut command)
 }
 
@@ -436,19 +440,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seleccion_y_argumentos_por_motor() {
-        let dir = tempfile::tempdir().unwrap();
-        let suffix = std::env::consts::EXE_SUFFIX;
-        let exe = dir.path().join(format!("obsidium{suffix}"));
-        let bun = dir.path().join(format!("bun{suffix}"));
-        let node = dir.path().join(format!("node{suffix}"));
-
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
-        std::fs::write(&node, b"").unwrap();
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Node);
-        std::fs::write(&bun, b"").unwrap();
-        assert_eq!(Runtime::bundled_for(&exe), Runtime::Bun);
-
+    fn argumentos_por_motor() {
         #[cfg(windows)]
         let (entry, preload, expected_url) = (
             Path::new(r"C:\app\out-exthost\bootstrap-exthost.js"),

@@ -13,7 +13,7 @@ fn split_utf8_is_preserved() {
 
 #[test]
 fn malformed_calls_return_errors() {
-    let channel = TerminalChannel::new("test");
+    let channel = TerminalChannel::new("test", &std::env::temp_dir().join("obsidium-pruebas"));
     assert!(channel.call("$start", Value::Array(vec![Value::Int(999)])).is_err());
     assert!(channel.call("$notACommand", Value::Undefined).is_err());
 }
@@ -28,7 +28,7 @@ struct Session {
 #[cfg(windows)]
 impl Session {
     fn new() -> Self {
-        let channel = TerminalChannel::new("test");
+        let channel = TerminalChannel::new("test", &std::env::temp_dir().join("obsidium-pruebas"));
         let (tx, events) = mpsc::channel();
         let subscriptions = ["$onProcessDataEvent", "$onProcessExitEvent"].map(|name| {
             let tx = tx.clone();
@@ -120,4 +120,43 @@ fn recargar_la_ventana_recupera_el_terminal() {
     assert!(replay["event"]["events"][0]["data"].as_str().unwrap().contains("marca"));
     session.call("$shutdown", vec![Value::Int(id), Value::Json(json!(true))]);
     session.wait("$onProcessExitEvent", |_| true);
+}
+
+#[test]
+fn powershell_y_bash_cargan_la_integracion() {
+    let folder = Path::new("/guiones");
+    let on = json!({ "shellIntegration": { "enabled": true, "nonce": "n" } });
+    let inject = |shell: &str, args: &[&str], launch: Json, options: &Json| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let mut env = HashMap::new();
+        let injected = shell_integration::inject(shell, &args, launch.as_object().unwrap(), options, Some(folder), &mut env);
+        (injected, env)
+    };
+    let (args, env) = inject("pwsh.exe", &["-NoLogo"], json!({}), &on);
+    assert_eq!(args.unwrap()[..2], ["-noexit", "-command"]);
+    assert_eq!((env["VSCODE_INJECTION"].as_str(), env["VSCODE_NONCE"].as_str()), ("1", "n"));
+    let (args, env) = inject("bash.exe", &["--login", "-i"], json!({}), &on);
+    assert_eq!(args.unwrap()[0], "--init-file");
+    assert_eq!(env["VSCODE_SHELL_LOGIN"], "1");
+    assert_eq!(inject("pwsh.exe", &["-File", "a.ps1"], json!({}), &on).0, Err("unsupportedArgs"));
+    assert_eq!(inject("bash.exe", &["-c", "ls"], json!({}), &on).0, Err("unsupportedArgs"));
+    assert_eq!(inject("cmd.exe", &[], json!({}), &on).0, Err("unsupportedShell"));
+    assert_eq!(inject("pwsh.exe", &[], json!({ "isFeatureTerminal": true }), &on).0, Err("featureTerminal"));
+    assert_eq!(inject("pwsh.exe", &[], json!({}), &json!({})).0, Err("injectionSettingDisabled"));
+}
+
+#[test]
+fn las_extensiones_cambian_las_variables() {
+    let mut env = HashMap::from([("PATH".to_owned(), "base".to_owned())]);
+    let collections = json!([
+        ["una.ext", [["PATH", { "value": "a;", "type": 3 }], ["NUEVA", { "value": "1", "type": 1 }]]],
+        ["otra.ext", [["PATH", { "value": "b;", "type": 3 }],
+            ["X", { "value": "c:d", "type": 1, "options": { "applyAtProcessCreation": false, "applyAtShellIntegration": true } }],
+            ["Y", { "value": "2", "type": 1, "scope": { "workspaceFolder": { "index": 1 } } }]]]
+    ]);
+    shell_integration::apply_collections(&mut env, &collections, &json!({ "index": 0 }));
+    assert_eq!(env["PATH"], "a;b;base");
+    assert_eq!(env["NUEVA"], "1");
+    assert_eq!(env["VSCODE_ENV_REPLACE"], "X=c\\x3ad");
+    assert!(!env.contains_key("X") && !env.contains_key("Y"));
 }

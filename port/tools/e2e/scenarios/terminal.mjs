@@ -149,7 +149,7 @@ export const terminalSurvives = {
       await ctx.sleep(200);
       const active = await ctx.ev(`document.activeElement ? document.activeElement.tagName + '.' + document.activeElement.className : 'none'`);
       ctx.note(`foco antes de ${filename}: ${active}`);
-      await typeChars(`sc ${filename} $PID`);
+      await typeChars(`Set-Content ${filename} $PID`);
       await ctx.sleep(100);
       await ctx.key('Enter', 'Enter', 13, 0, '\r');
       const p = path.join(ctx.wsDir, filename);
@@ -252,7 +252,7 @@ export const terminalReload = {
       await ctx.sleep(250);
       const active = await ctx.ev(`document.activeElement ? document.activeElement.tagName + '.' + document.activeElement.className : 'none'`);
       ctx.note(`foco antes de ${filename}: ${active}`);
-      await typeChars(`sc ${filename} $PID`);
+      await typeChars(`Set-Content ${filename} $PID`);
       await ctx.sleep(150);
       await ctx.key('Enter', 'Enter', 13, 0, '\r');
       const p = path.join(ctx.wsDir, filename);

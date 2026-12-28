@@ -68,7 +68,7 @@ export const reconnect = {
       if (!okClick) return null;
       await ctx.sleep(250);
       // Ruta completa: tras el proxy la autoridad no coincide y el terminal abre en la carpeta personal.
-      await typeChars(`sc '${path.join(ctx.wsDir, filename)}' $PID`);
+      await typeChars(`Set-Content '${path.join(ctx.wsDir, filename)}' $PID`);
       await ctx.sleep(150);
       await ctx.key('Enter', 'Enter', 13, 0, '\r');
       const p = path.join(ctx.wsDir, filename);
@@ -99,7 +99,7 @@ export const reconnect = {
     // Mismo terminal: escribe el PID de nuevo. Espera hasta 40 s a la reconexion.
     const okClick = await ctx.click(`([...document.querySelectorAll('.terminal-wrapper .xterm-screen, .terminal .xterm')].find(e => e.getBoundingClientRect().width > 50 && e.getBoundingClientRect().height > 20))`, 4000);
     await ctx.sleep(300);
-    await typeChars(`sc '${pid2Path}' $PID`);
+    await typeChars(`Set-Content '${pid2Path}' $PID`);
     await ctx.key('Enter', 'Enter', 13, 0, '\r');
     const pid2Ok = await ctx.until(() => fs.existsSync(pid2Path) && fs.statSync(pid2Path).size > 0, 30000, 300);
     const pid2 = pid2Ok ? fs.readFileSync(pid2Path, 'utf8').replace(/\0/g, '').trim() : null;

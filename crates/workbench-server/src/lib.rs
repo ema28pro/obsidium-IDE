@@ -23,12 +23,24 @@ mod trash;
 pub mod value;
 pub mod ws;
 
+/// El Node o el Bun que ejecuta las extensiones, si hay alguno.
+pub use exthost::engine;
+
 use channel::Channel;
 use environment::{Environment, Fixed};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Atiende como servidor de JSON si el programa se abrio para eso.
+pub fn serve_json() -> bool {
+    let asked = std::env::args_os().nth(1).is_some_and(|arg| arg == json_language::server::FLAG);
+    if asked {
+        json_language::server::run();
+    }
+    asked
+}
 
 /// Prepara el servidor completo con un token nuevo por arranque (workspace trust activo).
 pub fn bind(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir: PathBuf, port: u16) -> std::io::Result<server::Server> {
@@ -59,7 +71,7 @@ pub fn bind_with_trust(workbench_dir: PathBuf, exthost_entry: PathBuf, data_dir:
             let environment = Environment::new(authority, &app_root, &data_dir, &env_token);
             channels.insert("remoteextensionsenvironment".into(), Arc::new(environment));
             channels.insert("remoteFilesystem".into(), Arc::new(fs_channel::FsChannel::with_authority(authority)));
-            channels.insert("remoteterminal".into(), Arc::new(terminal_channel::TerminalChannel::new(authority)));
+            channels.insert("remoteterminal".into(), Arc::new(terminal_channel::TerminalChannel::new(authority, &data_dir)));
             let scanner = extensions_channel::ExtensionsScanner { builtin_dir: workbench_root.join("extensions"), user_dir: data_dir.join("extensions"), authority: authority.to_owned() };
             channels.insert("remoteExtensionsScanner".into(), Arc::new(scanner));
             let management = extension_management::ExtensionManagement::new(&data_dir.join("extensions"), &workbench_root.join("extensions"), authority);

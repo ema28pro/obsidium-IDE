@@ -38,8 +38,8 @@
 
 ## Por qué Obsidium
 
-VS Code lleva su propio navegador dentro. Obsidium usa el que ya trae Windows y pasa a Rust los archivos, la búsqueda
-y el terminal. La interfaz es la misma, y las extensiones se ejecutan en el mismo extension host.
+VS Code lleva su propio navegador dentro. Obsidium usa el que ya trae Windows y pasa a Rust los archivos, la búsqueda,
+el terminal y el servidor de JSON. La interfaz es la misma, y las extensiones se ejecutan en el mismo extension host.
 
 | | Obsidium | VS Code |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 - **Open VSX como tienda:** se buscan e instalan desde el panel de siempre.
 - **Recomendadas:** según los archivos que abres.
 - **Depurar JavaScript:** al abrir un archivo se ofrece instalar **JavaScript Debugger**. No viene incluido.
-- **Bun o Node:** eliges el motor que las ejecuta al instalar.
+- **Node o Bun:** eliges al instalar el motor que las ejecuta. Sirve el que ya tengas.
 - **Las de fábrica, a la vista:** están en el apartado **Built-in** del panel y se pueden desactivar.
   Los temas van juntos en una sola, que siempre está activa.
 - **Copilot:** es opcional al instalar y se desactiva desde el panel. Al apagarlo se van el chat y sus sugerencias; la cuenta de
@@ -144,7 +144,8 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 
 | Archivo | Para qué | Cómo |
 | --- | --- | --- |
-| `Obsidium-…-instalador.exe` | Uso normal | Se instala para tu usuario, sin permisos de administrador. |
+| `Obsidium-…-instalador.exe` | Uso normal | Se instala para tu usuario y usa el Node.js o el Bun que tengas. |
+| `Obsidium-…-instalador-sin-internet.exe` | Equipos sin conexión | Igual, pero trae Node.js y todo lo opcional. |
 | `Obsidium-…-sin-instalar.7z` | Probarlo sin instalar nada | Se descomprime y se abre `obsidium.exe`. |
 
 > [!NOTE]
@@ -154,8 +155,10 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 <details>
 <summary><b>Qué pregunta el instalador</b></summary>
 
-- **Motor de extensiones:** Bun, que viene incluido, o Node.js: usa el que ya tengas (22.12 o más nuevo) y, si no, lo descarga (90 MB).
-- **Componentes opcionales:** el chat de Copilot (40 MB) y los diagramas Mermaid (19 MB).
+- **Motor de extensiones:** Node.js (22.12 o más nuevo) o Bun (1.5 o más nuevo). Si ya lo tienes, usa ese; si no
+  lo encuentra, puedes indicarle dónde está. Si no lo tienes, instala el oficial aparte: Node.js pide permiso de
+  administrador y Bun va en tu usuario. Al desinstalar Obsidium se queda.
+- **Componentes opcionales:** el chat de Copilot (40 MB), sus fondos animados (19 MB, sin marcar) y los diagramas Mermaid (19 MB).
 - **Importar:** ajustes, atajos, fragmentos y extensiones de otro editor que tengas instalado.
 
 </details>
@@ -220,11 +223,12 @@ Ventana de Tauri v2 (WebView2)
         ├─ archivos                  un solo vigilante de cambios por ventana (notify)
         ├─ búsqueda                  ripgrep, y la lista de archivos de Ctrl+P
         ├─ terminal                  portable-pty
+        ├─ JSON                      servidor de lenguaje, en su propio proceso: crates/json-language
         ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
               │ pipe                 crates/exthost
               ▼
-        extension host de Visual Studio Code en Bun o Node
+        extension host de Visual Studio Code en Node o Bun
 ```
 
 - El workbench se empaqueta con esbuild en `out-workbench/`
@@ -257,8 +261,8 @@ bun port/tools/build/build-exthost
 cargo run -p obsidium -- C:/ruta/de/la/carpeta
 ```
 
-El instalador lo crea [GitHub Actions](.github/workflows/instalador.yml) desde cero: lo instala en una máquina limpia
-y comprueba que abre.
+Los instaladores los crea [GitHub Actions](.github/workflows/instalador.yml) desde cero: los instala en una máquina limpia
+con cada motor y comprueba que abren.
 
 <details>
 <summary><b>Publicar una versión</b></summary>
@@ -280,7 +284,8 @@ La versión sube sola (por ejemplo, 0.1.3 → 0.1.4) y las notas listan los PR i
 crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
-  exthost/           arranque del extension host en Bun o Node y su pipe de Windows
+  exthost/           elige Node o Bun, arranca el extension host y su pipe de Windows
+  json-language/     servidor de lenguaje de JSON: errores, sugerencias y formato según los esquemas
   nls/               herramienta de compilación: numera los textos traducibles de la interfaz
   vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador

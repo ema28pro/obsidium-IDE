@@ -245,6 +245,16 @@ pub fn run(target: Option<PathBuf>) {
                 .unwrap_or_default();
             let window_closed = Box::new(server.window_closed());
             std::thread::Builder::new().name("workbench-server".into()).spawn(move || server.run())?;
+            // Sin motor todo funciona menos las extensiones: que se sepa por que.
+            std::thread::Builder::new().name("motor".into()).spawn(|| {
+                if workbench_server::engine().is_none() {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_title("Obsidium")
+                        .set_description("Las extensiones no pueden funcionar: no se encontró Node.js (22.12 o más nuevo) ni Bun (1.5 o más nuevo).\n\nInstala uno desde nodejs.org o bun.sh y vuelve a abrir Obsidium.")
+                        .show();
+                }
+            })?;
 
             let memory = Arc::new(MemoryCoordinator::new(initial_perf));
             let timer_app = app.handle().clone();

@@ -1,0 +1,11 @@
+[package]
+name = "json-language"
+version.workspace = true
+edition.workspace = true
+description = "Servidor de lenguaje de JSON: validar, completar, esquema, formato y orden"
+
+[dependencies]
+regress = "0.12"
+
+[dev-dependencies]
+serde_json = { workspace = true }

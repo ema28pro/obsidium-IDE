@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use workbench_server::environment::uri_path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if workbench_server::serve_json() {
+        return Ok(());
+    }
     let (mut port, mut folder) = (0u16, None);
     let mut workbench = PathBuf::from("out-workbench");
     let mut exthost = PathBuf::from("out-exthost/bootstrap-exthost.js");

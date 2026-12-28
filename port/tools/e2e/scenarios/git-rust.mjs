@@ -25,7 +25,7 @@ export const gitReadsInRust = {
     assert(await ctx.click(`[...document.querySelectorAll('.scm-view .monaco-list-row')].find(r => /demo\\.txt/.test(r.innerText))`, 12000), 'demo.txt no salio en los cambios');
     assert(await ctx.until(`/linea\\s+original/.test(document.querySelector('.monaco-diff-editor .editor.original .view-lines')?.textContent ?? '')`, 12000), 'La comparacion no enseño la version del commit');
     ctx.git(['switch', 'otra']);
-    assert(await branch('otra'), 'La barra de estado no siguio el cambio de rama');
+    assert(await branch('otra'), `La barra de estado no siguio el cambio de rama: ${await ctx.ev(`[...document.querySelectorAll('.statusbar-item')].map(e => e.innerText.trim()).filter(Boolean).join(' | ') + ' foco=' + document.hasFocus()`)}; HEAD=${fs.readFileSync(path.join(ctx.wsDir, '.git/HEAD'), 'utf8').trim()}`);
     await ctx.snap('shot.png');
 
     const log = fs.readFileSync(path.join(ctx.dataDir, 'logs/exthost/vscode.git/Git.log'), 'utf8');

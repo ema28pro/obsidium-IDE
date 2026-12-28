@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "../out-node/node.exe": "node.exe",
+      "../out-node/LICENSE": "licencias/node-LICENSE.txt",
+      "../out-fondos/": "out-workbench/out/vs/sessions/services/chatBackground/browser/media/"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer/hooks-sin-internet.nsh"
+      }
+    }
+  }
+}

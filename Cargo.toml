@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vault",
     "crates/exthost",
+    "crates/json-language",
     "crates/nls",
     "crates/workbench-server",
     "src-tauri",

@@ -252,6 +252,8 @@ export function createScenarioContext(scenarioId, { edgeArgs = [] } = {}) {
     await cdp('Runtime.enable');
     await cdp('Network.enable');
     await cdp('Page.enable');
+    // Sin esto la ventana sin pantalla nunca avisa de que tiene el foco, y Git lo espera para refrescar.
+    await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
 
   async function ev(expression, timeoutMs = 15000) {
