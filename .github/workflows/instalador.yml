@@ -229,6 +229,7 @@ jobs:
           ls -la entrega | tee -a "$GITHUB_STEP_SUMMARY"
           echo "::notice title=Tamano::$(cd entrega && stat -c '%n %s' Obsidium-* | awk '{printf "%s: %.1f MB. ", $1, $2/1048576}')"
       - name: Instalar y comprobar que abre
+        timeout-minutes: 30
         shell: pwsh
         run: ./src-tauri/installer/comprobar.ps1
 

@@ -2,6 +2,8 @@
 # de extensiones con los archivos instalados. Lo repite con cada instalador y cada motor: el que ya hay en el equipo, el
 # que se instala y el incluido. Entre medias desinstala y comprueba que no queda nada de Obsidium y que el motor sigue.
 # Solo para GitHub Actions: quita el Node de la maquina.
+# -Solo limita las pruebas a las que lleven ese texto en el nombre.
+param([string]$Solo)
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'Solo para GitHub Actions: instala y desinstala Node, Bun y Obsidium' }
 $normal = (Get-Item entrega/*-instalador.exe).FullName
@@ -9,6 +11,31 @@ $sinInternet = (Get-Item entrega/*-instalador-sin-internet.exe).FullName
 $dir = "$env:LOCALAPPDATA\Obsidium"
 $fondos = 'out-workbench\out\vs\sessions\services\chatBackground\browser\media\koi-dark.webp'
 $hidden = 'out-workbench', 'out-exthost', 'out-node', 'out-fondos', 'vscode'
+
+# Ejecuta un programa con un tiempo limite; si se agota, dice que quedo abierto y lo cierra. No espera, como haria
+# `Start-Process -Wait`, a lo que ese programa deje en marcha.
+function Invoke-Programa([string]$Exe, [string[]]$Argumentos, [int]$Segundos = 240) {
+    $opciones = if ($Argumentos) { @{ ArgumentList = $Argumentos } } else { @{} }
+    $run = Start-Process $Exe -PassThru -NoNewWindow @opciones
+    $null = $run.Handle
+    if ($run.WaitForExit($Segundos * 1000)) { return $run.ExitCode }
+    $todos = Get-CimInstance Win32_Process
+    $hijos = @($todos | Where-Object ProcessId -eq $run.Id)
+    for ($i = 0; $i -lt $hijos.Count; $i++) { $hijos += @($todos | Where-Object ParentProcessId -eq $hijos[$i].ProcessId) }
+    Save-Pantalla
+    $hijos | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    throw "$(Split-Path $Exe -Leaf) no termino en $Segundos s. Abiertos: $(($hijos | ForEach-Object { "$($_.Name) $($_.CommandLine)" }) -join ' || ')"
+}
+
+function Save-Pantalla {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $area = [Windows.Forms.SystemInformation]::VirtualScreen
+        $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
+        [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        $image.Save("$PWD\entrega\pantalla.png")
+    } catch { Write-Host "Sin captura de pantalla: $_" }
+}
 
 function Test-Instalacion {
     param(
@@ -22,8 +49,8 @@ function Test-Instalacion {
         [switch]$VerificarImportar
     )
     Remove-Item "$env:TEMP\obsidium-instalador.log" -ErrorAction SilentlyContinue
-    $run = Start-Process $Instalador -ArgumentList $InstallerArgs -Wait -PassThru
-    if ($run.ExitCode) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $($run.ExitCode)" }
+    $codigo = Invoke-Programa $Instalador $InstallerArgs
+    if ($codigo) { throw "El instalador ($($InstallerArgs -join ' ')) termino con codigo $codigo" }
 
     foreach ($file in $Presentes) {
         if (-not (Test-Path "$dir\$file")) {
@@ -70,8 +97,7 @@ function Test-Instalacion {
         if (-not $proc) { throw "El motor de extensiones ($MotorRuta) no arranco en 90 s" }
         $mjsArgs = @('src-tauri/installer/comprobar.mjs', '9333', $Captura)
         if ($VerificarImportar) { $mjsArgs += '3' }
-        & $MotorRuta @mjsArgs
-        if ($LASTEXITCODE) { throw 'La interfaz no termino de cargar' }
+        if (Invoke-Programa $MotorRuta $mjsArgs) { throw 'La interfaz no termino de cargar' }
         if (-not (Get-Process -Id $proc[0].ProcessId -ErrorAction SilentlyContinue)) { throw "El motor de extensiones ($MotorRuta) se cerro solo" }
         if ($VerificarImportar) {
             $extRoot = "$env:APPDATA\com.fixerr.obsidium\workbench\extensions"
@@ -96,13 +122,7 @@ function Test-Instalacion {
         $lines | Set-Content entrega/diagnostico.txt
         $browser = $lines | Where-Object { $_ -like 'msedgewebview2*' -and $_ -notlike '*--type=*' } | Select-Object -First 1
         "::error title=Diagnostico::procesos=$(@($lines).Count) puerto=$($browser -like '*remote-debugging-port*') ventana='$((Get-Process -Id $app.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
-        try {
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $area = [Windows.Forms.SystemInformation]::VirtualScreen
-            $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
-            [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
-            $image.Save("$PWD\entrega\pantalla.png")
-        } catch { "Sin captura de pantalla: $_" }
+        Save-Pantalla
         throw
     } finally {
         Remove-Item $policy -Recurse -ErrorAction SilentlyContinue
@@ -116,8 +136,8 @@ function Test-Instalacion {
 }
 
 function Desinstalar-Y-Comprobar {
-    $un = Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
-    if ($un.ExitCode) { throw "El desinstalador termino con codigo $($un.ExitCode)" }
+    $codigo = Invoke-Programa "$dir\uninstall.exe" '/S'
+    if ($codigo) { throw "El desinstalador termino con codigo $codigo" }
     # NSIS copia uninstall.exe a TEMP para poder borrarse y terminar la limpieza despues de salir el primer proceso.
     $restos = @(
         $dir,
@@ -175,7 +195,9 @@ function Con-Importacion {
 
 # Cada paso se prueba aunque falle el anterior; los fallos salen como avisos de GitHub.
 $script:fallos = 0
-function Probar([string]$Nombre, [scriptblock]$Paso) {
+function Probar([string]$Nombre, [scriptblock]$Paso, [switch]$Siempre) {
+    if (-not $Siempre -and $Nombre -notlike "*$Solo*") { return }
+    "$(Get-Date -Format HH:mm:ss) $Nombre"
     try { & $Paso } catch {
         $script:fallos++
         "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
@@ -204,17 +226,17 @@ Probar 'Desinstalar tras el Node del equipo' { Desinstalar-Y-Comprobar }
 
 # Desde aqui la maquina no tiene ni Node ni Bun donde se buscan.
 $aparte = "$env:SystemDrive\Mi Node"
-Probar 'Quitar los motores' {
+Probar 'Quitar los motores' -Siempre {
     # Queda una copia fuera del PATH, para la prueba en la que se indica la ruta.
     New-Item -ItemType Directory -Force $aparte | Out-Null
     Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source $aparte
     $claves = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
     Get-ItemProperty $claves | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Node.js' } | ForEach-Object {
-        Start-Process msiexec "/x $($_.PSChildName) /qn /norestart" -Wait
+        $null = Invoke-Programa msiexec.exe '/x', $_.PSChildName, '/qn', '/norestart'
     }
     $env:PATH = (@($env:PATH -split ';') | Where-Object { $_ -and -not (Test-Path "$_\node.exe") -and -not (Test-Path "$_\bun.exe") }) -join ';'
     Remove-Item "$env:USERPROFILE\.bun" -Recurse -Force -ErrorAction SilentlyContinue
-    powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/motores.ps1 buscar "$env:TEMP\motores.ini"
+    $null = Invoke-Programa powershell.exe '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'src-tauri/installer/motores.ps1', 'buscar', "`"$env:TEMP\motores.ini`""
     $quedan = Get-Content "$env:TEMP\motores.ini" | Where-Object { $_ -match '^ruta=.' }
     if ($quedan) { throw "Todavia queda un motor: $quedan" }
 }
