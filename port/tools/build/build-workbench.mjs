@@ -110,6 +110,8 @@ const obsidiumPlugin = {
 		build.onResolve({ filter: /codicon\.ttf$/ }, () => ({ path: codicon }));
 		build.onResolve({ filter: /^(child_process|events|stream|string_decoder)$|[\\/]base[\\/]node[\\/]ripgrep\.js$/ }, args =>
 			/[\\/]services[\\/]search[\\/]node[\\/]/.test(args.importer) ? { path: args.path, namespace: 'node-only' } : undefined);
+		// Los demas paquetes van fuera porque se cargan por URL; este lo importa el buscador directamente.
+		build.onResolve({ filter: /^vscode-regexpp$/ }, () => ({ path: join(realpathSync(join(src, 'node_modules/vscode-regexpp')), 'index.mjs') }));
 		build.onLoad({ filter: /.*/, namespace: 'node-only' }, () => ({ contents: NODE_ONLY, loader: 'js' }));
 		build.onLoad({ filter: /[\\/]platform[\\/]product[\\/]common[\\/]product\.ts$/ }, args => {
 			const text = readFileSync(args.path, 'utf8');
@@ -145,6 +147,15 @@ const workers = await esbuild.build({
 	plugins,
 });
 await injectDeferredCss({ esbuild, src, out, metafile: workbench.metafile, plugins: [obsidiumPlugin] });
+
+// El navegador no sabe donde esta un paquete importado por su nombre: el trozo que lo pide no carga nunca.
+{
+	const missing = [workbench, workers].flatMap(({ metafile }) => Object.entries(metafile.outputs)).flatMap(([file, { imports }]) =>
+		imports.filter(({ external, kind, path }) => external && kind === 'import-statement' && !/^[./]/.test(path)).map(({ path }) => `${path} (en ${file})`));
+	if (missing.length) {
+		throw new Error(`Paquetes sin incluir en la interfaz: ${missing.join(', ')}`);
+	}
+}
 
 if (!injected) {
 	throw new Error('product.ts ya no contiene el marcador de configuracion');
