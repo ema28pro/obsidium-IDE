@@ -83,11 +83,12 @@ jobs:
       fail-fast: false
       matrix:
         motor: [node]
-        grupo: [suite-1, suite-2, suite-3, suite-4, gitlens, extensiones-1, extensiones-2]
+        grupo: [suite-1, suite-2, suite-3, suite-4, gitlens, extensiones-1, extensiones-2, typescript]
         include:
           - { motor: bun, grupo: gitlens }
           - { motor: bun, grupo: extensiones-1 }
           - { motor: bun, grupo: extensiones-2 }
+          - { motor: bun, grupo: typescript }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
@@ -108,11 +109,12 @@ jobs:
         env:
           GRUPO: ${{ matrix.grupo }}
         run: |
-          reales=gitlens,rainbow-csv,material-icons,prettier,eslint,python,yaml,claude-panel,codex-panel,gemini-panel,terminal-suggest,terminal-flood,untrusted-folder
+          reales=gitlens,rainbow-csv,material-icons,prettier,eslint,python,yaml,claude-panel,codex-panel,gemini-panel,terminal-suggest,terminal-flood,untrusted-folder,typescript-7,typescript-vue,typescript-svelte,typescript-angular
           case $GRUPO in
             gitlens) lista=gitlens ;;
             extensiones-1) lista=rainbow-csv,material-icons,prettier,eslint,yaml,untrusted-folder ;;
             extensiones-2) lista=python,claude-panel,codex-panel,gemini-panel,terminal-suggest,terminal-flood ;;
+            typescript) lista=typescript-7,typescript-vue,typescript-svelte,typescript-angular ;;
             suite-*) lista=$(node port/tools/e2e/run.mjs --list | cut -f1 | grep -vxF "$(tr , '\n' <<< "$reales")" | awk -v n="${GRUPO#suite-}" 'NR % 4 == n % 4' | paste -sd,) ;;
           esac
           bun port/tools/e2e/run.mjs --only "$lista"

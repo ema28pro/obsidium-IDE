@@ -20,7 +20,7 @@ dejar en JavaScript lo justo para arrancarlo.
 |---|---|
 | `json-language-features` | Hecha: su servidor es `crates/json-language` |
 | `css-` y `html-language-features` | Las candidatas: cada una usa un servidor de lenguaje, que podría ser nativo |
-| `typescript-language-features` | TypeScript 7, que es nativo pero en Go (#31) |
+| `typescript-language-features` | Hecha con TypeScript 7, que es nativo pero en Go. Falta que ofrezca refactorizaciones |
 | `git` | Descartada: otras extensiones usan su API, y el trabajo lo hace `git.exe` |
 | `copilot`, `github`, `github-authentication` | No: dependen de servicios y código de terceros |
 | `mermaid-markdown-features`, `markdown-math`, `pdf-preview` | No: dibujan dentro de la ventana |

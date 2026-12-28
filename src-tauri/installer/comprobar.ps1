@@ -201,6 +201,8 @@ function Probar([string]$Nombre, [scriptblock]$Paso, [switch]$Siempre) {
         $script:fallos++
         $motivo = Get-Content "$env:TEMP\obsidium-instalador.log" -Raw -ErrorAction SilentlyContinue
         "::error title=$Nombre::$("$_. $motivo" -replace '\s+', ' ')"
+        # Lo que quedo instalado haria fallar tambien a la prueba siguiente.
+        if (Test-Path "$dir\uninstall.exe") { try { Desinstalar-Y-Comprobar } catch { "Tampoco se pudo desinstalar: $_" } }
     }
 }
 

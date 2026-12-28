@@ -24,7 +24,7 @@ const SCRIPTS = ['esbuild.mts', 'esbuild.webview.mts', 'esbuild.notebook.mts', '
 const SCRIPT_ARGS = { copilot: ['--shipped-bundles-only'] };
 const ALWAYS_IGNORED = ['.vscodeignore', '.gitignore', '**/node_modules/**', '**/.git/**', '**/*.map', '**/*.vsix'];
 // Dependencias que el paquete de la extension deja fuera.
-const PACKAGED = { git: ['@vscode/fs-copyfile'] };
+const PACKAGED = { git: ['@vscode/fs-copyfile'], 'typescript-language-features': ['@typescript/typescript-win32-x64'] };
 const PARALLEL = 4;
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -79,11 +79,14 @@ async function build(name) {
 		}
 	}
 	for (const dependency of PACKAGED[name] ?? []) {
-		for (const path of ['lib', 'package.json']) {
-			cpSync(join(from, 'node_modules', dependency, path), join(to, 'node_modules', dependency, path), { recursive: true, dereference: true });
+		for (const path of ['lib', 'package.json', 'LICENSE', 'NOTICE.txt']) {
+			const file = join(from, 'node_modules', dependency, path);
+			if (path === 'lib' || existsSync(file)) {
+				cpSync(file, join(to, 'node_modules', dependency, path), { recursive: true, dereference: true });
+			}
 		}
 	}
-	const { scripts, dependencies, devDependencies, ...manifest } = readJson(join(from, 'package.json'));
+	const { scripts, dependencies, devDependencies, optionalDependencies, ...manifest } = readJson(join(from, 'package.json'));
 	manifest.main &&= manifest.main.replace('/out/', '/dist/');
 	delete manifest.browser;
 	writeFileSync(join(to, 'package.json'), JSON.stringify(manifest));

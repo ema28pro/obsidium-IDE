@@ -5,7 +5,7 @@ import path from 'node:path';
 import { assert, E2E_DIR, installTestExtension } from '../harness.mjs';
 
 /** Descarga una extension (la de Windows si la hay) y la deja lista en la carpeta de extensiones. */
-async function install(ctx, id) {
+export async function install(ctx, id) {
   const [publisher, name] = id.split('.');
   const info = await (await fetch(`https://open-vsx.org/api/${publisher}/${name}`)).json();
   const url = info.downloads?.['win32-x64'] ?? info.downloads?.universal ?? info.files?.download;
