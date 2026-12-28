@@ -201,10 +201,11 @@ Var BunTexto
 
     InitPluginsDir
     File "/oname=$PLUGINSDIR\motores.ps1" "${OBSIDIUM_MOTORES}"
-    ; El que se uso la ultima vez, o el que se indica con /RUTA=, va antes que los demas.
+    ; El que se uso la ultima vez, o el que se indica con /MOTOR_RUTA=, va antes que los demas.
+    ; El nombre no puede empezar por /R, /P, /NS ni /UPDATE: son opciones del instalador y las tomaria por ellas.
     ReadRegStr $2 HKCU "${OBSIDIUM_INST_KEY}" "Ruta"
     ReadRegStr $OptMotor HKCU "${OBSIDIUM_INST_KEY}" "Motor"
-    ${GetOptions} $InstallerArgs "/RUTA=" $0
+    ${GetOptions} $InstallerArgs "/MOTOR_RUTA=" $0
     ${IfNot} ${Errors}
       StrCpy $2 $0
     ${EndIf}

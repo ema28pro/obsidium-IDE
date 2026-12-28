@@ -259,7 +259,7 @@ Probar 'Con la ruta indicada' {
         Registro = @{ Motor = 'node'; Ruta = "$aparte\node.exe" }
         Captura = 'entrega/captura-ruta.png'
     }
-    Test-Instalacion @prueba -InstallerArgs @('/S', "/RUTA=`"$aparte\node.exe`"")
+    Test-Instalacion @prueba -InstallerArgs @('/S', "/MOTOR_RUTA=`"$aparte\node.exe`"")
     # Al instalar encima sin decir nada, la recuerda.
     Test-Instalacion @prueba -InstallerArgs @('/S')
     Desinstalar-Y-Comprobar
