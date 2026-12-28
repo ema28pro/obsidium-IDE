@@ -1,0 +1,126 @@
+name: Interfaz
+
+# Abre Obsidium en Edge y prueba la interfaz de verdad: port/tools/e2e. Con extensiones reales de Open VSX, en Node y en Bun.
+# Tarda unos 20 minutos: a mano con "Run workflow", o al subir una rama prueba/*.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['prueba/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interfaz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VSCODE_SRC: ${{ github.workspace }}/vscode
+  BUN_VERSION: '1.5.0'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - id: vscode
+        run: echo "commit=$(cat port/vscode-commit)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo build --locked -p workbench-server
+      - name: Recuperar la interfaz ya empaquetada
+        id: interfaz
+        uses: actions/cache@v5
+        with:
+          path: |
+            out-workbench
+            out-exthost
+          key: interfaz-${{ hashFiles('port/**', 'crates/nls/**', 'package-lock.json', '!port/tools/e2e/**', '!port/tools/parity/**', '!port/tools/readme/**', '!port/tools/bench/**') }}
+      - uses: actions/checkout@v5
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        with:
+          repository: ema28pro/obsidium-vscode
+          ref: ${{ steps.vscode.outputs.commit }}
+          path: vscode
+      - uses: actions/setup-node@v5
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        with:
+          node-version-file: vscode/.nvmrc
+      - uses: oven-sh/setup-bun@v2
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Empaquetar la interfaz y las extensiones
+        if: steps.interfaz.outputs.cache-hit != 'true'
+        run: |
+          npm ci
+          npm install -g "$(node -p "require('./vscode/package.json').packageManager")"
+          (cd vscode && pnpm install --frozen-lockfile --ignore-scripts)
+          bun port/tools/build/build-exthost
+          bun port/tools/build/build-workbench.mjs
+          bun port/tools/build/build-extensions.mjs
+      - run: 7z a -mx=1 -bso0 obsidium.7z target/debug/workbench-server.exe out-workbench out-exthost
+      - uses: actions/upload-artifact@v6
+        with:
+          name: obsidium-pruebas
+          path: obsidium.7z
+          compression-level: 0
+          retention-days: 3
+
+  probar:
+    needs: compilar
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        motor: [node]
+        grupo: [suite-1, suite-2, suite-3, suite-4, gitlens, extensiones-1, extensiones-2]
+        include:
+          - { motor: bun, grupo: gitlens }
+          - { motor: bun, grupo: extensiones-1 }
+          - { motor: bun, grupo: extensiones-2 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: obsidium-pruebas
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: 7z x obsidium.7z -bso0
+      - name: Usar Bun
+        if: matrix.motor == 'bun'
+        shell: pwsh
+        run: '[IO.File]::WriteAllText("$PWD\target\debug\motor.txt", (Get-Command bun -CommandType Application | Select-Object -First 1).Source, [Text.Encoding]::Unicode)'
+      - name: Probar
+        env:
+          GRUPO: ${{ matrix.grupo }}
+        run: |
+          reales=gitlens,rainbow-csv,material-icons,prettier,eslint,python,yaml,claude-panel,codex-panel,gemini-panel,terminal-suggest,terminal-flood,untrusted-folder
+          case $GRUPO in
+            gitlens) lista=gitlens ;;
+            extensiones-1) lista=rainbow-csv,material-icons,prettier,eslint,yaml,untrusted-folder ;;
+            extensiones-2) lista=python,claude-panel,codex-panel,gemini-panel,terminal-suggest,terminal-flood ;;
+            suite-*) lista=$(node port/tools/e2e/run.mjs --list | cut -f1 | grep -vxF "$(tr , '\n' <<< "$reales")" | awk -v n="${GRUPO#suite-}" 'NR % 4 == n % 4' | paste -sd,) ;;
+          esac
+          bun port/tools/e2e/run.mjs --only "$lista"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: capturas-${{ matrix.motor }}-${{ matrix.grupo }}
+          path: |
+            .e2e/*/*.png
+            .e2e/report.md
+          include-hidden-files: true

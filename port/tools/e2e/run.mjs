@@ -28,6 +28,8 @@ import { builtinActivation } from './scenarios/builtin-activation.mjs';
 import { builtinPanel, copilotPanel, disableAll, themePack } from './scenarios/builtin-panel.mjs';
 import { copilotCompletionsOnly, copilotModeEntries, copilotSuggestion } from './scenarios/copilot-mode.mjs';
 import { webHostIdle, webHostNeeded } from './scenarios/web-extension-host.mjs';
+import { jsonLanguage } from './scenarios/json.mjs';
+import { realExtensionScenarios } from './scenarios/real-extensions.mjs';
 
 const TIMEOUT_MS = 60_000;
 
@@ -63,7 +65,7 @@ const ALL_SCENARIOS = [
   findInFiles,
   longLineJson,
   settingsAndKeybindings,
-  builtinActivation,
+  builtinActivation, jsonLanguage,
   webHostIdle,
   webHostNeeded,
   builtinPanel,
@@ -73,6 +75,7 @@ const ALL_SCENARIOS = [
   copilotCompletionsOnly,
   copilotSuggestion,
   copilotModeEntries,
+  ...realExtensionScenarios,
 ];
 
 function parseArgs(argv) {
@@ -150,7 +153,7 @@ async function runScenario(sc) {
     await Promise.race([
       sc.run(ctx),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timeout de ${TIMEOUT_MS / 1000}s excedido`)), TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error(`Timeout de ${(sc.timeoutMs ?? TIMEOUT_MS) / 1000}s excedido`)), sc.timeoutMs ?? TIMEOUT_MS);
       }),
     ]);
     // Asegurar que existe shot.png
@@ -186,6 +189,11 @@ async function runScenario(sc) {
     };
     fs.writeFileSync(path.join(ctx.baseDir, 'result.json'), JSON.stringify(record, null, 2), 'utf8');
     console.log(`=> ${sc.id}: ${status} (${(durationMs / 1000).toFixed(1)}s)${detail ? ' - ' + detail : ''}`);
+    // En GitHub los registros piden cuenta; los avisos no.
+    if (process.env.GITHUB_ACTIONS) {
+      const text = [`${status} en ${(durationMs / 1000).toFixed(0)} s`, detail, ...ctx.notes, ...(status === 'PASS' ? [] : [...logs.consoleErrors.slice(0, 8), ...logs.serverStderr.slice(-8)])].filter(Boolean).join('\n').slice(0, 3400);
+      console.log(`::${status === 'PASS' ? 'notice' : 'warning'} title=${sc.id}::${text.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
+    }
     if (status !== 'PASS') {
       if (logs.consoleErrors.length) console.log('   consola:', logs.consoleErrors.slice(0, 6).join('\n   '));
       if (logs.serverStderr.length) console.log('   server stderr:', logs.serverStderr.slice(-10).join('\n   '));

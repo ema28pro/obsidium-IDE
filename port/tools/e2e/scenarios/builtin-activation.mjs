@@ -38,7 +38,7 @@ exports.activate = () => setTimeout(async () => {
 
 export const builtinActivation = {
   id: 'builtin-activation',
-  lesson: 'npm abria package.json como documento y despertaba las extensiones de JSON y su proceso',
+  lesson: 'npm y la lista de modelos de IA abrian un JSON al arrancar y despertaban su extension y su proceso',
   title: 'Con un package.json sin abrir, npm lista sus tareas y JSON sigue sin activarse hasta abrir uno',
   async run(ctx) {
     fs.writeFileSync(path.join(ctx.wsDir, 'package.json'), JSON.stringify({ name: 'x', scripts: { hola: 'echo 1' } }, null, 2));
@@ -50,6 +50,10 @@ export const builtinActivation = {
     assert(await ctx.until(() => fs.existsSync(salida), 40000, 250), `La extension de prueba no termino; paso: ${fs.existsSync(paso) ? fs.readFileSync(paso, 'utf8') : 'no arranco'}`);
     const r = JSON.parse(fs.readFileSync(salida, 'utf8'));
     ctx.note(JSON.stringify(r));
+    for (const name of fs.readdirSync(path.join(ctx.dataDir, 'logs'), { recursive: true }).filter(name => name.endsWith('.log'))) {
+      const lines = fs.readFileSync(path.join(ctx.dataDir, 'logs', name), 'utf8').split('\n').filter(line => /activat/i.test(line) && /json-language/.test(line));
+      if (lines.length) ctx.note(`${name}: ${lines[0]}`);
+    }
     assertEq(r.error, undefined, 'error de la extension de prueba');
     assertEq(r.tareas, 'hola,install', 'tareas de npm');
     assertEq(r.documentos, 0, 'documentos JSON abiertos sin que nadie los pida');
