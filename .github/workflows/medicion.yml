@@ -127,6 +127,7 @@ jobs:
         env:
           PERFIL: ${{ matrix.perfil }}
         run: |
+          trap { "::error title=Medicion::$($_.Exception.Message -replace '\r?\n', ' ')"; exit 1 }
           & "$env:GITHUB_WORKSPACE\repo\port\tools\bench\medir.ps1" `
             -ObsidiumExe $env:OBS_EXE `
             -VSCodeExe $env:VS_EXE `

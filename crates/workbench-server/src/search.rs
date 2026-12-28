@@ -11,7 +11,7 @@ use score::{Query, Rank};
 use serde_json::{Value as Json, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

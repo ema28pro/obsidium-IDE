@@ -411,6 +411,10 @@ fn spawn(entry: &Path, data_dir: &Path, pipe: &str) -> io::Result<(Child, Backgr
         .env("VSCODE_EXTHOST_IPC_HOOK", pipe)
         .env("VSCODE_HANDLES_UNCAUGHT_ERRORS", "true")
         .env("DO_NOT_TRACK", "1");
+    // La extension de JSON arranca este programa como servidor.
+    if let Ok(program) = std::env::current_exe() {
+        command.env("OBSIDIUM_JSON_SERVER", program);
+    }
     BackgroundJob::spawn_host(&mut command)
 }
 

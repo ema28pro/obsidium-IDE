@@ -38,8 +38,8 @@
 
 ## Por qué Obsidium
 
-VS Code lleva su propio navegador dentro. Obsidium usa el que ya trae Windows y pasa a Rust los archivos, la búsqueda
-y el terminal. La interfaz es la misma, y las extensiones se ejecutan en el mismo extension host.
+VS Code lleva su propio navegador dentro. Obsidium usa el que ya trae Windows y pasa a Rust los archivos, la búsqueda,
+el terminal y el servidor de JSON. La interfaz es la misma, y las extensiones se ejecutan en el mismo extension host.
 
 | | Obsidium | VS Code |
 | --- | --- | --- |
@@ -223,6 +223,7 @@ Ventana de Tauri v2 (WebView2)
         ├─ archivos                  un solo vigilante de cambios por ventana (notify)
         ├─ búsqueda                  ripgrep, y la lista de archivos de Ctrl+P
         ├─ terminal                  portable-pty
+        ├─ JSON                      servidor de lenguaje, en su propio proceso: crates/json-language
         ├─ extensiones               escaneo, instalación y Open VSX
         └─ relevo del extension host: solo reenvía bytes
               │ pipe                 crates/exthost
@@ -284,6 +285,7 @@ crates/
   workbench-server/  servidor HTTP/WebSocket del workbench y sus canales
                      (entorno, archivos, terminal, extensiones)
   exthost/           elige Node o Bun, arranca el extension host y su pipe de Windows
+  json-language/     servidor de lenguaje de JSON: errores, sugerencias y formato según los esquemas
   nls/               herramienta de compilación: numera los textos traducibles de la interfaz
   vault/             vault, wikilinks, backlinks y grafo (aún sin usar)
 src-tauri/           aplicación Tauri: ventana del workbench e instalador

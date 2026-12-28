@@ -20,6 +20,11 @@ sus licencias:
    - Copyright (c) Microsoft Corporation. Véase ThirdPartyNotices del upstream.
    - `out-workbench/` contiene el workbench web y las extensiones integradas del
      mismo árbol, con el servidor de TypeScript (Apache-2.0).
+   - `crates/json-language` es el servidor de JSON de VS Code pasado a Rust: extensión `json-language-features`,
+     `vscode-json-languageservice` y `jsonc-parser`.
+   - Los guiones de `crates/workbench-server/src/terminal_channel/scripts` son los de VS Code sin modificar. Incluyen
+     código de **posh-git** (https://github.com/dahlbyk/posh-git), MIT, Copyright (c) 2010-2018 Keith Dahlby, Keith Hill
+     y contribuidores.
    - Iconos **Codicons** (https://github.com/microsoft/vscode-codicons),
      Copyright (c) Microsoft Corporation — Creative Commons Attribution 4.0
      (https://creativecommons.org/licenses/by/4.0/). Sin modificar.

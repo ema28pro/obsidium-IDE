@@ -9,8 +9,8 @@ encuentres en el historial: hubo antes otro editor (CodeMirror, `exthost_real.rs
   [obsidium-vscode](https://github.com/ema28pro/obsidium-vscode): VS Code reducido, con los cambios escritos en su código.
   Lo propio está allí en `src/vs/obsidium/`. Aquí, `port/vscode-commit` dice qué commit se usa.
 - `port/tools/build/`: empaquetan ese código en `out-workbench/` y `out-exthost/`.
-- `crates/workbench-server/`: servidor. `crates/exthost/`: elige Node o Bun y lo arranca. `crates/nls/`: numera los
-  textos traducibles al empaquetar. `src-tauri/`: ventana e instalador.
+- `crates/workbench-server/`: servidor. `crates/exthost/`: elige Node o Bun y lo arranca. `crates/json-language/`:
+  servidor de JSON, que arranca su extensión. `crates/nls/`: numera los textos traducibles al empaquetar. `src-tauri/`: ventana e instalador.
 - `port/tools/e2e/scenarios/`: pruebas de la interfaz, una por fallo que ya ocurrió.
 
 ## Reglas

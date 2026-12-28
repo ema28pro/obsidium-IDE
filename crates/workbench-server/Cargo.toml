@@ -7,6 +7,7 @@ description = "Servidor local que habla el protocolo remoto de VS Code con el wo
 
 [dependencies]
 exthost = { path = "../exthost" }
+json-language = { path = "../json-language" }
 base64 = "0.23"
 getrandom = "0.4"
 gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "index", "max-control", "status", "mailmap"] }

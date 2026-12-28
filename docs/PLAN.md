@@ -18,7 +18,8 @@ dejar en JavaScript lo justo para arrancarlo.
 
 | Extensiones | Idea |
 |---|---|
-| `json-`, `css-` y `html-language-features` | Las candidatas: cada una usa un servidor de lenguaje, que podría ser nativo |
+| `json-language-features` | Hecha: su servidor es `crates/json-language` |
+| `css-` y `html-language-features` | Las candidatas: cada una usa un servidor de lenguaje, que podría ser nativo |
 | `typescript-language-features` | TypeScript 7, que es nativo pero en Go (#31) |
 | `git` | Descartada: otras extensiones usan su API, y el trabajo lo hace `git.exe` |
 | `copilot`, `github`, `github-authentication` | No: dependen de servicios y código de terceros |
@@ -29,7 +30,7 @@ Antes de migrar una:
 
 - [ ] Medir cuánta RAM gasta con un archivo suyo abierto. Si es poca, no se migra.
 - [ ] Comprobar que el servidor nativo no pierde autocompletado, errores, formato ni
-      los esquemas de JSON.
+      esquemas: grabar lo que contesta el original y compararlo, como en `crates/json-language/tests`.
 - [ ] Sumar lo que añade al instalador.
 
 ## Riesgos
