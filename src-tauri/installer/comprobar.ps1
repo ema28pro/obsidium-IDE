@@ -54,9 +54,8 @@ function Test-Instalacion {
 
     foreach ($file in $Presentes) {
         if (-not (Test-Path "$dir\$file")) {
-            $motivo = Get-Content "$env:TEMP\obsidium-instalador.log" -Raw -ErrorAction SilentlyContinue
             $opciones = Get-ItemProperty 'HKCU:\Software\Obsidium\Instalador' -ErrorAction SilentlyContinue | Select-Object Motor, Copilot, Mermaid, Fondos
-            throw "Falta $file en $dir. Opciones: $opciones. Motivo: $motivo"
+            throw "Falta $file en $dir. Opciones: $opciones"
         }
     }
     foreach ($file in $Ausentes) {
@@ -200,7 +199,8 @@ function Probar([string]$Nombre, [scriptblock]$Paso, [switch]$Siempre) {
     "$(Get-Date -Format HH:mm:ss) $Nombre"
     try { & $Paso } catch {
         $script:fallos++
-        "::error title=$Nombre::$("$_" -replace '\r?\n', ' ')"
+        $motivo = Get-Content "$env:TEMP\obsidium-instalador.log" -Raw -ErrorAction SilentlyContinue
+        "::error title=$Nombre::$("$_. $motivo" -replace '\s+', ' ')"
     }
 }
 

@@ -6,6 +6,8 @@
 param([string]$Accion, [string]$Destino, [string]$Extra)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Si el instalador se abre desde PowerShell 7 se heredan sus modulos, que aqui no funcionan.
+$env:PSModulePath = "$PSHOME\Modules"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # Las versiones minimas son las mismas que en crates/exthost.
@@ -16,9 +18,7 @@ $motores = [ordered]@{
 
 function Get-Verificado([string]$Url, [string]$Archivo, [string]$Sha256) {
     (New-Object Net.WebClient).DownloadFile($Url, $Archivo)
-    # Sin Get-FileHash: no carga si el instalador se abre desde PowerShell 7.
-    $flujo = [IO.File]::OpenRead($Archivo)
-    try { $huella = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($flujo)) -replace '-' } finally { $flujo.Close() }
+    $huella = (Get-FileHash $Archivo -Algorithm SHA256).Hash
     if ($huella -ne $Sha256) { Remove-Item $Archivo; throw "$Url no es el archivo esperado (SHA-256 $huella)" }
 }
 
@@ -58,7 +58,8 @@ function Install-Motor([string]$Motor) {
         } else {
             $script = "$temporal\install.ps1"
             Get-Verificado 'https://raw.githubusercontent.com/oven-sh/bun/bun-v1.5.0/src/runtime/cli/install.ps1' $script '11195a540a5e7ce6c6992e044b8c0dde17dbb254448098a24d21dd878c796daa'
-            $salida = & $script -Version '1.5.0' 2>&1 | Out-String
+            # Sin `2>&1`: PowerShell 5.1 tomaria por un error el avance que escribe curl y cortaria la instalacion.
+            $salida = & $script -Version '1.5.0' | Out-String
         }
         Write-Motores
         if (-not (Select-String -LiteralPath $Destino -Pattern "^ruta=.+\\$Motor\.exe$" -Quiet)) { throw "$Motor no quedo instalado. $salida" }
