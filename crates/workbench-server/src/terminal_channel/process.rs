@@ -14,6 +14,9 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) struct Launch {
     pub(super) executable: String,
     pub(super) args: Vec<String>,
+    /// Argumentos que cargan la integracion con el editor, o por que no se carga.
+    pub(super) injected: Result<Vec<String>, &'static str>,
+    pub(super) nonce: String,
     pub(super) cwd: PathBuf,
     pub(super) env: HashMap<String, String>,
     pub(super) cols: u16,
@@ -106,9 +109,17 @@ impl Terminal {
             }
         }
         self.emit("$onProcessReadyEvent", ready);
-        self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "title", "value": title } }));
+        let property = |name: &str, value: Json| self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": name, "value": value } }));
+        property("title", json!(title));
+        match self.launch.injected {
+            Ok(_) => property("usedShellIntegrationInjection", json!(true)),
+            Err(reason) => {
+                property("failedShellIntegrationActivation", json!(true));
+                property("shellIntegrationInjectionFailureReason", json!(reason));
+            }
+        }
         if let Some(shell_type) = shell_type_for(&self.launch.executable) {
-            self.emit("$onDidChangeProperty", json!({ "id": self.id, "property": { "type": "shellType", "value": shell_type } }));
+            property("shellType", json!(shell_type));
         }
     }
 
@@ -164,7 +175,7 @@ impl Terminal {
         })?;
 
         let mut command = CommandBuilder::new(&self.launch.executable);
-        command.args(&self.launch.args);
+        command.args(self.launch.injected.as_ref().unwrap_or(&self.launch.args));
         command.cwd(&self.launch.cwd);
         command.env_clear();
         for (key, value) in &self.launch.env {
@@ -214,7 +225,7 @@ impl Terminal {
         thread::Builder::new().name(format!("terminal-reader-{}", self.id)).spawn(move || {
             terminal.read_output(reader);
         }).map_err(|e| self.abort_start(format!("Could not start terminal reader: {e}")))?;
-        Ok(Json::Null)
+        Ok(self.launch.injected.as_ref().map_or(Json::Null, |args| json!({ "injectedArgs": args })))
     }
 
     fn read_output(&self, mut reader: Box<dyn Read + Send>) {
@@ -359,7 +370,7 @@ impl Terminal {
             "fixedDimensions": state.fixed_dimensions,
             "environmentVariableCollections": null,
             "hasChildProcesses": false,
-            "shellIntegrationNonce": ""
+            "shellIntegrationNonce": self.launch.nonce
         })
     }
 }

@@ -2,6 +2,7 @@
 
 mod process;
 mod profiles;
+mod shell_integration;
 
 use crate::channel::{Channel, EventSink, IpcError, Subscription};
 use crate::environment::remote_uri;
@@ -59,10 +60,11 @@ pub struct TerminalChannel {
     next_id: AtomicI32,
     next_listener: AtomicU64,
     layouts: Mutex<HashMap<String, Json>>,
+    scripts: Option<PathBuf>,
 }
 
 impl TerminalChannel {
-    pub fn new(authority: &str) -> Self {
+    pub fn new(authority: &str, data_dir: &Path) -> Self {
         Self {
             authority: authority.to_owned(),
             processes: Processes::default(),
@@ -70,6 +72,8 @@ impl TerminalChannel {
             next_id: AtomicI32::new(1),
             next_listener: AtomicU64::new(1),
             layouts: Mutex::new(HashMap::new()),
+            scripts: shell_integration::write_scripts(data_dir)
+                .inspect_err(|e| eprintln!("[workbench] terminal sin integracion: {e}")).ok(),
         }
     }
 
@@ -136,6 +140,11 @@ impl TerminalChannel {
             apply_env(&mut env, overrides);
         }
         env.retain(|key, _| !key.to_ascii_uppercase().starts_with("VSCODE_") && !key.to_ascii_uppercase().starts_with("ELECTRON_"));
+        env.insert("TERM_PROGRAM".into(), "vscode".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        if slc.get("strictEnv").and_then(Json::as_bool) != Some(true) {
+            shell_integration::apply_collections(&mut env, &request_value["envVariableCollections"], &request_value["activeWorkspaceFolder"]);
+        }
         let executable = slc.get("executable").and_then(Json::as_str).map(str::to_owned)
             .unwrap_or_else(default_shell);
         let executable = resolve_executable(&executable, &env);
@@ -150,10 +159,14 @@ impl TerminalChannel {
             .filter(|path| path.is_dir())
             .or_else(|| request.get("activeWorkspaceFolder").and_then(|v| cwd_path(v.get("uri")?, &self.authority)).filter(|p| p.is_dir()))
             .unwrap_or(home);
+        let options = &request_value["options"];
+        let injected = shell_integration::inject(&executable, &args, slc, options, self.scripts.as_deref(), &mut env);
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let launch = Launch {
             executable: executable.clone(),
             args: args.clone(),
+            injected,
+            nonce: options["shellIntegration"]["nonce"].as_str().unwrap_or_default().to_owned(),
             cwd: cwd.clone(),
             env,
             cols: json_i32(request, "cols").unwrap_or(80).clamp(1, u16::MAX as i32) as u16,
