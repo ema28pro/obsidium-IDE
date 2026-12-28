@@ -202,8 +202,12 @@ Probar 'Con el Node del equipo' {
 }
 Probar 'Desinstalar tras el Node del equipo' { Desinstalar-Y-Comprobar }
 
-# Desde aqui la maquina no tiene ni Node ni Bun.
+# Desde aqui la maquina no tiene ni Node ni Bun donde se buscan.
+$aparte = "$env:SystemDrive\Mi Node"
 Probar 'Quitar los motores' {
+    # Queda una copia fuera del PATH, para la prueba en la que se indica la ruta.
+    New-Item -ItemType Directory -Force $aparte | Out-Null
+    Copy-Item (Get-Command node -CommandType Application | Select-Object -First 1).Source $aparte
     $claves = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
     Get-ItemProperty $claves | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Node.js' } | ForEach-Object {
         Start-Process msiexec "/x $($_.PSChildName) /qn /norestart" -Wait
@@ -224,6 +228,20 @@ Probar 'Sin internet' { Test-Instalacion `
     -Registro @{ Motor = 'incluido'; Copilot = '1'; Mermaid = '1'; Fondos = '1' } `
     -Captura 'entrega/captura-sin-internet.png' }
 Probar 'Desinstalar tras el de sin internet' { Desinstalar-Y-Comprobar }
+
+Probar 'Con la ruta indicada' {
+    $prueba = @{
+        MotorRuta = "$aparte\node.exe"
+        Presentes = $base + $opcionales
+        Ausentes = 'node.exe', 'bun.exe', $fondos
+        Registro = @{ Motor = 'node'; Ruta = "$aparte\node.exe" }
+        Captura = 'entrega/captura-ruta.png'
+    }
+    Test-Instalacion @prueba -InstallerArgs @('/S', "/RUTA=`"$aparte\node.exe`"")
+    # Al instalar encima sin decir nada, la recuerda.
+    Test-Instalacion @prueba -InstallerArgs @('/S')
+    Desinstalar-Y-Comprobar
+}
 
 Probar 'Instalando Bun' {
     $bun = "$env:USERPROFILE\.bun\bin\bun.exe"

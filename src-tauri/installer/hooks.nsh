@@ -20,6 +20,7 @@ Var OptImpExtensiones
 Var CtlIncluido
 Var CtlNode
 Var CtlBun
+Var CtlBuscar
 Var CtlCopilot
 Var CtlMermaid
 Var CtlFondos
@@ -148,6 +149,10 @@ Var BunTexto
   LangString OBS_INSTALAR_bun ${LANG_ENGLISH} "Bun, installed for your user (78 MB)"
   LangString OBS_SUSTITUYE ${LANG_SPANISH} "Sustituye a tu"
   LangString OBS_SUSTITUYE ${LANG_ENGLISH} "Replaces your"
+  LangString OBS_BUSCAR ${LANG_SPANISH} "No encuentra tu instalacion? Indica donde esta"
+  LangString OBS_BUSCAR ${LANG_ENGLISH} "Can't find your installation? Show us where it is"
+  LangString OBS_BUSCAR_FALLO ${LANG_SPANISH} "Ese archivo no sirve. Tiene que ser node.exe (22.12 o mas nuevo) o bun.exe (1.5 o mas nuevo), de 64 bits."
+  LangString OBS_BUSCAR_FALLO ${LANG_ENGLISH} "That file will not work. It must be node.exe (22.12 or newer) or bun.exe (1.5 or newer), 64-bit."
   LangString OBS_EXTRA_LABEL ${LANG_SPANISH} "Componentes opcionales:"
   LangString OBS_EXTRA_LABEL ${LANG_ENGLISH} "Optional components:"
   LangString OBS_COPILOT ${LANG_SPANISH} "Chat de Copilot (40 MB)"
@@ -196,10 +201,14 @@ Var BunTexto
 
     InitPluginsDir
     File "/oname=$PLUGINSDIR\motores.ps1" "${OBSIDIUM_MOTORES}"
-    !insertmacro OBSIDIUM_PS 'buscar "$PLUGINSDIR\motores.ini"'
-    Call LeerMotores
-
+    ; El que se uso la ultima vez, o el que se indica con /RUTA=, va antes que los demas.
+    ReadRegStr $2 HKCU "${OBSIDIUM_INST_KEY}" "Ruta"
     ReadRegStr $OptMotor HKCU "${OBSIDIUM_INST_KEY}" "Motor"
+    ${GetOptions} $InstallerArgs "/RUTA=" $0
+    ${IfNot} ${Errors}
+      StrCpy $2 $0
+    ${EndIf}
+    Call BuscarMotores
     ${GetOptions} $InstallerArgs "/MOTOR=" $0
     ${IfNot} ${Errors}
       StrCpy $OptMotor $0
@@ -234,6 +243,63 @@ Var BunTexto
           StrCpy $OptImpExtensiones "1"
         ${EndIf}
       ${EndIf}
+    ${EndIf}
+  FunctionEnd
+
+  ; Busca de nuevo, primero en $2 si no esta vacio; si sirve, queda elegido.
+  Function BuscarMotores
+    !insertmacro OBSIDIUM_PS 'buscar "$PLUGINSDIR\motores.ini" "$2"'
+    Call LeerMotores
+    ${If} $2 != ""
+      ${If} $2 == $NodeRuta
+        StrCpy $OptMotor "node"
+      ${ElseIf} $2 == $BunRuta
+        StrCpy $OptMotor "bun"
+      ${EndIf}
+    ${EndIf}
+  FunctionEnd
+
+  Function OnBuscarClick
+    Pop $0
+    nsDialogs::SelectFileDialog open "" "Node.js, Bun|node.exe;bun.exe"
+    Pop $2
+    ${If} $2 == ""
+      Return
+    ${EndIf}
+    Call BuscarMotores
+    ${If} $2 != $NodeRuta
+    ${AndIf} $2 != $BunRuta
+      MessageBox MB_ICONEXCLAMATION|MB_OK "$(OBS_BUSCAR_FALLO)"
+      Return
+    ${EndIf}
+    Call MarcarMotor
+  FunctionEnd
+
+  Function MarcarMotor
+    ${NSD_SetText} $CtlNode "$NodeTexto"
+    ${NSD_SetText} $CtlBun "$BunTexto"
+    !ifdef OBSIDIUM_SIN_INTERNET
+      ; Sin internet solo se puede elegir uno que ya este.
+      ${NSD_Uncheck} $CtlIncluido
+      EnableWindow $CtlNode 1
+      ${If} $NodeRuta == ""
+        ${NSD_SetText} $CtlNode "$(OBS_USAR_node)"
+        EnableWindow $CtlNode 0
+      ${EndIf}
+      EnableWindow $CtlBun 1
+      ${If} $BunRuta == ""
+        ${NSD_SetText} $CtlBun "$(OBS_USAR_bun)"
+        EnableWindow $CtlBun 0
+      ${EndIf}
+    !endif
+    ${NSD_Uncheck} $CtlNode
+    ${NSD_Uncheck} $CtlBun
+    ${If} $OptMotor == "node"
+      ${NSD_Check} $CtlNode
+    ${ElseIf} $OptMotor == "bun"
+      ${NSD_Check} $CtlBun
+    ${Else}
+      ${NSD_Check} $CtlIncluido
     ${EndIf}
   FunctionEnd
 
@@ -287,40 +353,27 @@ Var BunTexto
       ${NSD_CreateRadioButton} 10u 14u 280u 12u "$(OBS_INCLUIDO)"
       Pop $CtlIncluido
       ${NSD_AddStyle} $CtlIncluido ${WS_GROUP}
-      ${NSD_CreateRadioButton} 10u 28u 280u 12u "$(OBS_USAR_node)"
+      ${NSD_CreateRadioButton} 10u 28u 280u 12u ""
       Pop $CtlNode
-      ${NSD_CreateRadioButton} 10u 42u 280u 12u "$(OBS_USAR_bun)"
+      ${NSD_CreateRadioButton} 10u 42u 280u 12u ""
       Pop $CtlBun
-      ${If} $NodeRuta == ""
-        EnableWindow $CtlNode 0
-      ${Else}
-        ${NSD_SetText} $CtlNode "$NodeTexto"
-      ${EndIf}
-      ${If} $BunRuta == ""
-        EnableWindow $CtlBun 0
-      ${Else}
-        ${NSD_SetText} $CtlBun "$BunTexto"
-      ${EndIf}
     !else
-      ${NSD_CreateRadioButton} 10u 14u 280u 12u "$NodeTexto"
+      ${NSD_CreateRadioButton} 10u 14u 280u 12u ""
       Pop $CtlNode
       ${NSD_AddStyle} $CtlNode ${WS_GROUP}
-      ${NSD_CreateRadioButton} 10u 28u 280u 12u "$BunTexto"
+      ${NSD_CreateRadioButton} 10u 28u 280u 12u ""
       Pop $CtlBun
     !endif
+    Call MarcarMotor
 
-    ${If} $OptMotor == "node"
-      ${NSD_Check} $CtlNode
-    ${ElseIf} $OptMotor == "bun"
-      ${NSD_Check} $CtlBun
-    ${Else}
-      ${NSD_Check} $CtlIncluido
-    ${EndIf}
+    ${NSD_CreateLink} 10u 57u 280u 10u "$(OBS_BUSCAR)"
+    Pop $CtlBuscar
+    ${NSD_OnClick} $CtlBuscar OnBuscarClick
 
-    ${NSD_CreateLabel} 0u 60u 100% 12u "$(OBS_EXTRA_LABEL)"
+    ${NSD_CreateLabel} 0u 74u 100% 12u "$(OBS_EXTRA_LABEL)"
     Pop $0
 
-    ${NSD_CreateCheckbox} 10u 74u 280u 12u "$(OBS_COPILOT)"
+    ${NSD_CreateCheckbox} 10u 87u 280u 12u "$(OBS_COPILOT)"
     Pop $CtlCopilot
     ${NSD_AddStyle} $CtlCopilot ${WS_GROUP}
     ${If} $OptCopilot == "1"
@@ -328,14 +381,14 @@ Var BunTexto
     ${EndIf}
     ${NSD_OnClick} $CtlCopilot OnCopilotClick
 
-    ${NSD_CreateCheckbox} 20u 88u 270u 12u "$(OBS_FONDOS)"
+    ${NSD_CreateCheckbox} 20u 100u 270u 12u "$(OBS_FONDOS)"
     Pop $CtlFondos
     ${If} $OptFondos == "1"
       ${NSD_Check} $CtlFondos
     ${EndIf}
     Call SyncFondos
 
-    ${NSD_CreateCheckbox} 10u 102u 280u 12u "$(OBS_MERMAID)"
+    ${NSD_CreateCheckbox} 10u 113u 280u 12u "$(OBS_MERMAID)"
     Pop $CtlMermaid
     ${If} $OptMermaid == "1"
       ${NSD_Check} $CtlMermaid
@@ -519,6 +572,7 @@ Var BunTexto
   ${EndIf}
 
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Motor" "$OptMotor"
+  WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Ruta" "$1"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Copilot" "$OptCopilot"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Mermaid" "$OptMermaid"
   WriteRegStr HKCU "${OBSIDIUM_INST_KEY}" "Fondos" "$OptFondos"

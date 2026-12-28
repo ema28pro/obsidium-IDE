@@ -1,8 +1,9 @@
 # Lo usa el instalador, y GitHub Actions para reunir los fondos. Solo ASCII: Windows PowerShell 5.1 lo lee sin BOM.
-#   buscar <ini>             apunta en <ini> el Node y el Bun del equipo que sirven, o la version del que se quedo viejo
+#   buscar <ini> [exe]       apunta en <ini> el Node y el Bun del equipo que sirven, o la version del que se quedo viejo;
+#                            <exe> es uno que indica el usuario y va antes que los demas
 #   instalar <ini> node|bun  instala el oficial, fuera de Obsidium, y vuelve a buscar
 #   fondos <carpeta>         descarga los fondos animados del chat
-param([string]$Accion, [string]$Destino, [string]$Motor)
+param([string]$Accion, [string]$Destino, [string]$Extra)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -21,19 +22,21 @@ function Get-Verificado([string]$Url, [string]$Archivo, [string]$Sha256) {
     if ($huella -ne $Sha256) { Remove-Item $Archivo; throw "$Url no es el archivo esperado (SHA-256 $huella)" }
 }
 
-function Write-Motores {
+function Write-Motores([string]$Exe) {
+    $propia = if ($Exe) { Split-Path $Exe }
     # Tambien el PATH del registro: el de este proceso es de antes de instalar nada.
     $path = @($env:PATH) + ('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) })
     $ini = foreach ($nombre in $motores.Keys) {
         $datos = $motores[$nombre]
         $ruta = $version = $vieja = ''
-        foreach ($carpeta in (($path -join ';') -split ';') + $datos.Carpetas | Select-Object -Unique) {
+        foreach ($carpeta in @($propia) + (($path -join ';') -split ';') + $datos.Carpetas | Select-Object -Unique) {
             try {
-                $exe = [IO.Path]::Combine($carpeta.Trim('"'), "$nombre.exe")
-                if (-not [IO.Path]::IsPathRooted($exe) -or -not [IO.File]::Exists($exe)) { continue }
-                $arquitectura, $numero = "$(& $exe -p "process.arch+' '+process.versions.$nombre")".Trim() -split ' '
+                if (-not $carpeta) { continue }
+                $candidato = [IO.Path]::Combine($carpeta.Trim('"'), "$nombre.exe")
+                if (-not [IO.Path]::IsPathRooted($candidato) -or -not [IO.File]::Exists($candidato)) { continue }
+                $arquitectura, $numero = "$(& $candidato -p "process.arch+' '+process.versions.$nombre")".Trim() -split ' '
                 if ($arquitectura -ne 'x64') { continue }
-                if ([version]($numero -replace '-.*') -ge $datos.Minima) { $ruta = $exe; $version = $numero; break }
+                if ([version]($numero -replace '-.*') -ge $datos.Minima) { $ruta = $candidato; $version = $numero; break }
                 if (-not $vieja) { $vieja = $numero }
             } catch { continue }
         }
@@ -42,7 +45,7 @@ function Write-Motores {
     [IO.File]::WriteAllLines($Destino, [string[]]$ini, [Text.Encoding]::Unicode)
 }
 
-function Install-Motor {
+function Install-Motor([string]$Motor) {
     $temporal = Join-Path ([IO.Path]::GetTempPath()) "obsidium-$Motor-$PID"
     New-Item -ItemType Directory -Force $temporal | Out-Null
     try {
@@ -78,8 +81,8 @@ function Get-Fondos {
 
 try {
     switch ($Accion) {
-        'buscar' { Write-Motores }
-        'instalar' { Install-Motor }
+        'buscar' { Write-Motores $Extra }
+        'instalar' { Install-Motor $Extra }
         'fondos' { Get-Fondos }
         default { throw "Accion desconocida: $Accion" }
     }

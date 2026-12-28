@@ -155,8 +155,9 @@ Cómo se mide: <a href="port/tools/bench">port/tools/bench</a>.</sub>
 <details>
 <summary><b>Qué pregunta el instalador</b></summary>
 
-- **Motor de extensiones:** Node.js (22.12 o más nuevo) o Bun (1.5 o más nuevo). Si ya lo tienes, usa ese. Si no, instala el
-  oficial aparte: Node.js pide permiso de administrador y Bun va en tu usuario. Al desinstalar Obsidium se queda.
+- **Motor de extensiones:** Node.js (22.12 o más nuevo) o Bun (1.5 o más nuevo). Si ya lo tienes, usa ese; si no
+  lo encuentra, puedes indicarle dónde está. Si no lo tienes, instala el oficial aparte: Node.js pide permiso de
+  administrador y Bun va en tu usuario. Al desinstalar Obsidium se queda.
 - **Componentes opcionales:** el chat de Copilot (40 MB), sus fondos animados (19 MB, sin marcar) y los diagramas Mermaid (19 MB).
 - **Importar:** ajustes, atajos, fragmentos y extensiones de otro editor que tengas instalado.
 
